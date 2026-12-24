@@ -27,6 +27,7 @@ What you say goes to the first of these that knows it:
    - **Timers, alarms and reminders** (`src/timers.rs`): "set a timer for 10 minutes", "remind me to call Sam at 5 PM", "wake me up at 7", "how much time is left", "cancel the timer", the stopwatch. They go into Clock's own `clock.json`, which an open Clock reads again every second, and to Windows, which rings them with Clock closed. Only today and tomorrow. JARVIS always says the time it understood, and asks for a time instead of guessing.
    - **The weather** (`src/weather.rs`): "what's the weather", "weather tomorrow", "do I need an umbrella", "weather in Lyon". Same source (Open-Meteo, credited in the Weather app) and city as the Weather app. The city's place, or the city name you say, goes to Open-Meteo.
    - **The PC** (`src/pc_control.rs`): "lock my PC", "put the PC to sleep" (after 5 seconds), and the five performance modes, such as "gaming mode" and "back to normal mode". Modes need [Session](../session/DESIGN.md).
+   - **Volume and sound output** (`src/sound_control.rs`): "volume 30 percent", "mets le volume à 30", "switch to headphones", "play the sound on (device name)". An app that uses a separate device for calls keeps it.
 2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
 3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one.
 
@@ -113,7 +114,7 @@ The existing Core `NativeLauncher` uses `ShellExecuteW` in the current user's se
 
 The explicit phrase `Echo, open my inbox` uses the same wake-word or push-to-talk pipeline and routes to a Core `desktop_agent` tool. Core confirmation is required before any task starts. The host then uses the existing token-authenticated Desktop Agent control wire in **Guide** mode. Exception: with `echo.voice_drive` on and the talk key in use, the task starts at once in Drive, see [voice control](../desktop-agent/VOICE-CONTROL.md). The receipt is asynchronous and unverified until the host polls a terminal status.
 
-The pill maps Thinking to Acting while the task runs, then Done or cancelled. `cancel`, `stop`, a cancellation event, a new wake, and host shutdown request stop. Echo's separate safety-gate Confirm/Deny prompts are never auto-approved. The endpoint defaults to `%USERPROFILE%\.freefall\control-8765.json`, with `FREEFALL_PORT` as the existing port override. See [Desktop Agent phases 4 and 5 owner steps](../desktop-agent/OWNER-TEST.md#optional-phase-5-voice-through-the-existing-jarvis-host) for the PC checklist. Nothing ran on Windows or with a real microphone.
+The pill maps Thinking to Acting while the task runs, then Done or cancelled. While a task waits for you (a step of a walkthrough, or a message to read), the pill makes room for Echo's own card. While a task runs, "stop" also works without the talk key: see [voice control](../desktop-agent/VOICE-CONTROL.md#stop-without-the-key). `cancel`, `stop`, a cancellation event, a new wake, and host shutdown request stop. Echo's separate safety-gate Confirm/Deny prompts are never auto-approved. The endpoint defaults to `%USERPROFILE%\.freefall\control-8765.json`, with `FREEFALL_PORT` as the existing port override. See [Desktop Agent phases 4 and 5 owner steps](../desktop-agent/OWNER-TEST.md#optional-phase-5-voice-through-the-existing-jarvis-host) for the PC checklist. Nothing ran on Windows or with a real microphone.
 
 ## Read a Notepad note aloud
 
@@ -329,7 +330,7 @@ Start the live command with the extra options from [the setup above](#quick-answ
 6. Ask the same three questions with "DFlash2 for LFM 3" off, then on (start JARVIS again after the switch). Expected: the same kind of answers, quicker, and about 0.5 GB more graphics memory in Task Manager. If it is not quicker, leave it off.
 7. Start JARVIS while an engine is out of date. Expected: one notification that names your version and the new one, and nothing installed.
 8. Say "set a timer for 1 minute" with Clock closed, then again with it open. Expected: Windows shows both, and the open Clock lists the second one at once. Then "remind me to stretch in 2 minutes", "how much time is left" and "cancel all timers".
-9. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
+9. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
 
 ### 10. Clean up and paste back
 

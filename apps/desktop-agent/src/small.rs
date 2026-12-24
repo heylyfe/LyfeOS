@@ -86,6 +86,11 @@ pub(crate) fn items(table: &ElementTable, limit: usize) -> Vec<String> {
     lines
 }
 
+/// For a question about something on the screen. Without it LFM 3 1.7B clicked
+/// the button it was asked about in 3 of 8 tries.
+pub(crate) const ANSWER: &str =
+    "root ::= \"done \\\"\" (\"It lets you \" | \"Ça sert à \") [^\"\\\\\\n]{8,200} \"\\\"\" \"\\n\"?\n";
+
 /// The grammar for one command. With `table`, a click can only name an item
 /// that is on the screen.
 pub(crate) fn grammar(table: Option<&ElementTable>) -> String {

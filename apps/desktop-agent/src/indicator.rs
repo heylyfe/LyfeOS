@@ -219,6 +219,6 @@ mod tests {
     #[test]
     fn the_card_knows_the_clicks_of_echo_itself() {
         let tag = freefall_client_core::safety::EVENT_TAG;
-        assert_eq!(jarvis_pill::ECHO_INPUT as i64, tag as i64);
+        assert_eq!(jarvis_pill::ECHO_INPUT as i64, tag);
     }
 }

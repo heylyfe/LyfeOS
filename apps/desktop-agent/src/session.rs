@@ -2589,6 +2589,11 @@ impl<T: Transport> Session<T> {
                 ClientMode::Guide => crate::Mode::Guide,
                 ClientMode::Drive => crate::Mode::Drive,
             }),
+            question: self
+                .task
+                .as_ref()
+                .and_then(|task| task.guide.as_ref())
+                .is_some_and(|guide| guide.asked.is_some()),
         }
     }
 

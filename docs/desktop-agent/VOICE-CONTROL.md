@@ -12,11 +12,12 @@ Echo could already act in Drive mode, but voice could only start Guide mode (Ech
 
 - **Three settings together:** `echo.drive_enabled`, `echo.voice_drive` and `echo.show_pill` (the pill shows the stop key). The Echo client must also be started in Drive with consent.
 - **Talk key only.** With a wake word, voice stays in Guide, because a video could say the word.
-- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, or holding the talk key and saying "stop", "arrête", "annule" or "never mind". Pressing the talk key alone makes it wait.
+- **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, or saying "stop" or "arrête". While a task runs you do not need the talk key for that, see [Stop without the key](#stop-without-the-key). With the key, "annule" and "never mind" work too. Pressing the talk key alone makes it wait.
 - **Take the mouse and it stops**, from the start of a Drive task to its end, also while the model thinks. A click, a scroll or about 40 pixels of movement counts; a bump does not. While a question is on screen, and for a second after your answer, the mouse is free. Echo's own client only noticed the mouse during a command, so `desktop-agent` now listens too (`src/takeover.rs`): only during a Drive task, only to the mouse, and it keeps nothing. If Windows refuses that, the task does not start. In Guide and Background the mouse stays yours.
 - **"Want me to continue?"** After that, Echo's pill at the top asks this for 20 seconds, with a Continue button. Pressing it picks the same task up: Echo looks at the screen again and does what is still missing. A key you press while it works leads to the same question. Without a press the task is over, and a new request, "stop" or a game ends it too. The button takes the click without taking focus from your window. Macros do not get the question, because half a macro cannot be picked up safely. A one-line command such as "undo three times" starts again from the beginning. The mouse listener was tried in Wine with a pretend mouse: a move, a click and a scroll counted, a 10-pixel bump and Echo's own moves did not.
 - **Asks before deleting or paying**, also when no button says so: the Delete key and Ctrl+D outside a text field, moving to the bin, "Don't save", card fields, and any button except Cancel on a page that shows a card number, an order total or a payment method.
-- **Asks first:** sending, deleting, paying, installing, signing in, admin, shutting down and similar buttons (English and French), Return outside a search box, Alt+F4 and the rest of Echo's gate. The question is on screen, and no answer within 10 seconds means no. Voice cannot answer it.
+- **Shows a message before it goes out**, whole and with who gets it, see [See it before it is sent](#see-it-before-it-is-sent).
+- **Asks first:** deleting, paying, installing, signing in, admin, shutting down and similar buttons (English and French), Return outside a search box, Alt+F4 and the rest of Echo's gate. The question is on screen, and no answer within 10 seconds means no. Voice cannot answer it. A "Send" button with no text that Echo can read gets this question too.
 - **Refuses** what Echo's gate denies. It cannot use windows that run as administrator, and nothing raises its rights.
 - **Games and full-screen apps:** it does not start, and stops if one opens. If the sensors fail, it counts as a game. A game in a borderless window is only known if it is in the `--game-allowlist` file.
 - **Voice only:** Workspaces, macros and other programs on the control port cannot ask for Drive. The one exception, off by default, is [Claude Code or Codex](#let-claude-code-or-codex-use-the-pc).
@@ -37,7 +38,10 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 9. Say "Echo, click" and the name of a button, and keep the key down. Expected: it clicks about half a second after your last word. Then say "Echo, open Notepad", wait a moment and add "and type hello" before you let go: a pause longer than half a second ends the request, a shorter one does not.
 10. Hold the key and say, without stopping, "Echo, open Notepad and type hello from my voice". Expected: Notepad opens while you still talk, once, and the text comes after you let go.
 11. Say "Echo, when Finish shows up, click Finish" and go on using the PC. Expected: the pill says "watching for it" and your mouse stays yours. Open a window with a Finish button and keep it in front. Expected: Echo clicks it at once. Then say "Echo, tell me when the download is done", start a download and keep that window in front.
-12. Turn "Echo: do what I say" off again, then restart both programs.
+12. Say "Echo, circle the Save button" in Notepad's Save as window. Expected: a ring around it and its name, for 15 seconds, and no click. Then "what does the Save button do?".
+13. Say "walk me through changing my wallpaper". Expected: a ring around the first thing to click, the step in words, and "Your turn" at the top. Click it yourself: the next step comes. Press Next once instead, then say "stop" without the talk key. Expected: the ring goes away.
+14. Write a message to yourself in Discord, WhatsApp or your mail and say "Echo, click send". Expected: a card with the whole text and who gets it. Press "Don't send": nothing goes out. Ask again and change one word in the window while the card is open: the card changes too. Press Send: exactly that goes out, once.
+15. Turn "Echo: do what I say" off again, then restart both programs.
 
 ## Change it, take it back, keep your mouse
 
@@ -48,6 +52,32 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 **Without your mouse.** Start the Echo client with `--mode background --private APP` instead of Drive. Spoken tasks then run in that app through Windows' accessibility names, and your mouse and keyboard stay yours. It needs apps with named buttons; drawing, dragging and games do not work this way.
 
 **"Watch me do this"** records a routine with the Automation window's recorder: [step 15 of its test](../automation/OWNER-TEST.md).
+
+## See it before it is sent
+
+Before Echo presses Send, or Return in a chat box, a card at the top of the screen shows the **whole message**, **who gets it** (To, Cc, Bcc), the subject and the window. It works on what is on the screen, so it is the same for Discord, WhatsApp, Telegram, mail and posts, in the app or the browser.
+
+- **Your yes counts for that message only.** If the text, the person or the window changes while the card is open, the card shows the new one and asks again. The next message asks again.
+- **Only your mouse can press the buttons.** Voice cannot, other programs cannot, and Echo's own clicks do not count. A click in the first half second does not count either.
+- **No answer means it is not sent.** You have 30 seconds, and more for a long text.
+- **What it cannot read, it says.** "I can't read who gets it" shows on many chats, because the box is only called "Type a message". Look at the window then. Echo reads 200 letters of a field at most, but shows all of what it typed itself.
+- If the card cannot be shown, nothing is sent.
+- Limits: attachments are not listed. If Echo finds no text at all, you get the old short question.
+
+## Circle a button, or be walked through it
+
+Echo points, you click. Nothing here clicks or types, and your mouse is free. English and French, in Drive or Guide.
+
+- **"Circle the Save button", "where is the Export button?"** puts a ring around it for 15 seconds. No model is needed when the name is on the screen.
+- **"What does the Export button do?"** adds one sentence. The model guesses it from the name and the window, so it can be wrong: the real LFM 3 1.7B gave 8 good answers of 10 (Linux CPU, names we made up).
+- **"Walk me through changing my wallpaper", "guide-moi pour ..."** shows one step at a time: a ring, the step in words, and "Your turn" at the top. Do it, and the next step comes by itself. If Echo does not notice, press Next, or say "next" or "done" with the talk key. "No, the other one" plans again from there.
+- "Show me how to ..." needs "Echo" first, or "step by step" at the end. "What does this button do?" does not work yet, say its name.
+- Steps that are hard to undo carry a warning. After ten minutes without a step it ends.
+- The real LFM 3 chose 10 of 12 steps right in four made-up tasks. A wrong step only points at the wrong thing. The bigger model does better on long tasks.
+
+## Stop without the key
+
+While Echo runs a task or a walkthrough, the microphone also listens for one thing: "stop" (or "arrête", also with "Echo" or "Jarvis"). Short sounds become text on this PC, anything but "stop" is thrown away at once, and nothing is shown, kept or sent. A video that says only "stop" ends the task too, which does no harm. It does not listen while no task runs, or while Echo only watches for something.
 
 ## Let Claude Code or Codex use the PC
 
@@ -66,7 +96,7 @@ codex mcp add lyfeos-echo -- "C:\path\to\desktop-agent.exe" mcp
 
 ## What makes it quick
 
-1. **Common commands skip the LLM.** About 110 commands with some 600 ways to say them, in English and French, in `apps/desktop-agent/src/phrases.rs`: tabs, windows, browser, text, scrolling, volume, media keys and so on. "Three times" repeats one, up to 10. 70 Windows settings pages open by name ("bluetooth settings"). "Search youtube for ..." works for Google, YouTube, Wikipedia, Maps, Amazon, GitHub, Reddit, Netflix, Twitch, Spotify, Steam, eBay, Pinterest, SoundCloud, Stack Overflow, Vinted and Leboncoin. "Translate ... into French" opens Google Translate and "directions to ..." opens Google Maps. "Type ..." and "press ..." work too. Also "open (any installed app)", "switch to ..." and "click ...". App names come from the Start menu. "Open" also takes known folders and websites. An uninstaller, or an address you did not say yourself, asks first.
+1. **Common commands skip the LLM.** About 110 commands with some 600 ways to say them, in English and French, in `apps/desktop-agent/src/phrases.rs`: tabs, windows, browser, text, scrolling, volume, media keys and so on. "Three times" repeats one, up to 10. 70 Windows settings pages open by name ("bluetooth settings"). "Search youtube for ..." works for Google, YouTube, Wikipedia, Maps, Amazon, GitHub, Reddit, Netflix, Twitch, Spotify, Steam, eBay, Pinterest, SoundCloud, Stack Overflow, Vinted and Leboncoin. "Translate ... into French" opens Google Translate and "directions to ..." opens Google Maps. "Type ..." and "press ..." work too. "Play the second result" and "ouvre le troisième résultat" click the one you mean. Also "open (any installed app)", "switch to ..." and "click ...". App names come from the Start menu. "Open" also takes known folders and websites. An uninstaller, or an address you did not say yourself, asks first.
 2. **The speech model stays loaded** between sentences (the TinyASR worker's new `--serve` mode, so rebuild that worker together with the host). It is unloaded while a game or full-screen app is in front.
 3. **The LLM can only write Echo commands** (llama.cpp only, `apps/desktop-agent/src/echo.gbnf`). Checked with real llama.cpp and a tiny random model: 691 lines out of 691 were valid commands. Valid does not mean the right command.
 4. **Misheard words** are matched to your apps and to the names on screen, when only one name is close. "Eko" and "écho" count as "Echo". Put names you often say in the setting "Echo: names and words I often say"; the LLM gets them as a hint.
@@ -293,7 +323,7 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [opensky](https://github.com/Abhishek764/opensky) `aebc0f7` | MIT | Python with an Electron window. Reports 80 to 150 ms to press a named Windows button | Python, Electron |
 | [OpenDive by Alezander9](https://github.com/Alezander9/OpenDive) `e1df440` | MIT | Go, Mac and Windows 11, API keys or a Claude or ChatGPT plan. Sends what changed on screen up to four times a second and runs each command as its line arrives | See below |
 | [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
-| [TerpPilot](https://github.com/OnlyTerp/TerpPilot) `a000186` | Apache-2.0 | Windows voice control. We took the ideas of changing a task midway, undoing a whole request, leaving the mouse alone and learned routines | Ideas fit into Echo, which already has the safety gate |
+| [TerpPilot](https://github.com/OnlyTerp/TerpPilot) `a000186` | Apache-2.0 | Windows voice control. We took the ideas of changing a task midway, undoing a whole request, leaving the mouse alone, learned routines, pointing at each step, the message card, and "volume 30 percent", "switch to headphones" and "play the second result" | Ideas fit into Echo, which already has the safety gate |
 | [DeskDive](https://github.com/lymvista/DeskDive) `4f8e3b2` (v0.4.2) | MIT or Apache-2.0 | Voice control that other AI programs can use too. We took keeping our bar out of the pictures, and the door for Claude Code and Codex. Its double Escape was already in Echo | The same |
 | [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) (seen 2026-12-24) | Apache-2.0 | Voice agent that sees the screen; reports 865 ms with a cloud model. We took starting before the sentence ends, and acting when the screen changes | Python; its speed needs a cloud model |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
@@ -304,5 +334,5 @@ Worth trying next: [Deixis 0.8B](https://lmstudio.ai/mertkayaai/deixis-0.8b) (Ap
 
 ## Not built yet
 
-- Listening without a key, and answering a question by voice.
+- Listening without a key for more than "stop", and answering a question by voice.
 - One button that starts all the parts.

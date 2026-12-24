@@ -56,8 +56,8 @@ impl Request {
     pub fn question(&self) -> String {
         let name = &self.what;
         match self.french {
-            true => format!("Dites en une phrase courte, en français, à quoi sert « {name} » dans cette fenêtre. Ne cliquez sur rien. Répondez seulement par une ligne done \"...\""),
-            false => format!("Say in one short sentence what \"{name}\" does in this window. Click nothing. Answer only with one line: done \"...\""),
+            true => format!("À quoi sert « {name} » dans cette fenêtre ? Une phrase courte en français. Réponse : done \"Ça sert à ...\""),
+            false => format!("What does \"{name}\" do in this window? One short sentence. Reply: done \"It lets you ...\""),
         }
     }
 }

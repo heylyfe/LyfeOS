@@ -24,7 +24,7 @@ const LABEL: f32 = 64.0;
 const SHEET_PAD: f32 = 14.0;
 const BUTTON: f32 = 36.0;
 const TITLE: &str = "Send this?";
-const FOOT: &str = "It waits until you press Send.";
+const FOOT: &str = "Not sent until you press Send.";
 /// Echo's own clicks carry this mark, and never answer a question of ours.
 /// The same number as `EVENT_TAG` in Echo's client.
 pub const ECHO_INPUT: isize = 0x05C7_D1FE;

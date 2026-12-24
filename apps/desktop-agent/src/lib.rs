@@ -90,6 +90,8 @@ pub struct PlanContext {
     pub history: Vec<String>,
     pub turn: usize,
     pub mode: Option<Mode>,
+    /// The person wants to know something, so the answer is one `done` line.
+    pub question: bool,
 }
 
 #[derive(Clone, Debug)]
