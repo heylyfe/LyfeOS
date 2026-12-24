@@ -1504,6 +1504,12 @@ pub fn focus(hwnd: foundation::HWND) {
     input_focus(hwnd);
 }
 
+fn is_edit(hwnd: foundation::HWND) -> bool {
+    let mut class = [0u16; 8];
+    let length = unsafe { ui::GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+    String::from_utf16_lossy(&class[..length.max(0) as usize]).eq_ignore_ascii_case("edit")
+}
+
 pub fn message_loop() -> Result<(), String> {
     unsafe {
         let mut message: ui::MSG = zeroed();
@@ -1516,7 +1522,16 @@ pub fn message_loop() -> Result<(), String> {
                 return Ok(());
             }
             let root = ui::GetAncestor(message.hwnd, ui::GA_ROOT);
-            if root.is_null() || ui::IsDialogMessageW(root, &message) == 0 {
+            let typed = message.message == ui::WM_CHAR;
+            // Ctrl+A, which Windows' own edit boxes do not know.
+            if typed && message.wParam == 1 && is_edit(message.hwnd) {
+                ui::SendMessageW(message.hwnd, controls::EM_SETSEL, 0, -1);
+                continue;
+            }
+            // IsDialogMessageW throws away what is typed in the window itself
+            // rather than in a control.
+            let for_window = typed && message.hwnd == root;
+            if root.is_null() || for_window || ui::IsDialogMessageW(root, &message) == 0 {
                 ui::TranslateMessage(&message);
                 ui::DispatchMessageW(&message);
             }

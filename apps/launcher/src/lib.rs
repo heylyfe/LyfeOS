@@ -100,7 +100,9 @@ impl<P: SearchProvider> Launcher<P> {
             }
         }
         let mut apps = self.search.apps();
-        apps.extend(catalog::installed_apps(&self.install_root));
+        let own = catalog::installed_apps(&self.install_root);
+        apps.retain(|item| !catalog::is_shortcut_of(item, &own));
+        apps.extend(own);
         apps.sort_by(|left, right| {
             left.title
                 .to_lowercase()
@@ -151,13 +153,11 @@ impl<P: SearchProvider> Launcher<P> {
             .map(|item| item.id.clone())
             .collect();
         let mut ranked = self.search.search(query, self.config.result_limit, files);
-        ranked.extend(
-            catalog::installed_apps(&self.install_root)
-                .into_iter()
-                .filter_map(|item| {
-                    fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
-                }),
-        );
+        let own = catalog::installed_apps(&self.install_root);
+        ranked.retain(|ranked| !catalog::is_shortcut_of(&ranked.item, &own));
+        ranked.extend(own.into_iter().filter_map(|item| {
+            fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
+        }));
         ranked.extend(self.setup_items().into_iter().filter_map(|item| {
             fuzzy::score_item(&item, query).map(|score| RankedItem::new(item, score))
         }));

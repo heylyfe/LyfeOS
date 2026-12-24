@@ -308,20 +308,35 @@ pub fn run(initial_path: Option<PathBuf>) -> Result<()> {
         } else {
             host_ref.open_dialog();
         }
-        host_ref.initialize_media_integration();
-        let mut message = MSG::default();
+        // The window can be closed while it asks for a file.
+        let result = if IsWindow(Some(hwnd)).as_bool() {
+            host_ref.initialize_media_integration();
+            message_loop()
+        } else {
+            Ok(())
+        };
+        // Not in WM_NCDESTROY: that can arrive inside a dialog that one of the
+        // host's own methods opened, and that method still has to finish.
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        drop(Box::from_raw(host));
+        result
+    }
+}
+
+fn message_loop() -> Result<()> {
+    let mut message = MSG::default();
+    unsafe {
         loop {
             let result = GetMessageW(&mut message, None, 0, 0);
             if result.0 == -1 {
                 return Err(os("message loop", windows::core::Error::from_thread()));
             }
             if result.0 == 0 {
-                break;
+                return Ok(());
             }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
-        Ok(())
     }
 }
 
@@ -1833,7 +1848,6 @@ unsafe fn dispatch(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> 
             }
             let _ = SetMenu(hwnd, None);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-            drop(Box::from_raw(pointer as *mut Host));
             PostQuitMessage(0);
             LRESULT(0)
         }

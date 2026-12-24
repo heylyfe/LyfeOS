@@ -18,6 +18,7 @@ jobs:
           $env:CARGO_TARGET_DIR = "D:\t"
           cargo build --manifest-path apps/notifications/Cargo.toml --example probe
           cargo build --manifest-path apps/calculator/Cargo.toml
+          cargo build --manifest-path apps/clock/Cargo.toml
           cargo build --manifest-path apps/screenshot/Cargo.toml
       - shell: powershell
         run: $env:CARGO_TARGET_DIR = "D:\t"; ./probe/probe.ps1

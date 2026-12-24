@@ -1,5 +1,16 @@
 #[cfg(windows)]
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(reserved: *const std::ffi::c_void, how: u32) -> i32;
+}
+#[cfg(windows)]
+#[allow(unsafe_code)]
 fn main() {
+    let how = std::env::args().nth(1).unwrap_or_default();
+    println!("-- {how}");
+    if how == "sta" {
+        unsafe { CoInitializeEx(std::ptr::null(), 2) };
+    }
     use windows::core::HSTRING;
     use windows::Data::Xml::Dom::XmlDocument;
     use windows::Foundation::DateTime;
@@ -8,6 +19,9 @@ fn main() {
     let n = ToastNotificationManager::CreateToastNotifierWithId(&id);
     println!("notifier {:?}", n.as_ref().err());
     let n = n.unwrap();
+    if how == "late" {
+        println!("sta late {:x}", unsafe { CoInitializeEx(std::ptr::null(), 2) });
+    }
     println!("setting {:?}", n.Setting());
     let p = n.GetScheduledToastNotifications();
     println!("pending {:?}", p.as_ref().err());
