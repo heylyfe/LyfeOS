@@ -48,7 +48,7 @@ There are two ways to use it:
 |---|---|---|
 | What you get | The apps, next to everything you have | A fresh Windows 11 with LyfeOS already in it |
 | Your files | Stay where they are | **The drive you choose is erased** |
-| Administrator rights | Not needed to install | Needed |
+| Administrator rights | Only to turn off Windows tracking | Needed |
 | Going back | Uninstall it like any app | Install Windows again |
 | Good for | Trying it out | A spare PC or drive |
 
@@ -92,7 +92,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-pack.ps1 -Out C:\LyfeOS\b
 
 You need a USB stick of 16 GB and 25 GB of free space. Do steps 1 and 2 above first, then:
 
-1. Make the stick maker:
+1. Make the stick maker, in the same PowerShell window:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Version 0.1.0 -Out C:\LyfeOS\build
@@ -117,52 +117,52 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 
 <table>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/explorer.svg" width="56" alt=""><br><b>Explorer</b><br><sub>Your files, in tabs</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/search.svg" width="56" alt=""><br><b>Search</b><br><sub>Finds apps, files and settings</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/storage.svg" width="56" alt=""><br><b>Storage</b><br><sub>A map of what fills your drive</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/archive.svg" width="56" alt=""><br><b>Archive</b><br><sub>Opens and makes zip files</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/explorer.svg" width="56" alt=""><br><b>Explorer</b><br><sub>Your files, in tabs</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/search.svg" width="56" alt=""><br><b>Search</b><br><sub>Finds apps, files and settings</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/storage.svg" width="56" alt=""><br><b>Storage</b><br><sub>A map of what fills your drive</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/archive.svg" width="56" alt=""><br><b>Archive</b><br><sub>Opens and makes zip files</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/preview.svg" width="56" alt=""><br><b>Preview</b><br><sub>A quick look inside a file</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/clipboard.svg" width="56" alt=""><br><b>Clipboard</b><br><sub>What you copied before</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/screenshot.svg" width="56" alt=""><br><b>Screenshot</b><br><sub>Capture, mark and pin</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/sketch.svg" width="56" alt=""><br><b>Sketch</b><br><sub>Paint with layers and brushes</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/preview.svg" width="56" alt=""><br><b>Preview</b><br><sub>A quick look inside a file</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/clipboard.svg" width="56" alt=""><br><b>Clipboard</b><br><sub>What you copied before</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/screenshot.svg" width="56" alt=""><br><b>Screenshot</b><br><sub>Capture, mark and pin</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/sketch.svg" width="56" alt=""><br><b>Sketch</b><br><sub>Paint with layers and brushes</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/mail.svg" width="56" alt=""><br><b>Mail</b><br><sub>Every inbox in one window</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/calendar.svg" width="56" alt=""><br><b>Calendar</b><br><sub>Events as plain files</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/clock.svg" width="56" alt=""><br><b>Clock</b><br><sub>Timers, alarms, world time</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/weather.svg" width="56" alt=""><br><b>Weather</b><br><sub>Do you need an umbrella?</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/mail.svg" width="56" alt=""><br><b>Mail</b><br><sub>Every inbox in one window</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/calendar.svg" width="56" alt=""><br><b>Calendar</b><br><sub>Events as plain files</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/clock.svg" width="56" alt=""><br><b>Clock</b><br><sub>Timers, alarms, world time</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/weather.svg" width="56" alt=""><br><b>Weather</b><br><sub>Do you need an umbrella?</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/notes.svg" width="56" alt=""><br><b>Notes</b><br><sub>Sticky notes in Markdown</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/notepad.svg" width="56" alt=""><br><b>Notepad</b><br><sub>A text editor with a notes vault</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/calculator.svg" width="56" alt=""><br><b>Calculator</b><br><sub>Everyday, scientific, programmer</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/media.svg" width="56" alt=""><br><b>Media</b><br><sub>Photos, music and video</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/notes.svg" width="56" alt=""><br><b>Notes</b><br><sub>Sticky notes in Markdown</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/notepad.svg" width="56" alt=""><br><b>Notepad</b><br><sub>A text editor with a notes vault</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/calculator.svg" width="56" alt=""><br><b>Calculator</b><br><sub>Everyday, scientific, programmer</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/media.svg" width="56" alt=""><br><b>Media</b><br><sub>Photos, music and video</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/launcher.svg" width="56" alt=""><br><b>Launcher</b><br><sub>Type what you need</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/control-centre.svg" width="56" alt=""><br><b>Control Centre</b><br><sub>Sound, Wi-Fi and modes</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/settings.svg" width="56" alt=""><br><b>Settings</b><br><sub>Windows settings with an Undo</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/widgets.svg" width="56" alt=""><br><b>Widgets</b><br><sub>Clock, weather and a lucky cat</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/launcher.svg" width="56" alt=""><br><b>Launcher</b><br><sub>Type what you need</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/control-centre.svg" width="56" alt=""><br><b>Control Centre</b><br><sub>Sound, Wi-Fi and modes</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/settings.svg" width="56" alt=""><br><b>Settings</b><br><sub>Windows settings with an Undo</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/widgets.svg" width="56" alt=""><br><b>Widgets</b><br><sub>Clock, weather and a lucky cat</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/workspaces.svg" width="56" alt=""><br><b>Workspaces</b><br><sub>Brings your windows back</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/game-library.svg" width="56" alt=""><br><b>Game Library</b><br><sub>Every launcher on one wall</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/automation.svg" width="56" alt=""><br><b>Automation</b><br><sub>Do it once, then replay it</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/helper.svg" width="56" alt=""><br><b>Helper</b><br><sub>One tray icon, every hotkey</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/workspaces.svg" width="56" alt=""><br><b>Workspaces</b><br><sub>Brings your windows back</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/game-library.svg" width="56" alt=""><br><b>Game Library</b><br><sub>Every launcher on one wall</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/automation.svg" width="56" alt=""><br><b>Automation</b><br><sub>Do it once, then replay it</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/helper.svg" width="56" alt=""><br><b>Helper</b><br><sub>One tray icon, every hotkey</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/packages.svg" width="56" alt=""><br><b>Packages</b><br><sub>A store for free apps</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/updates.svg" width="56" alt=""><br><b>Updates</b><br><sub>Keeps LyfeOS fresh, or goes back</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/recovery.svg" width="56" alt=""><br><b>Recovery</b><br><sub>Snapshots of your LyfeOS data</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/network.svg" width="56" alt=""><br><b>Network</b><br><sub>Why is the internet slow?</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/packages.svg" width="56" alt=""><br><b>Packages</b><br><sub>A store for free apps</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/updates.svg" width="56" alt=""><br><b>Updates</b><br><sub>Keeps LyfeOS fresh, or goes back</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/recovery.svg" width="56" alt=""><br><b>Recovery</b><br><sub>Snapshots of your LyfeOS data</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/network.svg" width="56" alt=""><br><b>Network</b><br><sub>Why is the internet slow?</sub></td>
 </tr>
 <tr>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/browser-setup.svg" width="56" alt=""><br><b>Browser setup</b><br><sub>Brave, without the extras</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/review.svg" width="56" alt=""><br><b>Review</b><br><sub>Checks what an AI changed</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/lyfeos.svg" width="56" alt=""><br><b>Session</b><br><sub>Connects the apps, no window</sub></td>
-<td align="center" width="25%"><img src="crates/design-tokens/art/logos/setup.svg" width="56" alt=""><br><b>Setup</b><br><sub>Installs and removes it all</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/browser-setup.svg" width="56" alt=""><br><b>Browser setup</b><br><sub>Brave, without the extras</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/review.svg" width="56" alt=""><br><b>Review</b><br><sub>Checks what an AI changed</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/lyfeos.svg" width="56" alt=""><br><b>Session</b><br><sub>Connects the apps, no window</sub></td>
+<td align="center" valign="top" width="25%"><img src="crates/design-tokens/art/logos/setup.svg" width="56" alt=""><br><b>Setup</b><br><sub>Installs and removes it all</sub></td>
 </tr>
 </table>
 
