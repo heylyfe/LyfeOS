@@ -62,6 +62,7 @@ public static class Look {
 }
 '@
 [Look]::SetProcessDPIAware() | Out-Null
+$said = Join-Path ([IO.Path]::GetTempPath()) "lyfeos-open-apps.txt" # what an app says when it fails
 New-Item -ItemType Directory -Force $Out | Out-Null
 
 # The program itself, because launch.exe starts it and ends at once.
@@ -70,15 +71,17 @@ function Find-Exe($folder) {
     $release = (Get-Content -Raw (Join-Path $folder "current.json") | ConvertFrom-Json).release
     Join-Path $folder "releases/$release/payload/$exe"
 }
-# How often the program's threads were woken so far.
+# How often each thread of the program was woken so far.
 function Get-Wakes($id) {
-    $threads = Get-CimInstance Win32_PerfRawData_PerfProc_Thread -Filter "IDProcess = $id"
-    ($threads | Measure-Object ContextSwitchesPersec -Sum).Sum
+    $wakes = @{}
+    Get-CimInstance Win32_PerfRawData_PerfProc_Thread -Filter "IDProcess = $id" |
+        ForEach-Object { $wakes[$_.IDThread] = $_.ContextSwitchesPersec }
+    $wakes
 }
 # Starts it and waits for its window. No window after ten seconds: it works in the background.
 function Open-App($exe) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process $exe -PassThru
+    $process = Start-Process $exe -PassThru -RedirectStandardError $said
     $null = $process.Handle # or its exit code is lost
     $window = [IntPtr]::Zero
     while ($clock.Elapsed.TotalSeconds -lt 10 -and -not $process.HasExited) {
@@ -109,7 +112,11 @@ $rows = foreach ($folder in Get-ChildItem $Root -Directory | Where-Object { Test
     $first = Open-App $exe
     if ($first.Process.HasExited) {
         $code = $first.Process.ExitCode
-        $row.Result = if ($code -eq 0) { "closed itself" } else { "FAILED: ended with $code" }
+        $why = "$(Get-Content -Raw $said)".Trim() -replace '\s+', ' ' -replace '\|', '/'
+        # GitHub's machines have no graphics card, and Windows alone has only OpenGL 1.1.
+        $row.Result = if ($code -eq 0) { "closed itself" }
+            elseif ($why -match "opengl") { "not tried, needs a graphics driver: $why" }
+            else { "FAILED: ended with $code $why" }
         [pscustomobject]$row
         continue
     }
@@ -145,7 +152,10 @@ $rows = foreach ($folder in Get-ChildItem $Root -Directory | Where-Object { Test
         continue
     }
     $row["Processor %"] = [math]::Round(($app.Process.TotalProcessorTime.TotalSeconds - $busy) / $time * 100, 2)
-    $row["Wakes a second"] = [math]::Round(((Get-Wakes $app.Process.Id) - $wakes) / $clock.Elapsed.TotalSeconds, 1)
+    # A thread that ended meanwhile is not counted.
+    $after = Get-Wakes $app.Process.Id
+    $more = ($after.Keys | ForEach-Object { $after[$_] - $wakes[$_] } | Measure-Object -Sum).Sum
+    $row["Wakes a second"] = [math]::Round($more / $clock.Elapsed.TotalSeconds, 1)
     $row["Memory MB"] = [math]::Round($app.Process.PrivateMemorySize64 / 1MB, 1)
     if (-not (Close-App $app)) { $row.Result += ", stays when its window closes" }
     [pscustomobject]$row
