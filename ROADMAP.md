@@ -1,4 +1,6 @@
 # Roadmap
+**The task list for agents is [docs/TASKS.md](docs/TASKS.md):** what is left, with a "done when" and a prompt for each task.
+
 LyfeOS is a modular Windows desktop ecosystem, not only Explorer, Search, Monitor, Storage and JARVIS. Every app must be independently useful before deeper shell integration, and together they must feel like one cohesive experience. Phases are planning priorities, not proof that a feature is implemented. This file is the authority for phase assignments.
 
 ## Owner decisions
