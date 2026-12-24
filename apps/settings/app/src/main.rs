@@ -38,6 +38,9 @@ fn run(_: &[&str]) -> Result<(), String> {
 #[cfg(windows)]
 fn run(args: &[&str]) -> Result<(), String> {
     use backgrounds_core::flower;
+    if let Ok(me) = std::env::current_exe() {
+        backgrounds_core::own_cat(&me.with_file_name("pictures"));
+    }
     match args {
         [] => windows::run(false),
         ["--play"] => flower::play(chosen_startup()),

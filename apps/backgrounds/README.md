@@ -10,6 +10,10 @@ The photos are not in Git. Settings shows the `.jpg` and `.png` files in the `pi
 
 The last three, Bloom (a rose), Dream (a moon over clouds) and Cat, are drawn by the app at the size of your screen, a little low so the lock screen's clock stays clear.
 
+### A cat of your own
+
+With `startup-cat.txt` in the same `pictures` folder, Cat is the kitten in the grass under tall LyfeOS letters, and fills the screen. Without it, or with a broken file, Cat is the ginger one drawn for LyfeOS. The file is not in Git, because the photo it was made from has no known source or licence: personal use only, never in a pack for others.
+
 ## The startup picture
 
 `settings --at-next-sign-in` plays Bloom, Dream or Cat, whichever `appearance.startup` names, once, on the whole main screen, after the next normal Windows sign-in. Setup asks for it after the first install. It takes 12 seconds, at 24 pictures a second. Any key, any click or another window ends it at once. If Windows does not give it the keyboard, a click, Esc, Space or Enter still do. With Windows' animations off, one still picture shows for 4 seconds. `settings --play` plays it now.

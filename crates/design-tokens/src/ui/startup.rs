@@ -1,6 +1,7 @@
 //! The three startups: Bloom (the rose, see `bloom.rs`), Dream (a cobalt moon
 //! over curling clouds) and Cat (two eyes in the dark, then the whole cat).
-//! All end with the same title, at the same time.
+//! All end with the same title, at the same time. A cat of the person's own
+//! can take Cat's place, see `kitten.rs`.
 //!
 //! The moon, the clouds and the cat are our own drawings, turned into letters
 //! beforehand (`art/startup.js`, `art/README.md`). Here they are only placed,
@@ -8,6 +9,10 @@
 
 use super::bloom::{self, hash, lerp, mix, scale, smooth, Cell, Frame, Tint, DARK};
 use std::sync::OnceLock;
+
+#[path = "startup/kitten.rs"]
+mod kitten;
+pub use kitten::use_kitten;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Startup {
@@ -59,9 +64,15 @@ impl Startup {
             Startup::Bloom => bloom::at(canvas, t),
             Startup::Dream if t < DARK => dream(blank, t),
             Startup::Dream => bloom::title_at(blank, t, &COBALT),
+            Startup::Cat if kitten::here() => kitten::at(blank, t),
             Startup::Cat if t < DARK => cat(blank, t),
             Startup::Cat => bloom::title_at(blank, t, &GINGER),
         }
+    }
+
+    /// Does its still fill the screen, with a sky of its own?
+    pub fn fills_the_screen(self) -> bool {
+        self == Startup::Cat && kitten::here()
     }
 
     /// Its finest moment, for reduced motion, plain consoles and wallpapers.
@@ -69,6 +80,7 @@ impl Startup {
         match self {
             Startup::Bloom => bloom::still(canvas),
             Startup::Dream => self.at(canvas, FULL_SKY),
+            Startup::Cat if kitten::here() => self.at(canvas, bloom::STAY),
             Startup::Cat => self.at(canvas, FULL_CAT),
         }
     }
@@ -144,7 +156,27 @@ struct Place {
     x: f32,
     y: f32,
     k: f32,
+    /// How much taller than wide.
+    tall: f32,
     wrap: Option<i32>,
+    /// How bright a cell is behind its letter.
+    shade: f32,
+    /// How much paler the letter itself is.
+    pale: f32,
+}
+
+impl Place {
+    fn new(x: f32, y: f32, k: f32) -> Place {
+        Place {
+            x,
+            y,
+            k,
+            tall: 1.0,
+            wrap: None,
+            shade: 0.78,
+            pale: 0.22,
+        }
+    }
 }
 
 /// Puts frame `n` on the canvas. `light` gives each place of the drawing
@@ -158,11 +190,13 @@ fn put(
     light: impl Fn(f32, f32, bool) -> [f32; 3],
 ) {
     // Smaller than drawn: a cell takes the mean colour of all it covers.
-    let reach = ((1.0 / place.k - 1.0) / 2.0).round().max(0.0) as i32;
+    let reach = |k: f32| ((1.0 / k - 1.0) / 2.0).round().max(0.0) as i32;
+    let (kx, ky) = (place.k, place.k * place.tall);
+    let (wide, high) = (reach(kx), reach(ky));
     for y in 0..frame.h {
-        let v = (y as f32 + 0.5 - place.y) / place.k;
+        let v = (y as f32 + 0.5 - place.y) / ky;
         for x in 0..frame.w {
-            let u = (x as f32 + 0.5 - place.x) / place.k;
+            let u = (x as f32 + 0.5 - place.x) / kx;
             let u = place.wrap.map_or(u, |wide| u.rem_euclid(wide as f32));
             let (col, row) = (u.floor() as i32, v.floor() as i32);
             let Some((ink, number)) = art.get(n, col, row) else {
@@ -174,8 +208,8 @@ fn put(
                 continue;
             }
             let (mut sum, mut count) = ([0u32; 3], 0);
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
+            for dy in -high..=high {
+                for dx in -wide..=wide {
                     let col = place.wrap.map_or(col + dx, |w| (col + dx).rem_euclid(w));
                     let near = art.get(n, col, row + dy).map(|(_, number)| number);
                     let Some(c) = near
@@ -191,9 +225,9 @@ fn put(
             let colour = sum.map(|c| (c / count.max(1)) as u8);
             frame.cells[y * frame.w + x] = Cell {
                 ch: ink as char,
-                rgb: tinted(mix(colour, [255; 3], 0.22), k),
+                rgb: tinted(mix(colour, [255; 3], place.pale), k),
                 // Never pure black: that would let the console through.
-                bg: scale(tinted(colour, k), 0.78).map(|c| c.max(1)),
+                bg: scale(tinted(colour, k), place.shade).map(|c| c.max(1)),
             };
         }
     }
@@ -278,12 +312,7 @@ fn dream(mut frame: Frame, t: f32) -> Frame {
 
     // The moon: 62.5 rows across in its drawing, 64 rows high.
     let k = 0.7 * h / 62.5;
-    let moon = Place {
-        x: w / 2.0 - 64.0 * k,
-        y: 0.42 * h - 32.0 * k,
-        k,
-        wrap: None,
-    };
+    let moon = Place::new(w / 2.0 - 64.0 * k, 0.42 * h - 32.0 * k, k);
     let come = smooth(1.0, 2.0, t);
     // The sun goes from behind the moon to its side.
     let sun = lerp(2.95, 1.72, smooth(1.2, 4.6, t)) - 0.05 * (t - 4.6).max(0.0);
@@ -310,10 +339,8 @@ fn dream(mut frame: Frame, t: f32) -> Frame {
         if up > 0.0 {
             let k = 0.4 * h / 24.0;
             let place = Place {
-                x: w / 2.0 + drift * t * k,
-                y: h - high * h * up,
-                k,
                 wrap: Some(208),
+                ..Place::new(w / 2.0 + drift * t * k, h - high * h * up, k)
             };
             put(&mut frame, cloud_art(), n, &place, |_, _, _| {
                 [up * up, up * up, up]
@@ -422,12 +449,7 @@ fn pose(t: f32) -> usize {
 fn cat(mut frame: Frame, t: f32) -> Frame {
     let n = pose(t);
     let k = frame.h as f32 / 64.0;
-    let place = Place {
-        x: frame.w as f32 / 2.0 - 64.0 * k,
-        y: 0.0,
-        k,
-        wrap: None,
-    };
+    let place = Place::new(frame.w as f32 / 2.0 - 64.0 * k, 0.0, k);
     // A warm light comes from the left, and goes the way it came.
     let day = lerp(-0.6, 1.1, smooth(1.9, 3.3, t)) - 1.7 * smooth(7.3, 8.1, t);
     let lamp = |u: f32| smooth(0.0, 0.6, day + 0.55 - 0.9 * u / 128.0);
@@ -565,12 +587,16 @@ mod tests {
         }
     }
 
-    /// `LYFEOS_STARTUP_DUMP=dir [LYFEOS_BLOOM_SIZE=COLSxROWS] cargo test --
+    /// `LYFEOS_STARTUP_DUMP=dir [LYFEOS_BLOOM_SIZE=COLSxROWS]
+    /// [LYFEOS_KITTEN=startup-cat.txt] cargo test --
     /// --ignored dump_startups` writes every frame as bytes, 7 to a cell
     /// (letter, colour, shade), for previews.
     #[test]
     #[ignore]
     fn dump_startups() {
+        if let Ok(file) = std::env::var("LYFEOS_KITTEN") {
+            assert!(use_kitten(std::fs::read_to_string(file).unwrap()));
+        }
         let dir = std::path::PathBuf::from(std::env::var("LYFEOS_STARTUP_DUMP").unwrap());
         let size = std::env::var("LYFEOS_BLOOM_SIZE").unwrap_or("120x30".into());
         let (cols, rows) = size.split_once('x').unwrap();

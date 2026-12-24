@@ -63,6 +63,13 @@ pub fn pictures(folder: &Path) -> Vec<Picture> {
     all
 }
 
+/// Cat is the person's own when `startup-cat.txt` lies with the photos. A file
+/// that is not right changes nothing.
+pub fn own_cat(folder: &Path) -> bool {
+    std::fs::read_to_string(folder.join("startup-cat.txt"))
+        .is_ok_and(design_tokens::ui::startup::use_kitten)
+}
+
 /// A startup as a picture, for a screen of this size.
 #[cfg(windows)]
 pub fn draw(one: Startup, width: usize, height: usize) -> paint::Canvas {

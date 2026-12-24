@@ -69,10 +69,10 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 
 ## Part F: the startup picture at the first sign-in (about 8 minutes)
 
-Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
+Before the pack is built, the photos must be in `D:\LyfeOS\pictures`, with `startup-cat.txt` from `startup-dream-cat` in the project files beside them.
 
 1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Settings with the rest. At the question about your first sign-in pick 3, Cat. Expect the line "Your startup picture plays once at your next sign-in. Any key skips it."
-2. Sign out and sign in again. After the normal Windows sign-in, expect two green eyes in the dark, then the whole cat, on the whole main screen for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
+2. Sign out and sign in again. After the normal Windows sign-in, expect light over grass, the kitten, LyfeOS in tall letters and the stars, on the whole main screen (two green eyes and a ginger cat mean `startup-cat.txt` was not in the pack) for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
 3. Sign out and in once more. Expect no picture.
 4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\settings\launch.exe" --flower` and press a key at once. Expect the window right away.
    Then in Settings, Wallpaper and look, **Startup**, pick each of Bloom, Dream and Cat and press **Play**. Compare Dream and Cat with `startup-dream-cat` in the project files, press Space during one and click during another: both must end at once and not start again.

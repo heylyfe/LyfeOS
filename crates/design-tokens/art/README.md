@@ -36,6 +36,11 @@ moon, two banks of clouds, and a cat in 18 poses.
 | `startup-build.js` | draws them, gets the letters from Grainrad (same settings and terms as above) and each letter's colour from the drawing |
 | `startup-cat.txt`, `startup-moon.txt`, `startup-clouds.txt` | the result: a line of colours, then per frame its rows of letters and its rows of colours |
 
+`src/ui/startup/kitten.rs` plays another cat, when the person has one: a file
+of three such drawings parted by a line `=`, a kitten (9 poses, 69 x 64), a
+strip of grass that repeats (208 x 32) and the word LyfeOS (a frame for each
+letter, 104 x 42). It is not in Git, see `apps/backgrounds/README.md`.
+
 The phase of the moon, the stars, the light on the cat and its whiskers are
 worked out while it plays. To make them again: `node startup-build.js`, with
 Playwright's Chromium and internet.

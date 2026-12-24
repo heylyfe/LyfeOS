@@ -42,7 +42,11 @@ struct State {
 impl State {
     fn new(startup: Startup, width: usize, height: usize) -> Self {
         let glyphs = glyphs::make((height / 60).max(width.div_ceil(MOST.0) * 2).max(8));
-        let full = glyphs.grid(width, height);
+        let full = if startup.fills_the_screen() {
+            glyphs.cover(width, height)
+        } else {
+            glyphs.grid(width, height)
+        };
         Self {
             startup,
             start: Instant::now(),

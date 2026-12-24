@@ -28,6 +28,11 @@ impl Glyphs {
     pub fn grid(&self, width: usize, height: usize) -> Frame {
         Frame::new((width / self.width).max(1), (height / self.height).max(1))
     }
+
+    /// The smallest grid that leaves no edge of a screen bare.
+    pub fn cover(&self, width: usize, height: usize) -> Frame {
+        Frame::new(width.div_ceil(self.width), height.div_ceil(self.height))
+    }
 }
 
 /// Draws `frame` with its middle at `x`, `y`. Empty cells leave what is there.
@@ -77,6 +82,12 @@ fn dusk(one: Startup) -> [[u8; 3]; 2] {
 /// The startup's still on dark, a little low so a lock screen's clock stays
 /// clear.
 pub fn still(one: Startup, canvas: &mut Canvas, glyphs: &Glyphs) {
+    if one.fills_the_screen() {
+        let (w, h) = (canvas.width, canvas.height);
+        let frame = one.still(&glyphs.cover(w, h));
+        draw(canvas, &frame, glyphs, (w / 2) as isize, (h / 2) as isize);
+        return deepen(canvas);
+    }
     let [top, bottom] = dusk(one);
     canvas.fade(top, bottom);
     let (w, h) = (canvas.width, canvas.height);
@@ -88,6 +99,18 @@ pub fn still(one: Startup, canvas: &mut Canvas, glyphs: &Glyphs) {
     let grid = glyphs.grid(wide, h * 4 / 5);
     let place = ((w / 2) as isize, (h * 3 / 5) as isize);
     draw(canvas, &one.still(&grid), glyphs, place.0, place.1);
+}
+
+/// A bright sky turns blue towards the top, for the lock screen's white clock.
+fn deepen(canvas: &mut Canvas) {
+    let end = canvas.height * 9 / 20;
+    for (y, row) in canvas.pixels.chunks_exact_mut(canvas.width * 3).enumerate() {
+        let part = 1.0 - (y as f32 / end.max(1) as f32).min(1.0);
+        for (i, value) in row.iter_mut().enumerate() {
+            let top = [0.24, 0.40, 0.76][i % 3];
+            *value = (f32::from(*value) * (1.0 - part * (1.0 - top))) as u8;
+        }
+    }
 }
 
 #[cfg(test)]
