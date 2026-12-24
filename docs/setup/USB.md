@@ -2,7 +2,7 @@
 
 Installs LyfeOS as the system of a PC. It is Windows 11 underneath, from your own Microsoft download, so games, anti-cheat, drivers and updates keep working.
 
-**Status:** first version. Never run on a real PC. What was tried is in the pull request.
+**Status:** first version. Tried in a virtual machine with trial Windows 11, never on a real PC. What was tried is in the pull request.
 
 ## Make the stick (needs a Windows PC)
 
@@ -36,7 +36,7 @@ To go back, make the stick again with the Media Creation Tool and install from i
 3. Writes the same policies as Settings into the image, and switches off the `DiagTrack` service.
 4. Copies the signed pack to `C:\Program Files\LyfeOS`, where only an administrator can change it.
 5. Adds `setup.exe install --fresh` to the `RunOnce` list of new users. It runs as the person, not as administrator. Each new account on the PC gets it.
-6. Writes the image back as `install.swm` parts, because the stick is FAT32, which holds files up to 4 GB ([Microsoft's way](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/split-a-windows-image--wim--file-to-span-across-multiple-dvds?view=windows-11)).
+6. Writes the image back as `install.wim`, or as `install.swm` parts when it is larger than 3.8 GB, because the stick is FAT32, which holds files up to 4 GB ([Microsoft's way](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/split-a-windows-image--wim--file-to-span-across-multiple-dvds?view=windows-11)).
 
 The stick is not touched before the new image is finished. The boot files are never touched, so Secure Boot works as before. There is no answer file, so nothing can choose a drive or skip a question.
 

@@ -140,18 +140,26 @@ try {
     foreach ($hive in "LYFE_PC", "LYFE_SYSTEM", "LYFE_PERSON") { Invoke-Reg unload "HKLM\$hive" }
 
     Step "Putting LyfeOS in"
-    Copy-Item $Pack "$mount\Program Files\LyfeOS" -Recurse
+    $inside = "$mount\Program Files\LyfeOS"
+    if (Test-Path $inside) { Remove-Item -Recurse -Force $inside }   # a stick made before
+    Copy-Item $Pack $inside -Recurse
     # Downloaded files are marked, and Windows would ask about each at the first sign-in.
-    Get-ChildItem "$mount\Program Files\LyfeOS" -Recurse -File | Unblock-File
+    Get-ChildItem $inside -Recurse -File | Unblock-File
 
     Step "Closing it"
     Dismount-WindowsImage -Path $mount -Save | Out-Null
-    # A second export leaves out what was removed. In parts, because the stick
-    # is FAT32, which holds files up to 4 GB. Windows Setup reads install.swm.
+    Step "Packing it small (the longest step)"
+    # A second export leaves out what was removed.
     Export-WindowsImage -SourceImagePath "$Work\full.wim" -SourceIndex 1 -DestinationImagePath "$Work\slim.wim" -CompressionType max -CheckIntegrity | Out-Null
     Remove-Item "$Work\full.wim"
     New-Item -ItemType Directory "$Work\parts" | Out-Null
-    Split-WindowsImage -ImagePath "$Work\slim.wim" -SplitImagePath "$Work\parts\install.swm" -FileSize 3800 -CheckIntegrity | Out-Null
+    # The stick is FAT32, which holds files up to 4 GB. Windows Setup reads both
+    # names. Windows refuses to split an image that already fits in one part.
+    if ((Get-Item "$Work\slim.wim").Length -gt 3800MB) {
+        Split-WindowsImage -ImagePath "$Work\slim.wim" -SplitImagePath "$Work\parts\install.swm" -FileSize 3800 -CheckIntegrity | Out-Null
+    } else {
+        Move-Item "$Work\slim.wim" "$Work\parts\install.wim"
+    }
     $parts = Get-ChildItem "$Work\parts"
 
     # 5. Only now is the stick touched.
