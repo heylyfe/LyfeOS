@@ -890,7 +890,7 @@ impl PreviewApp {
                 ui.add_space(8.0);
             }
             let title = egui::RichText::new(title).font(strong(ui, 22.0));
-            ui.add(egui::Label::new(title).selectable(true));
+            ui.add(egui::Label::new(title));
             if !detail.is_empty() {
                 ui.set_max_width(520.0_f32.min(free.width() - 32.0));
                 note(ui, &detail, self.colors);

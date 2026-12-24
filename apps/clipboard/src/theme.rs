@@ -610,6 +610,8 @@ impl ThemeMapping {
         let radii = &self.radii;
         let typography = &self.typography;
         style.visuals.dark_mode = self.kind != ThemeKind::Light;
+        // Labels are not text to copy: dragging over them selects nothing.
+        style.interaction.selectable_labels = false;
         style.visuals.panel_fill = colors.background.to_color32();
         style.visuals.window_fill = colors.surface.to_color32();
         style.visuals.extreme_bg_color = colors.background.to_color32();
