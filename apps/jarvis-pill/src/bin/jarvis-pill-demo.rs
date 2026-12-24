@@ -3,7 +3,7 @@
 //!
 //!   jarvis-pill-demo                      Windows: shows the real overlay
 //!   jarvis-pill-demo --frames DIR [--scale 1.5]   any OS: writes PPM frames
-//!   add --pet ID, --reduced-motion, --full-access or --settings PATH to either
+//!   add --gemma, --pet ID, --reduced-motion, --full-access or --settings PATH to either
 
 use std::time::{Duration, Instant};
 
@@ -139,21 +139,23 @@ fn main() {
         "pill settings: enabled={} show_over_fullscreen={} reduced_motion={}",
         config.enabled, config.show_over_fullscreen, config.reduced_motion
     );
+    let guest = args.iter().any(|a| a == "--gemma").then_some("Gemma");
     match flag("--frames") {
         Some(dir) => {
             let scale = flag("--scale").and_then(|s| s.parse().ok()).unwrap_or(1.5);
-            write_frames(&dir, scale, config);
+            write_frames(&dir, scale, config, guest);
         }
-        None => run_overlay(config),
+        None => run_overlay(config, guest),
     }
 }
 
 /// 30 fps PPM frames composited over a plain grey desktop.
-fn write_frames(dir: &str, scale: f32, config: PillConfig) {
+fn write_frames(dir: &str, scale: f32, config: PillConfig, guest: Option<&'static str>) {
     std::fs::create_dir_all(dir).expect("create frames dir");
     let colors = Colors::from_tokens();
     let start = Instant::now();
     let mut model = PillModel::new(config, start);
+    model.set_guest(guest, start);
     let mut script = script().into_iter().peekable();
     let step = 1000 / 30;
     for (n, ms) in (0..END_MS).step_by(step as usize).enumerate() {
@@ -185,7 +187,7 @@ fn write_frames(dir: &str, scale: f32, config: PillConfig) {
 }
 
 #[cfg(windows)]
-fn run_overlay(config: PillConfig) {
+fn run_overlay(config: PillConfig, guest: Option<&'static str>) {
     use jarvis_pill::windows::Overlay;
     use jarvis_pill::PillRenderer;
     use notifications_core::windows::WindowsPresence;
@@ -195,6 +197,7 @@ fn run_overlay(config: PillConfig) {
     let presence = WindowsPresence;
     let start = Instant::now();
     let mut model = PillModel::new(config, start);
+    model.set_guest(guest, start);
     let mut script = script().into_iter().peekable();
     loop {
         let now = Instant::now();
@@ -221,7 +224,7 @@ fn run_overlay(config: PillConfig) {
 }
 
 #[cfg(not(windows))]
-fn run_overlay(_: PillConfig) {
+fn run_overlay(_: PillConfig, _: Option<&'static str>) {
     eprintln!("The overlay is Windows only. Use --frames DIR to render frames.");
     std::process::exit(2);
 }

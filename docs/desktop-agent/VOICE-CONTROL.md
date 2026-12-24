@@ -210,6 +210,8 @@ Marie's pick for long requests. LFM 3 in llama.cpp stays the quick one, and llam
 4. In Settings, JARVIS, "AI models", press the button next to "Bigger model" and choose Magnitude, then the model.
 5. Start Echo again and give it a long request, such as "open Notepad, then write a shopping list".
 
+You can also talk with Gemma: say ["summon Gemma"](../jarvis/HOST.md#summon-gemma).
+
 What to know:
 
 - **This model's refusals were removed** ("abliterated"), so it is likelier to follow a bad instruction hidden on a web page. Echo's own gate does not rely on the model: sending, deleting, paying and the other risky steps still ask on screen. That list is exact words, so watch it work. Google's own Gemma 4 12B is in Magnitude's list too and works the same way.

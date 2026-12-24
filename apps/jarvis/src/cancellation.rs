@@ -23,6 +23,11 @@ impl CancelToken {
         self.cancelled.load(Ordering::SeqCst)
     }
 
+    /// For a client with its own kind of token.
+    pub fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
     pub fn check(&self) -> Result<()> {
         if self.is_cancelled() {
             Err(CoreError::Cancelled)

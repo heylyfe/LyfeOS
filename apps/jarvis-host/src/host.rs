@@ -402,6 +402,7 @@ where
         let now = Instant::now();
         model.set_mic_level_dbfs(f32::from_bits(meter.load(Ordering::Acquire)), now);
         model.tick(now);
+        model.set_guest(core.guest(now), now);
         match model.frame(now) {
             Some(frame) => renderer.show(&frame)?,
             None => renderer.hide()?,
@@ -459,6 +460,7 @@ fn forward_host_event(
     );
     if wake {
         core.interrupt_answer();
+        core.keep_guest();
     }
     if wake && *desktop_active {
         match core.hold_desktop_task() {

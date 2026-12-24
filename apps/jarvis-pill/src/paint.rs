@@ -7,7 +7,7 @@
 use design_tokens::pets::SIZE;
 use design_tokens::{Rgb, TokenSet};
 
-use crate::{EchoFrame, PetPose, PillFrame, PillState, Shape};
+use crate::{EchoFrame, PetPose, PillFrame, PillState, Shape, GUEST_WIDTH};
 
 /// Anything that can put a frame on screen.
 pub trait PillRenderer {
@@ -71,6 +71,8 @@ pub struct Colors {
     pub error: Rgb,
     pub muted: Rgb,
     pub warning: Rgb,
+    /// The edge, signs and name while a guest listens.
+    pub guest: Rgb,
 }
 
 /// Words that the platform draws over a canvas.
@@ -99,8 +101,46 @@ impl Colors {
             error: c(t.syntax_color("dark", "error")),
             muted: c(t.theme_color("dark", "textMuted")),
             warning: c(t.syntax_color("dark", "warning")),
+            guest: c(t.syntax_color("dark", "heading")),
         }
     }
+}
+
+/// Where the mark ends and the rest begins, from the pill's left edge.
+fn content_left(frame: &PillFrame) -> f32 {
+    if frame.pet.is_some() {
+        48.0
+    } else {
+        36.0
+    }
+}
+
+/// The guest's name, which the platform draws over [`paint`]'s canvas. That
+/// canvas must then be painted at full opacity.
+pub fn pill_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextRun> {
+    let name = frame.guest.filter(|_| frame.state != PillState::Hidden)?;
+    let left =
+        canvas_size(scale).0 as f32 / 2.0 + (content_left(frame) - frame.shape.width / 2.0) * scale;
+    let shown = frame.content_opacity.clamp(0.0, 1.0);
+    let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * shown).round() as u8;
+    let (from, to) = (colors.surface, colors.guest);
+    Some(TextRun {
+        text: name.to_string(),
+        rect: [
+            left,
+            TOP_MARGIN * scale,
+            left + (GUEST_WIDTH - 10.0) * scale,
+            (TOP_MARGIN + frame.shape.height) * scale,
+        ]
+        .map(|edge| edge.round() as i32),
+        height: 15.0,
+        color: Rgb {
+            r: mix(from.r, to.r),
+            g: mix(from.g, to.g),
+            b: mix(from.b, to.b),
+        },
+        center: true,
+    })
 }
 
 /// Draw one frame at `scale`. Everything outside the pill stays transparent.
@@ -116,15 +156,25 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
     if alpha <= 0.0 {
         return c;
     }
+    let guest_colors = Colors {
+        border: colors.guest,
+        mark: colors.guest,
+        glyph: colors.guest,
+        ..*colors
+    };
+    let colors = match frame.guest {
+        Some(_) => &guest_colors,
+        None => colors,
+    };
     let cx = width as f32 / 2.0;
     let cy = (TOP_MARGIN + s.height / 2.0) * scale;
     let (hw, hh) = (s.width * scale / 2.0, s.height * scale / 2.0);
 
-    // Outline: 1 DIP border, then the solid surface inside it.
+    // Outline: 1 DIP border, 2 for a guest, then the solid surface inside it.
     c.fill(colors.border, alpha, |x, y| {
         rounded_box(x - cx, y - cy, hw, hh)
     });
-    let b = scale;
+    let b = if frame.guest.is_some() { 2.0 } else { 1.0 } * scale;
     c.fill(colors.surface, alpha, |x, y| {
         rounded_box(x - cx, y - cy, hw - b, hh - b)
     });
@@ -157,7 +207,7 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
 
     // Content area right of the mark.
     let (x0, x1) = (
-        left + u(if pet.is_some() { 48.0 } else { 36.0 }),
+        left + u(content_left(frame) + frame.guest.map_or(0.0, |_| GUEST_WIDTH)),
         right - u(16.0),
     );
     let mid = (x0 + x1) / 2.0;

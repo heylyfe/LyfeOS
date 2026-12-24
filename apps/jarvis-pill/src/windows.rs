@@ -44,8 +44,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::paint::{
-    echo_button, paint, paint_echo, paint_echo_outline, Canvas, Colors, EchoRenderer, PillRenderer,
-    TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH, TOP_MARGIN,
+    echo_button, paint, paint_echo, paint_echo_outline, pill_text, Canvas, Colors, EchoRenderer,
+    PillRenderer, TextRun, ECHO_PILL_HEIGHT, ECHO_PILL_WIDTH, TOP_MARGIN,
 };
 use crate::{paint_send_card, EchoFrame, PillFrame, ECHO_INPUT};
 
@@ -532,10 +532,22 @@ impl PillRenderer for Overlay {
     fn show(&mut self, frame: &PillFrame) -> io::Result<()> {
         let target = self.target();
         self.last_target = Some(target);
-        let canvas = paint(frame, target.scale, &self.colors);
+        let name = pill_text(frame, target.scale, &self.colors);
+        let mut opaque = frame.clone();
+        if name.is_some() {
+            opaque.shape.opacity = 1.0;
+        }
+        let canvas = paint(&opaque, target.scale, &self.colors);
         let w = canvas.width as i32;
         let x = target.work_left + ((target.work_right - target.work_left) - w) / 2;
-        update_layered(self.hwnd, &canvas, x, target.work_top, None)?;
+        let texts = name.as_ref().map(|name| {
+            (
+                std::slice::from_ref(name),
+                target.scale,
+                frame.shape.opacity,
+            )
+        });
+        update_layered(self.hwnd, &canvas, x, target.work_top, texts)?;
         show_window(self.hwnd, &mut self.visible);
         Ok(())
     }

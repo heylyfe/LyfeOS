@@ -6,6 +6,7 @@
 //! Echo's streaming parser and safety gate before it can reach that client.
 
 pub mod apps;
+pub mod chat;
 mod cloud;
 pub mod control;
 pub mod engine;
@@ -118,6 +119,12 @@ impl PlanDirective {
 #[derive(Clone, Debug, Default)]
 pub struct PlannerCancellation {
     cancelled: Arc<AtomicBool>,
+}
+
+impl From<Arc<AtomicBool>> for PlannerCancellation {
+    fn from(cancelled: Arc<AtomicBool>) -> Self {
+        Self { cancelled }
+    }
 }
 
 impl PlannerCancellation {

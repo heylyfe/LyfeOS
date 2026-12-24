@@ -29,11 +29,24 @@ What you say goes to the first of these that knows it:
    - **The PC** (`src/pc_control.rs`): "lock my PC", "put the PC to sleep" (after 5 seconds), and the five performance modes, such as "gaming mode" and "back to normal mode". Modes need [Session](../session/DESIGN.md).
    - **Volume and sound output** (`src/sound_control.rs`): "volume 30 percent", "mets le volume à 30", "switch to headphones", "play the sound on (device name)". An app that uses a separate device for calls keeps it.
 2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
-3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one.
+3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one. After "summon Gemma", Gemma 4 answers instead, see [Summon Gemma](#summon-gemma).
 
 **LFM 3 stays loaded and rests by itself.** It loads and warms up when the host starts. It is unloaded whenever Resource Engine reports anything but Normal (a game, a heavy app, low memory, away), and loads again when the PC is free. While it rests, 1 and 2 still work, and JARVIS says that it is resting for the rest. The check runs in `src/model_keeper.rs`.
 
 A desktop task that LFM 3 chose itself always asks first, also with hands-on control.
+
+### Summon Gemma
+
+Say **"summon Gemma"** ("invoque Gemma") and the bigger model takes over the conversation. Gemma sees what was said before. Say **"back to LFM"** or "goodbye Gemma" ("retour à LFM", "au revoir Gemma") to end it. Code: `src/gemma.rs`.
+
+- **You see who listens:** the pill gets a gold edge, gold signs and the name "Gemma". See [the pill](WAKE-PILL.md#a-guest-such-as-gemma).
+- **Which model:** the "Bigger model" picked in Settings, JARVIS, "AI models". Its name must contain "gemma" and it must run on this PC. Setup: [Gemma 4 12B in Magnitude](../desktop-agent/VOICE-CONTROL.md#gemma-4-12b-in-magnitude-as-the-bigger-brain).
+- **Gemma only talks.** Instant answers, app commands, "Echo, ..." and all questions before risky steps work as before, without it. Gemma has no tools and does not see the screen.
+- **Gemma leaves by itself** after 5 quiet minutes, when a game starts or the PC needs its memory, and when JARVIS stops. JARVIS then asks the engine to free the model's memory, as Echo does after a long task.
+- **If Gemma can't come,** JARVIS says why and stays: not set up, engine closed, not downloaded, no memory now, or not loaded within 55 seconds. The first load in Magnitude tunes itself for minutes, so press Load there once before.
+- Both speak with the same voice. LFM 3 stays loaded, so going back takes no time.
+
+**Tried here** with the real Gemma 4 12B file in llama.cpp, on a 4-core Linux processor and with typed words: Gemma remembered a cat's name that was only told to LFM, and asked for "Echo" when told to tidy the desktop. **Not tried:** Windows, a microphone, the Radeon, its speed and memory with both models loaded, real Magnitude in this path, and a French answer.
 
 **Set up LFM 3.** You need a `llama-server.exe` (Vulkan build for the Radeon), the LFM 3 GGUF file, and a text file with a key you make up. Add to the live command below:
 
@@ -330,7 +343,8 @@ Start the live command with the extra options from [the setup above](#quick-answ
 6. Ask the same three questions with "DFlash2 for LFM 3" off, then on (start JARVIS again after the switch). Expected: the same kind of answers, quicker, and about 0.5 GB more graphics memory in Task Manager. If it is not quicker, leave it off.
 7. Start JARVIS while an engine is out of date. Expected: one notification that names your version and the new one, and nothing installed.
 8. Say "set a timer for 1 minute" with Clock closed, then again with it open. Expected: Windows shows both, and the open Clock lists the second one at once. Then "remind me to stretch in 2 minutes", "how much time is left" and "cancel all timers".
-9. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
+9. Load Gemma once in Magnitude, pick it as the bigger model in Settings, then say "summon Gemma". Expected: the pill gets a gold edge and the name Gemma, and "Gemma is here". Ask something, then ask about it again without naming it. Say "back to LFM". Expected: the pill without gold, and Magnitude shows the model as stopped. Then close Magnitude and summon again. Expected: JARVIS says that its program is closed, and stays.
+10. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
 
 ### 10. Clean up and paste back
 
