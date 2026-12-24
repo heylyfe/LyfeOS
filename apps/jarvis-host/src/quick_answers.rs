@@ -1,6 +1,6 @@
 //! Questions with one right answer, so they need no language model.
 
-use chrono::{DateTime, Datelike, Timelike, Weekday};
+use chrono::{DateTime, Datelike, Days, NaiveDate, Timelike, Weekday};
 use chrono_tz::{Tz, TZ_VARIANTS};
 use daily_core::calculator::{evaluate_text, short_answer, Mode};
 use daily_core::sheet::convert_line;
@@ -9,19 +9,29 @@ use lyfe_voice::contract::Language::{self, English, French};
 
 const HELP_EN: &str = "Hold the talk key and ask me anything. I can open apps and websites, \
 control windows, tabs, volume and music, type for you, search the web, open Windows settings, \
-do sums, and tell the time.";
+set timers and reminders, tell the weather and the time, and do sums.";
 const HELP_FR: &str = "Maintenez la touche et demandez-moi ce que vous voulez. J'ouvre des \
 applications et des sites, je gère les fenêtres, les onglets, le volume et la musique, j'écris \
-pour vous, je cherche sur le web, j'ouvre les paramètres, je calcule et je donne l'heure.";
+pour vous, je cherche sur le web, j'ouvre les paramètres, je règle des minuteurs et des \
+rappels, je calcule et je donne la météo et l'heure.";
 
-/// `chance` is any number; it only picks the side of a coin or a die.
-pub(crate) fn answer(text: &str, now: DateTime<Tz>, chance: u64) -> Option<(String, Language)> {
+/// What was asked, in small letters and without polite words or "Jarvis".
+pub(crate) fn asked(text: &str) -> String {
     let said = spoken(text)
         .replace("what's", "what is")
         .replace("it's", "it is");
-    let said = said.strip_prefix("jarvis ").unwrap_or(&said);
+    let said = said
+        .strip_prefix("jarvis")
+        .filter(|rest| rest.starts_with([' ', ',']))
+        .unwrap_or(&said);
     let said = said.strip_suffix(" jarvis").unwrap_or(said);
-    let said = said.trim_matches([' ', ',']);
+    said.trim_matches([' ', ',']).to_string()
+}
+
+/// `chance` is any number; it only picks the side of a coin or a die.
+pub(crate) fn answer(text: &str, now: DateTime<Tz>, chance: u64) -> Option<(String, Language)> {
+    let said = asked(text);
+    let said = said.as_str();
     let english = |text: String| Some((text, English));
     let french = |text: String| Some((text, French));
     match said {
@@ -48,6 +58,18 @@ pub(crate) fn answer(text: &str, now: DateTime<Tz>, chance: u64) -> Option<(Stri
         | "quelle est la date"
         | "quelle est la date d'aujourd'hui"
         | "on est le combien" => return french(format!("Nous sommes {}.", date_fr(now))),
+        "what day is tomorrow" | "what day is it tomorrow" | "what is tomorrow's date" => {
+            return english(format!("Tomorrow is {}.", date_en(now + Days::new(1))))
+        }
+        "quel jour on est demain" | "on est quel jour demain" | "demain on est quel jour" => {
+            return french(format!("Demain, c'est {}.", date_fr(now + Days::new(1))))
+        }
+        "what week is it" | "what week number is it" | "week number" => {
+            return english(format!("It's week {}.", now.iso_week().week()))
+        }
+        "quelle semaine on est" | "on est quelle semaine" | "numéro de semaine" => {
+            return french(format!("C'est la semaine {}.", now.iso_week().week()))
+        }
         "flip a coin" | "toss a coin" | "heads or tails" => {
             return english(["Heads.", "Tails."][(chance % 2) as usize].into())
         }
@@ -76,6 +98,17 @@ pub(crate) fn answer(text: &str, now: DateTime<Tz>, chance: u64) -> Option<(Stri
             return french(HELP_FR.into())
         }
         _ => {}
+    }
+    for (starts, language) in [
+        (&["how many days until ", "how long until "][..], English),
+        (
+            &["combien de jours avant ", "dans combien de jours est "][..],
+            French,
+        ),
+    ] {
+        if let Some(day) = starts.iter().find_map(|start| said.strip_prefix(start)) {
+            return Some((days_until(day, now.date_naive(), language)?, language));
+        }
     }
     for start in ["what time is it in ", "what is the time in ", "time in "] {
         if let Some(there) = said.strip_prefix(start).and_then(place) {
@@ -113,7 +146,31 @@ pub(crate) fn answer(text: &str, now: DateTime<Tz>, chance: u64) -> Option<(Stri
     None
 }
 
-fn clock_en(at: DateTime<Tz>) -> String {
+fn days_until(name: &str, today: NaiveDate, language: Language) -> Option<String> {
+    let (month, day) = match name {
+        "christmas" | "christmas day" | "noël" => (12, 25),
+        "christmas eve" | "le réveillon" => (12, 24),
+        "new year" | "new year's" | "the new year" | "new year's day" | "le nouvel an" => (1, 1),
+        "halloween" => (10, 31),
+        "valentine's day" | "la saint-valentin" => (2, 14),
+        _ => return None,
+    };
+    let date = [0, 1]
+        .iter()
+        .filter_map(|years| NaiveDate::from_ymd_opt(today.year() + years, month, day))
+        .find(|date| *date >= today)?;
+    let days = (date - today).num_days();
+    Some(match (days, language) {
+        (0, French) => "C'est aujourd'hui !".into(),
+        (0, _) => "It's today!".into(),
+        (1, French) => "C'est demain.".into(),
+        (1, _) => "It's tomorrow.".into(),
+        (_, French) => format!("Encore {days} jours."),
+        _ => format!("{days} days."),
+    })
+}
+
+pub(crate) fn clock_en(at: DateTime<Tz>) -> String {
     let (pm, hour) = at.hour12();
     let half = if pm { "PM" } else { "AM" };
     match at.minute() {
@@ -122,7 +179,7 @@ fn clock_en(at: DateTime<Tz>) -> String {
     }
 }
 
-fn clock_fr(at: DateTime<Tz>) -> String {
+pub(crate) fn clock_fr(at: DateTime<Tz>) -> String {
     let hours = if at.hour() < 2 { "heure" } else { "heures" };
     match at.minute() {
         0 => format!("{} {hours}", at.hour()),
@@ -260,7 +317,7 @@ fn decimals(answer: &str, language: Language) -> String {
 }
 
 /// Numbers in words as digits: "twenty five", "quatre-vingt-dix".
-fn digits(said: &str, language: Language) -> String {
+pub(crate) fn digits(said: &str, language: Language) -> String {
     let words: &[(&str, u64)] = match language {
         French => &[
             ("zéro", 0),
@@ -356,7 +413,18 @@ fn digits(said: &str, language: Language) -> String {
             (None, Some(number)) => Some((0, number)),
             (Some((big, small)), Some(1000)) => Some((big + small.max(1) * 1000, 0)),
             (Some((big, small)), Some(100)) => Some((big, small.max(1) * 100)),
-            (Some((big, small)), Some(20)) if small % 100 == 4 => Some((big, small + 76)),
+            (Some((big, small)), Some(20)) if small % 100 == 4 && language == French => {
+                Some((big, small + 76))
+            }
+            // "seven thirty" is a time: two numbers, never 37.
+            (Some((big, small)), Some(number))
+                if number >= 10
+                    && small % 100 != 0
+                    && (language != French || (number >= 20 && small % 100 < 20)) =>
+            {
+                out.push((big + small).to_string());
+                Some((0, number))
+            }
             (Some((big, small)), Some(number)) => Some((big, small + number)),
             (Some(number), None) if matches!(*word, "and" | "et") && next.is_some() => Some(number),
             (number, None) => {
@@ -394,6 +462,13 @@ mod tests {
             ("Hello, Jarvis.", "Good morning. What can I do?"),
             ("Good morning.", "Good morning. What can I do?"),
             ("Roll a die", "4."),
+            (
+                "Jarvis, what day is tomorrow?",
+                "Tomorrow is Thursday, December 24.",
+            ),
+            ("How many days until Christmas?", "2 days."),
+            ("Combien de jours avant Noël ?", "Encore 2 jours."),
+            ("What week is it?", "It's week 52."),
         ] {
             assert_eq!(ask(question).unwrap_or_default(), said, "{question}");
         }
@@ -407,6 +482,7 @@ mod tests {
             ("What is 15 percent of 80?", "12."),
             ("How much is two thousand and ten minus 11?", "1999."),
             ("7 squared", "49."),
+            ("combien font soixante-quinze plus dix-sept", "92."),
             ("Combien font quatre-vingt-dix-sept fois deux ?", "194."),
             ("combien fait deux cent vingt et un plus mille", "1221."),
             ("Combien font vingt pour cent de cinquante", "10."),

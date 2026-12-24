@@ -65,7 +65,7 @@ fn french_search_and_monitor_routes_are_deterministic() {
     assert_eq!(search.language, jarvis_core::Language::French);
     assert_eq!(search.route, RouteSource::Deterministic);
     let monitor = core
-        .handle_text("utilisation cpu", &CancelToken::new())
+        .handle_text("Utilisation CPU.", &CancelToken::new())
         .unwrap();
     assert_eq!(monitor.language, jarvis_core::Language::French);
     assert_eq!(monitor.execution.unwrap().tool, "monitor");
