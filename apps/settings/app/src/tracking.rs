@@ -25,10 +25,13 @@ pub struct Sender {
     pub service: Option<&'static str>,
 }
 
+const AI: &str = r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI";
+const PAINT: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Paint";
 const DATA: &str = r"SOFTWARE\Policies\Microsoft\Windows\DataCollection";
 
 /// Names from Microsoft's policy pages (System, Privacy, Search and
-/// DeliveryOptimization), read 2026-12-23. The service is "OK to disable" in
+/// DeliveryOptimization, WindowsAI, Settings, RemoteAssistance), read 2026-12-23
+/// and 2026-12-24. The service is "OK to disable" in
 /// its guidance for Windows IoT Enterprise.
 pub const SENDERS: &[Sender] = &[
     Sender {
@@ -85,6 +88,51 @@ pub const SENDERS: &[Sender] = &[
             Root::Pc,
             r"SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
             "DODownloadMode",
+            0,
+        )],
+        service: None,
+    },
+    Sender {
+        id: "recall",
+        name: "AI that looks at my screen",
+        hint: "Recall and Click to Do. Off also deletes what Recall saved",
+        values: &[
+            (Root::Pc, AI, "DisableAIDataAnalysis", 1),
+            (Root::Pc, AI, "DisableClickToDo", 1),
+        ],
+        service: None,
+    },
+    Sender {
+        id: "paint",
+        name: "AI in Paint",
+        hint: "Cocreator, Image Creator and generative fill",
+        values: &[
+            (Root::Pc, PAINT, "DisableCocreator", 1),
+            (Root::Pc, PAINT, "DisableImageCreator", 1),
+            (Root::Pc, PAINT, "DisableGenerativeFill", 1),
+        ],
+        service: None,
+    },
+    Sender {
+        id: "tips",
+        name: "Tips from the internet in Windows Settings",
+        hint: "Its pages ask Microsoft for them",
+        values: &[(
+            Root::Pc,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+            "AllowOnlineTips",
+            0,
+        )],
+        service: None,
+    },
+    Sender {
+        id: "remote",
+        name: "Invitations to control this PC",
+        hint: "Windows' old Remote Assistance. Quick Assist keeps working",
+        values: &[(
+            Root::Pc,
+            r"SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services",
+            "fAllowToGetHelp",
             0,
         )],
         service: None,
@@ -154,7 +202,7 @@ mod tests {
     fn only_policies_and_nothing_that_protects_the_pc() {
         for sender in SENDERS {
             for (_, folder, _, _) in sender.values {
-                assert!(folder.starts_with(r"SOFTWARE\Policies\Microsoft\Windows\"));
+                assert!(folder.starts_with(r"SOFTWARE\") && folder.contains(r"\Policies\"));
                 for word in [
                     "defender",
                     "windowsupdate",

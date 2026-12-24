@@ -28,6 +28,7 @@ use settings::{
 };
 use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
+use settings_app::measure::{from_code, Runs};
 use settings_app::menu::{Answer, Listed, Menu};
 use settings_app::models::{Kind, Lists, Slot, Source};
 use settings_app::{
@@ -50,6 +51,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const CLASS: &str = "LyfeOS.Settings.Window";
 const VIEW_CLASS: &str = "LyfeOS.Settings.View";
 const PAGE_CLASS: &str = "LyfeOS.Settings.Page";
+const AMD: &str = "https://www.amd.com/en/support/download/drivers.html";
 /// A picture is ready: `wparam` is its number, `lparam` its boxed pixels.
 const WM_PICTURE: u32 = ui::WM_APP;
 /// A picture was set: `lparam` is a boxed `Result` with words for the person.
@@ -784,6 +786,22 @@ impl State {
                 self.say(words, Vec::new());
                 self.remake();
             }
+            Act::Whole(whole) => {
+                let on = !self.page.parts[index].on;
+                let words = match system::change_whole(self.hwnd, whole, on) {
+                    Ok(true) => format!("{}: {}.", whole.name(), if on { "on" } else { "off" }),
+                    Ok(false) => "Nothing changed, since you said no.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
+            Act::Measure(after) => self.measure(after),
+            Act::AmdPage => {
+                if let Err(error) = system::open_address(AMD) {
+                    self.say(format!("The page did not open: {error}"), Vec::new());
+                }
+            }
             Act::Clock => {
                 let on = !self.page.parts[index].on;
                 let here = system::windhawk().is_some();
@@ -1220,6 +1238,35 @@ impl State {
                 wallpaper::use_on_desktop(&folder, &file)
             }
         });
+    }
+
+    /// Beside the window: it waits for the game, then for a minute of it.
+    fn measure(&mut self, after: bool) {
+        if self.busy {
+            return;
+        }
+        let window = self.hwnd as isize;
+        self.in_windows(move || {
+            let Some(code) = system::ask_administrator(window as HWND, "--measure")? else {
+                return Ok("Nothing was measured, since you said no.".into());
+            };
+            let run = match from_code(code) {
+                Ok(run) => run,
+                Err(why) => return Ok(format!("Not measured. {why}")),
+            };
+            let file = system::runs_file().ok_or("There is no folder for the answer")?;
+            let mut runs = Runs::load(&file);
+            if after {
+                runs.after = Some(run);
+            } else {
+                // A new beginning: the old "after" belongs to another change.
+                (runs.before, runs.after) = (Some(run), None);
+            }
+            runs.save(&file).map_err(|error| error.to_string())?;
+            Ok(format!("Measured: {run}."))
+        });
+        let words = "Say yes, then open your game on the whole screen within 5 minutes. Play from one sound to the next, about a minute.";
+        self.say(words.into(), Vec::new());
     }
 
     fn get_windhawk(&mut self) {
