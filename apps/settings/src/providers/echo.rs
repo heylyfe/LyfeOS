@@ -38,6 +38,7 @@ fn models() -> impl Iterator<Item = SettingSchema> {
             "unsloth",
             "strata",
             "radiance",
+            "magnitude",
             "other",
             "claude code",
             "codex",

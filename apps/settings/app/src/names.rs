@@ -110,7 +110,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     (
         "echo.big_engine",
         "Echo: bigger model",
-        "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
+        "agent ai model llm engine llama unsloth strata magnitude radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
@@ -146,7 +146,7 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
     (
         "echo.engine",
         "Echo: quick model",
-        "agent ai model llm engine llama unsloth strata radiance claude codex chatgpt openai mistral api cloud",
+        "agent ai model llm engine llama unsloth strata magnitude radiance claude codex chatgpt openai mistral api cloud",
         Unit::None,
     ),
     (
