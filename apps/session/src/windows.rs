@@ -180,7 +180,11 @@ fn stay_connected(app: Option<&'static str>, mut on_event: impl FnMut(Event) + S
             }
             let (asked, news) = &LOOK_AGAIN;
             let mut asked = news
-                .wait_timeout_while(asked.lock().unwrap_or_else(PoisonError::into_inner), wait, |asked| !*asked)
+                .wait_timeout_while(
+                    asked.lock().unwrap_or_else(PoisonError::into_inner),
+                    wait,
+                    |asked| !*asked,
+                )
                 .map_or_else(|bad| bad.into_inner().0, |(asked, _)| asked);
             *asked = false;
             wait = (wait * 2).min(RETRY.1);

@@ -13,6 +13,7 @@ use ai_cli::{Cli, Model};
 use audio_core::{MainDevice, Volume, WindowsAudioBackend};
 use backgrounds_core::{ready, wallpaper};
 use design_tokens::ui::motion;
+use design_tokens::ui::win32::ask::{ask, Ask};
 use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, LEFT};
 use design_tokens::ui::win32::panel::ask_open;
 use design_tokens::ui::win32::{self, wide, AppClass, Brushes, IconKind};
@@ -25,6 +26,7 @@ use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
     SettingsError, ECHO_FAVORITES, THEME_SETTING,
 };
+use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::menu::{Answer, Listed, Menu};
 use settings_app::models::{Kind, Lists, Slot, Source};
@@ -782,6 +784,67 @@ impl State {
                 self.say(words, Vec::new());
                 self.remake();
             }
+            Act::Clock => {
+                let on = !self.page.parts[index].on;
+                let here = system::windhawk().is_some();
+                let question = Ask {
+                    logo: IconKind::Calendar,
+                    title: if here {
+                        "Open Calendar from the clock?"
+                    } else {
+                        "This needs Windhawk. Download it?"
+                    },
+                    words: "Windhawk is a free program that changes the taskbar while it runs. LyfeOS does not make it.",
+                    points: clock::RISKS,
+                    steps: false,
+                    yes: if here { "Accept and turn on" } else { "Accept and download" },
+                    no: Some("Not now"),
+                };
+                if on && !ask(self.hwnd, &question) {
+                    return;
+                }
+                let words = match system::let_clock_open_calendar(on) {
+                    Ok(()) if on && !here => {
+                        self.remake();
+                        return self.get_windhawk();
+                    }
+                    Ok(()) if on => "On. Now follow the steps below it.".into(),
+                    Ok(()) => "Off. The clock opens Windows' own calendar again.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
+            Act::GetWindhawk => self.get_windhawk(),
+            Act::OpenWindhawk => {
+                if let Err(error) = system::open_windhawk() {
+                    self.say(format!("Windhawk did not open: {error}"), Vec::new());
+                }
+            }
+            Act::OnlyExplorer => self.show_steps(
+                "Keep Windhawk out of games",
+                "An anti-cheat can still see that it runs. To be safer, press Exit on its icon beside the clock before you play.",
+                clock::ONLY_EXPLORER,
+            ),
+            Act::CopyAddOn => match system::copy_text(self.hwnd, clock::ADD_ON) {
+                Ok(()) => self.show_steps(
+                    "The add-on is copied",
+                    "Now paste it in Windhawk. You do this once.",
+                    clock::PASTE,
+                ),
+                Err(error) => self.say(error, Vec::new()),
+            },
+            Act::RemoveWindhawk => {
+                let words = "The taskbar goes back to how Windows made it. Everything else you added to Windhawk goes too.";
+                if !self.ask_to_remove("Remove Windhawk?", words) {
+                    return;
+                }
+                self.in_windows(|| {
+                    system::let_clock_open_calendar(false)?;
+                    system::winget("uninstall")?;
+                    Ok("Windhawk is gone, and the taskbar is Windows' own again.".into())
+                });
+            }
             Act::RemoveEdge => {
                 let words = match system::remove_edge() {
                     Ok(()) => {
@@ -808,6 +871,32 @@ impl State {
         }
     }
 
+    fn ask_to_remove(&self, title: &str, words: &str) -> bool {
+        let question = Ask {
+            logo: IconKind::Packages,
+            title,
+            words,
+            points: &[],
+            steps: false,
+            yes: "Remove",
+            no: Some("Keep"),
+        };
+        ask(self.hwnd, &question)
+    }
+
+    fn show_steps(&self, title: &str, words: &str, points: &clock::Points) {
+        let steps = Ask {
+            logo: IconKind::Calendar,
+            title,
+            words,
+            points,
+            steps: true,
+            yes: "Got it",
+            no: None,
+        };
+        ask(self.hwnd, &steps);
+    }
+
     /// Asks first, since what an app saved goes with it.
     fn remove_extras(&mut self, extras: Vec<&'static Extra>) {
         let names: Vec<_> = extras.iter().map(|extra| extra.name).collect();
@@ -815,10 +904,9 @@ impl State {
         if self.busy || extras.is_empty() {
             return;
         }
-        let question = format!(
-            "Remove {names}?\n\nWhat was saved in them on this PC goes too. You can get the apps back from the Store."
-        );
-        if win32::ask_yes(self.hwnd, &question) {
+        let words =
+            "What was saved in them on this PC goes too. You can get the apps back from the Store.";
+        if self.ask_to_remove(&format!("Remove {names}?"), words) {
             self.in_windows(move || {
                 system::remove_apps(&extras)?;
                 Ok(format!("Removed: {names}."))
@@ -1131,6 +1219,13 @@ impl State {
             } else {
                 wallpaper::use_on_desktop(&folder, &file)
             }
+        });
+    }
+
+    fn get_windhawk(&mut self) {
+        self.in_windows(|| {
+            system::winget("install")?;
+            Ok("Windhawk is on this PC. Next is step 2.".into())
         });
     }
 

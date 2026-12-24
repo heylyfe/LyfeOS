@@ -1,6 +1,8 @@
 #![allow(unsafe_code)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+#[path = "win32_ask.rs"]
+pub mod ask;
 #[path = "win32_canvas.rs"]
 pub mod canvas;
 #[path = "win32_panel.rs"]
@@ -1601,13 +1603,6 @@ pub fn show_no_window(app: &str, error: &str) {
         format!("{app} could not open: {error}")
     };
     show_error(null_mut(), &message);
-}
-
-/// A question that only Yes answers with yes.
-pub fn ask_yes(hwnd: foundation::HWND, question: &str) -> bool {
-    let (question, title) = (wide(question), wide("LyfeOS"));
-    let how = ui::MB_YESNO | ui::MB_ICONQUESTION | ui::MB_DEFBUTTON2;
-    unsafe { ui::MessageBoxW(hwnd, question.as_ptr(), title.as_ptr(), how) == ui::IDYES }
 }
 
 fn instance() -> foundation::HINSTANCE {

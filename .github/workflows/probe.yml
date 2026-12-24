@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -16,10 +16,24 @@ jobs:
         with: {workspaces: "apps/calculator", cache-directories: "D:\\t", cache-on-failure: true}
       - run: |
           $env:CARGO_TARGET_DIR = "D:\t"
-          cargo build --manifest-path apps/notifications/Cargo.toml --example probe
           cargo build --manifest-path apps/calculator/Cargo.toml
           cargo build --manifest-path apps/clock/Cargo.toml
           cargo build --manifest-path apps/screenshot/Cargo.toml
+          cargo build --manifest-path apps/media/Cargo.toml
+          cargo build --manifest-path apps/automation/app/Cargo.toml
+          cargo build --manifest-path apps/archive/Cargo.toml
+          cargo build --manifest-path apps/recovery/Cargo.toml
+          cargo build --manifest-path apps/settings/app/Cargo.toml
+          cargo build --manifest-path apps/control-centre/Cargo.toml
+          cargo build --manifest-path apps/session/Cargo.toml
+          cargo build --manifest-path apps/clipboard/Cargo.toml
+          cargo build --manifest-path apps/preview/Cargo.toml --features ui
+          cargo build --manifest-path apps/workspaces/Cargo.toml --example probe
+          copy D:\t\debug\examples\probe.exe D:\t\debug\examples\probe-ws.exe
+          git fetch -q --depth 1 origin vibe/main
+          git worktree add ../old FETCH_HEAD
+          $env:CARGO_TARGET_DIR = "D:\old"
+          cargo build --manifest-path ../old/apps/media/Cargo.toml
       - shell: powershell
         run: $env:CARGO_TARGET_DIR = "D:\t"; ./probe/probe.ps1
       - if: always()

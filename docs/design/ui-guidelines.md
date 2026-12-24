@@ -134,6 +134,13 @@ row of buttons (the first is primary) and a status line. Use it when an app
 needs nothing more; Archive was the first. It handles theme, DPI, keyboard,
 dropped files, file dialogs and messages from worker threads.
 
+### Question
+
+`win32::ask` asks a question or shows numbered steps over a dimmed window: a logo,
+a short title, one line about it, up to a few points, and two buttons that say
+what they do. The harmless answer has the keyboard. Settings uses it; Marie
+found the Windows message box ugly on 2026-12-24.
+
 ### App window
 
 Marie found the plain look (rows of equal buttons over a text box) ugly on

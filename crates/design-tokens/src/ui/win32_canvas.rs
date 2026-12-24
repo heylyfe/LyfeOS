@@ -241,6 +241,23 @@ impl Canvas {
         }
     }
 
+    /// How high [`Canvas::lines`] needs to be to show all of `text`.
+    pub fn lines_height(&self, text: &str, width: i32, font: gdi::HFONT) -> i32 {
+        let text = wide(text);
+        let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_CALCRECT;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: 0,
+        };
+        unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::DrawTextW(self.hdc, text.as_ptr(), -1, &mut rect, how);
+        }
+        rect.bottom
+    }
+
     /// Text on as many lines as it takes, in the middle of `rect`. When it is
     /// too long it starts at the top, like [`Canvas::lines`].
     pub fn lines_centered(&mut self, text: &str, rect: RECT, font: gdi::HFONT, color: Rgb) {

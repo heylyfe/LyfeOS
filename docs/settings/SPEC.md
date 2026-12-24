@@ -139,6 +139,15 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 - Left alone: crash reports (`WerSvc`), Defender, Windows Update, the hosts file, Secure Boot and TPM.
 - Known side effect: [Smart App Control](https://support.microsoft.com/windows/smart-app-control-faq-285ea03d-fa88-4d56-882e-6698afdb7003) may be off while optional diagnostic data is off.
 
+### Calendar from the taskbar clock
+
+`apps/settings/app/src/clock.rs` is the only exception to "no injection". Marie asked for it on 2026-12-24 ([decision 0011](../wiki/decisions/0011-taskbar-clock.md)).
+
+- Off by default. Turning it on names the broken taskbar and the banned game account and needs a yes; **Not now** has the keyboard at the start. Without Windhawk, the same question asks to download it, and accepting starts WinGet.
+- Settings writes one number of its own in `HKCU\Software\LyfeOS\Calendar`, starts WinGet for Windhawk when asked, and copies the add-on's text. It never writes to Windhawk's files or settings, and has no injector.
+- The person limits Windhawk to Explorer and pastes the add-on. Windhawk 1.7.3 has no supported way for another program to do that.
+- **Remove** turns it off and uninstalls Windhawk with WinGet.
+
 ### Extras of Windows
 
 `apps/settings/app/src/extras.rs` holds the apps that can go. Setup offers them all but Outlook and Weather after the first install, and Enter means yes. Settings, Apps removes or gets back each one.
