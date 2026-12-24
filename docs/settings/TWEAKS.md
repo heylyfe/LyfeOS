@@ -1,14 +1,14 @@
-# The 90 tweaks of MeroSys, judged
+# 90 gaming tweaks, judged
 
-On 2026-12-24 Marie asked to take over every tweak of [MeroSys](https://github.com/PIayer001/MeroSys) 2.4.0 that really helps. This is the whole list. The names are MeroSys's; the changes and the code are our own, because its scripts are closed and come from its server.
+On 2026-12-24 Marie asked for every gaming tweak that really helps. This is the whole list, with the names that another tweak app gives them. The changes and the code are our own.
 
-"No measured gain found" means that neither MeroSys nor the pages we read show one. Settings, Tweaks, **Did a change help my game?** measures any of them on the real PC.
+"No measured gain found" means that none of the pages we read show one. Settings, Tweaks, **Did a change help my game?** measures any of them on the real PC.
 
 ## Built now (15)
 
 In Settings, on the page Tweaks. What is about AI, tips and searches is under Privacy. Each can be switched back.
 
-| MeroSys calls it | |
+| Tweak | |
 | --- | --- |
 | Power Plan | "Power mode of Windows": Saving, Balanced or Fastest. Microsoft's own setting, not a plan from the internet |
 | CPU Maximum Performance Preference | The same "Power mode of Windows" |
@@ -28,7 +28,7 @@ In Settings, on the page Tweaks. What is about AI, tips and searches is under Pr
 
 ## LyfeOS already had it (15)
 
-| MeroSys calls it | |
+| Tweak | |
 | --- | --- |
 | Mouse & Keyboard Tweaks | Pointer acceleration and key repeat are in Mouse and keyboard. Bigger queues are placebo |
 | Disable Windows Copilot | Copilot can be removed in Apps |
@@ -48,7 +48,7 @@ In Settings, on the page Tweaks. What is about AI, tips and searches is under Pr
 
 ## Left out: no real gain (24)
 
-| MeroSys calls it | |
+| Tweak | |
 | --- | --- |
 | Gaming Network QoS Priority | Home routers and internet providers ignore the mark |
 | Fullscreen Exclusive Mode | An old way around for old games. Windows 11 shows full-screen games the fast way by itself |
@@ -77,7 +77,7 @@ In Settings, on the page Tweaks. What is about AI, tips and searches is under Pr
 
 ## Left out: breaks something or lowers protection (33)
 
-| MeroSys calls it | |
+| Tweak | |
 | --- | --- |
 | Disable VBS (Virtualization-Based Security) | Can give some FPS, but takes away a protection of Windows |
 | Disable Kernel Mitigations | Takes away processor protections |
@@ -87,14 +87,14 @@ In Settings, on the page Tweaks. What is about AI, tips and searches is under Pr
 | Disable SmartScreen | The same |
 | Lock SmartScreen Off (Policy) | The same |
 | Remove Hyper-V | Breaks WSL, Docker and Windows Sandbox |
-| AMD Advanced Tweak | It does not say what it changes: the script comes from its server |
-| Gaming Memory Large Pages | MeroSys itself warns that Warzone may not start |
+| AMD Advanced Tweak | Nobody says what it changes |
+| Gaming Memory Large Pages | Warzone may not start with it |
 | Disable Connected Standby | For laptops, and can stop sleep from working |
 | Disable Modern Standby (S0) | The same |
 | Bufferbloat Killer | Turning auto-tuning off makes downloads slower. A router setting fixes this properly |
 | BCDEdit Tweaks | A wrong value can stop Windows from starting |
 | Disable Windows Firewall | Takes away the firewall |
-| Disable Security Mitigations | Says itself that it breaks security |
+| Disable Security Mitigations | Breaks security |
 | Disable Error Reporting | Crash reports help to find a fault. They stay on purpose |
 | Disable Telemetry Scheduled Tasks | Also stops disk checks and the clean-up of old updates |
 | Disable Power Throttling | Only speeds up what runs behind the game |
@@ -117,16 +117,16 @@ In Settings, on the page Tweaks. What is about AI, tips and searches is under Pr
 
 This PC has a Radeon.
 
-| MeroSys calls it | |
+| Tweak | |
 | --- | --- |
 | Nvidia Advanced Tweak | Another make of card |
 | Disable Nvidia Telemetry | Another make of card |
 | HAGS Tweak | Another make of card |
 
-## Not tweaks, but also taken as ideas
+## Not tweaks, but also built
 
-- Crash and hardware error check, from its crash history. Ours stays on the PC.
-- Radeon driver age, from its driver page.
-- The before and after test. MeroSys does not have one.
+- Crash and hardware error check. It stays on the PC.
+- Radeon driver age.
+- The before and after test.
 
-Its 22 BIOS settings are not ours to write: that needs two drivers that are on the LOLDrivers list of vulnerable drivers. Of its 85 apps to remove, `extras.rs` has the ones that are safe.
+BIOS settings are not ours to write: that needs two drivers that are on the LOLDrivers list of vulnerable drivers. Of the apps such tools remove, `extras.rs` has the ones that are safe.
