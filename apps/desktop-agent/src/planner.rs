@@ -366,7 +366,7 @@ pub fn default_config_path() -> Option<PathBuf> {
         })
 }
 
-fn engine_url(engine: Engine, url: &str) -> Result<&str, String> {
+pub(crate) fn engine_url(engine: Engine, url: &str) -> Result<&str, String> {
     match url.trim() {
         "" => engine
             .default_url()
@@ -780,7 +780,7 @@ impl Server<'_> {
         .and_then(without_thoughts)
     }
 
-    fn stream(
+    pub(crate) fn stream(
         &self,
         messages: Vec<Value>,
         cancel: &PlannerCancellation,
@@ -812,7 +812,7 @@ impl Server<'_> {
 
 /// Drops what a model wrote while thinking. A command it only considered must
 /// never run.
-fn without_thoughts(text: String) -> Result<String, String> {
+pub(crate) fn without_thoughts(text: String) -> Result<String, String> {
     let reply = match text.rsplit_once("</think>") {
         Some((_, reply)) => reply,
         None if text.contains("<think>") => "",

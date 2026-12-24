@@ -88,6 +88,9 @@ impl Default for PillConfig {
     }
 }
 
+/// Room for a guest's name and the gap after it, in DIPs. Fits "Gemma".
+pub const GUEST_WIDTH: f32 = 66.0;
+
 /// Pill outline in device-independent pixels (1 DIP = 1 px at 100 %).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
@@ -99,7 +102,7 @@ pub struct Shape {
 impl Shape {
     /// The largest pill, so overlays can size their window once.
     pub const MAX: Shape = Shape {
-        width: 248.0,
+        width: 248.0 + GUEST_WIDTH,
         height: 40.0,
         opacity: 1.0,
     };
@@ -153,6 +156,9 @@ pub struct PillFrame {
     /// Glyph opacity, so content fades in after the outline grows.
     pub content_opacity: f32,
     pub pet: Option<PetPose>,
+    /// Another model the person called, such as Gemma. The pill then has
+    /// another colour and carries this name.
+    pub guest: Option<&'static str>,
 }
 
 /// The pet and what it does right now.
@@ -199,6 +205,7 @@ pub struct PillModel {
     speak_duration: Option<Duration>,
     error: Option<String>,
     suppressed: bool,
+    guest: Option<&'static str>,
 }
 
 impl PillModel {
@@ -220,6 +227,7 @@ impl PillModel {
             speak_duration: None,
             error: None,
             suppressed: false,
+            guest: None,
         }
     }
 
@@ -241,6 +249,35 @@ impl PillModel {
 
     pub fn set_full_access(&mut self, enabled: bool) {
         self.config.full_access = enabled;
+    }
+
+    /// Who listens and answers now; None is JARVIS himself.
+    pub fn set_guest(&mut self, guest: Option<&'static str>, now: Instant) {
+        if self.guest == guest {
+            return;
+        }
+        let from = self.shape_at(now);
+        self.guest = guest;
+        if self.state != PillState::Hidden {
+            self.transition = Transition {
+                from,
+                to: self.target(self.state),
+                start: now,
+                length: if self.config.reduced_motion {
+                    Duration::ZERO
+                } else {
+                    MORPH
+                },
+            };
+        }
+    }
+
+    fn target(&self, state: PillState) -> Shape {
+        let mut shape = Shape::for_state(state);
+        if self.guest.is_some() && state != PillState::Hidden {
+            shape.width += GUEST_WIDTH;
+        }
+        shape
     }
 
     pub fn set_reduced_motion(&mut self, reduced: bool) {
@@ -388,6 +425,7 @@ impl PillModel {
                 .flatten(),
             content_opacity,
             pet: self.config.pet.clone().map(|pet| self.pose(pet, held)),
+            guest: self.guest,
         })
     }
 
@@ -490,7 +528,7 @@ impl PillModel {
         self.entered = now;
         self.transition = Transition {
             from,
-            to: Shape::for_state(state),
+            to: self.target(state),
             start: now,
             length,
         };

@@ -267,6 +267,19 @@ pub trait ModelProvider: Send {
     }
 }
 
+/// A model outside Core that the person asked for by name. It only talks: Core
+/// gives it no tools and treats what it writes as words, never as an action.
+pub trait Guest: Send + Sync {
+    fn answer(
+        &self,
+        said: &str,
+        language: Language,
+        history: &[ContextMessage],
+        cancel: &CancelToken,
+        on_words: &mut dyn FnMut(&str),
+    ) -> Result<String>;
+}
+
 pub struct ModelManager {
     providers: HashMap<String, Box<dyn ModelProvider>>,
     specs: HashMap<String, ModelSpec>,

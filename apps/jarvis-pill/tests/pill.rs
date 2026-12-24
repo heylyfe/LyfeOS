@@ -679,3 +679,56 @@ fn standard_easing_has_fixed_ends_and_rises() {
         last = y;
     }
 }
+
+#[test]
+fn a_guest_changes_the_colour_and_says_the_name() {
+    let t0 = Instant::now();
+    let config = PillConfig {
+        reduced_motion: true,
+        ..PillConfig::default()
+    };
+    let mut model = PillModel::new(config, t0);
+    model.set_guest(Some("Gemma"), t0);
+    assert!(model.frame(t0).is_none(), "calling a guest shows no pill");
+    let _ = model.apply(PillInput::Woken, t0);
+    let colors = jarvis_pill::Colors::from_tokens();
+    let guest = model.frame(t0).unwrap();
+    model.set_guest(None, t0);
+    let own = model.frame(t0).unwrap();
+
+    // A plain spot near the pill's top edge, in the middle.
+    let surface = |frame: &jarvis_pill::PillFrame| {
+        let canvas = jarvis_pill::paint(frame, 1.0, &colors);
+        let at = ((12 * canvas.width + canvas.width / 2) * 4) as usize;
+        [2, 1, 0, 3].map(|channel| canvas.pixels[at + channel])
+    };
+    let solid = |c: design_tokens::Rgb| [c.r, c.g, c.b, 255];
+    assert_eq!(surface(&guest), solid(colors.guest_surface));
+    assert_eq!(surface(&own), solid(colors.surface));
+
+    let name = jarvis_pill::paint::pill_text(&guest, 1.0, &colors).unwrap();
+    assert_eq!((name.text.as_str(), name.color), ("Gemma", colors.glyph));
+    assert_eq!(jarvis_pill::paint::pill_text(&own, 1.0, &colors), None);
+    assert_eq!(
+        guest.shape.width,
+        own.shape.width + jarvis_pill::GUEST_WIDTH
+    );
+    let _ = model.apply(PillInput::Heard, t0);
+    model.set_guest(Some("Gemma"), t0);
+    let _ = model.apply(PillInput::SpeakingStarted { duration_ms: None }, t0);
+    assert!(model.frame(t0).unwrap().shape.width <= jarvis_pill::Shape::MAX.width);
+}
+
+#[test]
+fn a_guest_who_comes_or_leaves_stretches_the_open_pill() {
+    let t0 = Instant::now();
+    let mut model = PillModel::new(PillConfig::default(), t0);
+    let _ = model.apply(PillInput::Woken, t0);
+    let t1 = t0 + Duration::from_millis(400);
+    let before = model.frame(t1).unwrap().shape.width;
+    model.set_guest(Some("Gemma"), t1);
+    assert_eq!(model.frame(t1).unwrap().shape.width, before, "no jump");
+    let t2 = t1 + Duration::from_millis(250);
+    let after = model.frame(t2).unwrap().shape.width;
+    assert_eq!(after, before + jarvis_pill::GUEST_WIDTH);
+}

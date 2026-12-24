@@ -4,6 +4,7 @@ mod core_adapter;
 mod desktop_agent;
 mod early_speech;
 mod engine_updates;
+mod gemma;
 mod host;
 mod hotkey;
 mod media_control;

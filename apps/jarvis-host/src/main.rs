@@ -302,6 +302,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     };
     let mut core = HostCoreAdapter::with_native_apps_and_notes(apps, notes)
         .map_err(|error| error.to_string())?;
+    core.use_settings(options.settings.path.clone());
     match model {
         Some((spec, provider)) => core
             .attach_model(spec, Box::new(provider), options.language)
@@ -666,8 +667,9 @@ struct ConsoleRenderer {
 impl HostRenderer for ConsoleRenderer {
     fn show(&mut self, frame: &PillFrame) -> Result<(), String> {
         let line = format!(
-            "pill: {:?} level={}/20 dots={} progress={:?} error={:?}",
+            "pill: {:?} with={} level={}/20 dots={} progress={:?} error={:?}",
             frame.state,
+            frame.guest.unwrap_or("JARVIS"),
             (frame.level * 20.0).round() as u8,
             frame.dots,
             frame.progress.map(|value| (value * 20.0).round() as u8),

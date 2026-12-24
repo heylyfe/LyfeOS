@@ -1,7 +1,10 @@
 use std::{
     fs,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -15,7 +18,7 @@ use crate::{
     input::{InputProcessor, Language, ProcessedInput},
     memory::{MemoryEntry, MemoryStore},
     model::{
-        parse_model_intent, EscalationRequest, ModelIntent, ModelManager, ModelProvider,
+        parse_model_intent, EscalationRequest, Guest, ModelIntent, ModelManager, ModelProvider,
         ModelRequest, ModelRole, ModelSpec,
     },
     resource::{ResourceGovernor, ResourcePolicy, ResourceSample, ResourceState},
@@ -250,6 +253,7 @@ impl JarvisBuilder {
             models: self.models,
             resources: self.resources,
             core_model: self.core_model,
+            guest: None,
             specialist_model: self.specialist_model,
             escalation_policy: self.escalation_policy,
             last_escalation: None,
@@ -273,6 +277,7 @@ pub struct JarvisCore {
     models: ModelManager,
     resources: ResourceGovernor,
     core_model: Option<String>,
+    guest: Option<Arc<dyn Guest>>,
     specialist_model: Option<String>,
     escalation_policy: EscalationPolicy,
     last_escalation: Option<Instant>,
@@ -419,6 +424,12 @@ impl JarvisCore {
         self.models.register(spec, provider)?;
         self.core_model = Some(id);
         Ok(())
+    }
+
+    /// Who answers what no rule knows, instead of the primary model. Rules,
+    /// tools and confirmations stay Core's.
+    pub fn set_guest(&mut self, guest: Option<Arc<dyn Guest>>) {
+        self.guest = guest;
     }
 
     pub fn full_access_enabled(&self) -> bool {
@@ -815,6 +826,23 @@ impl JarvisCore {
         cancel: &CancelToken,
         on_words: Option<&mut dyn FnMut(&str)>,
     ) -> Result<TurnResult> {
+        if let Some(guest) = self.guest.clone() {
+            let mut quiet = |_: &str| {};
+            let answer = guest.answer(
+                &processed.text,
+                processed.language,
+                &history,
+                cancel,
+                on_words.unwrap_or(&mut quiet),
+            )?;
+            return Ok(self.draft(
+                request_id,
+                processed.language,
+                RouteSource::Specialist,
+                TurnStatus::Completed,
+                answer,
+            ));
+        }
         let Some(model_id) = self.core_model.clone() else {
             return Ok(self.draft(
                 request_id,

@@ -9,6 +9,7 @@ use crate::{PlanContext, Planner, PlannerCancellation};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::process::Stdio;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 /// Makes llama.cpp write nothing but command lines Echo understands.
@@ -182,16 +183,19 @@ impl Engine {
 
     /// Asks the engine to free the model's memory. Engines without such a
     /// request ignore it or answer with an error, which changes nothing.
-    pub(crate) fn unload(self, endpoint: &str, model: &str, key: Option<&str>) {
+    pub(crate) fn unload(
+        self,
+        endpoint: &str,
+        model: &str,
+        key: Option<&str>,
+    ) -> Option<JoinHandle<()>> {
         let path = match self {
             Self::LlamaCpp => "/models/unload",
             Self::Strata => "/model/unload",
             Self::Magnitude => return stop_magnitude(endpoint, model),
-            _ => return,
+            _ => return None,
         };
-        let Some(base) = endpoint.strip_suffix("/v1/chat/completions") else {
-            return;
-        };
+        let base = endpoint.strip_suffix("/v1/chat/completions")?;
         let mut request = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_secs(5))
@@ -201,22 +205,20 @@ impl Engine {
             request = request.set("Authorization", &format!("Bearer {key}"));
         }
         let body = json!({"model": model});
-        // The task is over; nobody should wait for this.
-        std::thread::spawn(move || {
+        // The task is over; nobody has to wait for this.
+        Some(std::thread::spawn(move || {
             let _ = request.send_json(body);
-        });
+        }))
     }
 }
 
 /// Magnitude has no request for this, only its own command. Without it the
 /// model would keep its memory for an hour, also into a game.
-fn stop_magnitude(endpoint: &str, model: &str) {
-    let Some(base) = endpoint.strip_suffix("/inference/v1/chat/completions") else {
-        return;
-    };
+fn stop_magnitude(endpoint: &str, model: &str) -> Option<JoinHandle<()>> {
+    let base = endpoint.strip_suffix("/inference/v1/chat/completions")?;
     let health = format!("{base}/health");
     let model = model.to_owned();
-    std::thread::spawn(move || {
+    Some(std::thread::spawn(move || {
         let agent = ureq::AgentBuilder::new()
             .redirects(0)
             .timeout(Duration::from_secs(5))
@@ -244,7 +246,7 @@ fn stop_magnitude(endpoint: &str, model: &str) {
         if !command.status().is_ok_and(|status| status.success()) {
             eprintln!("magnitude did not free the big model's memory");
         }
-    });
+    }))
 }
 
 /// True for a request that needs planning: a long one, or several steps.

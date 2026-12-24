@@ -3,6 +3,7 @@ use crate::desktop_agent::{
     DesktopAgentPort, DesktopAgentTool, DesktopContext, DesktopState, DesktopTask,
 };
 use crate::early_speech::EarlySpeech;
+use crate::gemma::{self, Gemma};
 use crate::media_control;
 use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
@@ -13,7 +14,7 @@ use chrono::DateTime;
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
 use jarvis_core::macros::LocalMacros;
-use jarvis_core::model::{ModelProvider, ModelSpec};
+use jarvis_core::model::{Guest, ModelProvider, ModelSpec};
 use jarvis_core::setups::LocalSetups;
 use jarvis_core::tools::ToolAdapters;
 use jarvis_core::voice::TranscriptionResult;
@@ -26,9 +27,10 @@ use lyfe_voice::contract::{
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::error::{VoiceError, VoiceResult};
 use lyfe_voice::CancellationToken;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The keeper spaces its own tries, and a game may end right after it began.
 const MODEL_RELOAD_COOLDOWN: Duration = Duration::ZERO;
@@ -38,6 +40,9 @@ type ScreenWatcher = Box<dyn Fn(bool) + Send + Sync>;
 pub struct HostCoreAdapter {
     core: Arc<Mutex<JarvisCore>>,
     keeper: Option<ModelKeeper>,
+    /// Gemma, while the person talks with it, and when they last spoke.
+    gemma: Mutex<Option<(Arc<Gemma>, Instant)>>,
+    settings: Option<PathBuf>,
     /// Stops the answer that is being worked out.
     turn: Mutex<CancelToken>,
     answering: AtomicBool,
@@ -143,6 +148,8 @@ impl HostCoreAdapter {
         Self {
             core: Arc::new(Mutex::new(core)),
             keeper: None,
+            gemma: Mutex::new(None),
+            settings: None,
             turn: Mutex::new(CancelToken::new()),
             answering: AtomicBool::new(false),
             apps,
@@ -193,9 +200,93 @@ impl HostCoreAdapter {
         if let Some(watcher) = self.rest_watcher.as_ref().filter(|_| rest || was_resting) {
             watcher(rest);
         }
-        if self.keeper.as_ref().is_some_and(|keeper| keeper.rest(rest)) && rest {
+        let changed = self.keeper.as_ref().is_some_and(|keeper| keeper.rest(rest));
+        if rest && (changed || !was_resting) {
             self.interrupt_answer();
+            self.dismiss_gemma();
         }
+    }
+
+    /// Where the bigger model is picked. None is the person's own Settings.
+    pub fn use_settings(&mut self, path: Option<PathBuf>) {
+        self.settings = path;
+    }
+
+    /// Who the person talks with, if not JARVIS's own model. Gemma leaves by
+    /// itself after a while without a word.
+    pub fn guest(&self, now: Instant) -> Option<&'static str> {
+        let last = self.gemma.lock().ok()?.as_ref()?.1;
+        if now.saturating_duration_since(last) >= gemma::STAYS && !self.answering() {
+            self.dismiss_gemma();
+            return None;
+        }
+        Some(gemma::NAME)
+    }
+
+    /// The person talks, so Gemma stays.
+    pub fn keep_guest(&self) {
+        if let Ok(mut gemma) = self.gemma.lock() {
+            if let Some((_, last)) = gemma.as_mut() {
+                *last = Instant::now();
+            }
+        }
+    }
+
+    /// Gives Gemma's memory back. False when Gemma was not here.
+    fn dismiss_gemma(&self) -> bool {
+        let gemma = self.gemma.lock().ok().and_then(|mut gemma| gemma.take());
+        gemma.map(|(gemma, _)| gemma.unload()).is_some()
+    }
+
+    /// "Summon Gemma" and "back to LFM". None when it was cancelled.
+    fn change_guest(
+        &self,
+        ask: gemma::Ask,
+        language: Language,
+        say: &mut dyn FnMut(&str),
+    ) -> Option<&'static str> {
+        use gemma::Line;
+        let line = match ask {
+            gemma::Ask::Leave if self.dismiss_gemma() => Line::Left,
+            gemma::Ask::Leave => Line::NotHere,
+            gemma::Ask::Come if self.guest(Instant::now()).is_some() => {
+                self.keep_guest();
+                Line::AlreadyHere
+            }
+            gemma::Ask::Come => {
+                let turn = CancelToken::new();
+                if let Ok(mut current) = self.turn.lock() {
+                    *current = turn.clone();
+                }
+                // Set after the token: a game that starts now is seen here, or
+                // cancels the token.
+                if self.at_rest.load(Ordering::Acquire) {
+                    return Some(Line::NoMemory.text(language));
+                }
+                say(Line::Coming.text(language));
+                self.answering.store(true, Ordering::Release);
+                let came = Gemma::summon(self.settings.as_deref(), language, &turn);
+                self.answering.store(false, Ordering::Release);
+                match came {
+                    Ok(came) => {
+                        if let Ok(mut gemma) = self.gemma.lock() {
+                            *gemma = Some((Arc::new(came), Instant::now()));
+                        }
+                        // It may have finished loading just as a game began.
+                        if self.at_rest.load(Ordering::Acquire) {
+                            self.dismiss_gemma();
+                            Line::NoMemory
+                        } else {
+                            Line::Here
+                        }
+                    }
+                    Err(_) if self.at_rest.load(Ordering::Acquire) => Line::NoMemory,
+                    Err(_) if turn.is_cancelled() => return None,
+                    Err(line) => line,
+                }
+            }
+        };
+        Some(line.text(language))
     }
 
     /// Drops the answer that is being worked out, if there is one.
@@ -352,6 +443,11 @@ impl HostCoreAdapter {
         if let Some(keeper) = &self.keeper {
             keeper.stop();
         }
+        let gemma = self.gemma.lock().ok().and_then(|mut gemma| gemma.take());
+        // This program is about to end, and would take the request with it.
+        if let Some(unloading) = gemma.and_then(|(gemma, _)| gemma.unload()) {
+            let _ = unloading.join();
+        }
     }
 
     pub fn pending_confirmation_id(&self) -> VoiceResult<Option<String>> {
@@ -492,6 +588,11 @@ impl HostCoreAdapter {
         if let Some(keeper) = &self.keeper {
             core.rest_models(keeper.resting(), &CancelToken::new())?;
         }
+        let gemma = self.gemma.lock().ok().and_then(|gemma| {
+            let (gemma, _) = gemma.as_ref()?;
+            Some(Arc::clone(gemma) as Arc<dyn Guest>)
+        });
+        core.set_guest(gemma);
         self.answering.store(true, Ordering::Release);
         let result = core.handle_transcription_streaming(said, &turn, Some(on_words));
         self.answering.store(false, Ordering::Release);
@@ -651,6 +752,30 @@ impl CoreAdapter for HostCoreAdapter {
                 ));
             }
         }
+        self.keep_guest();
+        if let Some((ask, language)) = gemma::parse(&transcription.text) {
+            let language_code = to_core_language(language);
+            let said = self.change_guest(ask, language, &mut |line| {
+                let _ = say(speech_request(
+                    line.to_string(),
+                    language_code,
+                    language_code,
+                    transcription.segment_id,
+                    &self.next_request_id,
+                ));
+            });
+            cancel.check()?;
+            return Ok(match said {
+                Some(line) => speech_response_directive(
+                    line.to_string(),
+                    language_code,
+                    language_code,
+                    transcription.segment_id,
+                    &self.next_request_id,
+                ),
+                None => CoreDirective::None,
+            });
+        }
         if let Some(command) = parse_note_command(&transcription.text) {
             let response = note_response(command, &self.notes);
             cancel.check()?;
@@ -750,6 +875,19 @@ impl CoreAdapter for HostCoreAdapter {
                     ) if self.resting() && !self.cancel.is_cancelled() => {
                         return Ok(speech_response_directive(
                             resting_reply(fallback_language).to_string(),
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        ));
+                    }
+                    // Gemma's engine was closed or gave up.
+                    Err(CoreError::ModelUnavailable(reason)) if self.dismiss_gemma() => {
+                        eprintln!("jarvis-host: Gemma stopped answering: {reason}");
+                        return Ok(speech_response_directive(
+                            gemma::Line::Lost
+                                .text(to_voice_language(fallback_language))
+                                .to_string(),
                             language,
                             fallback_language,
                             transcription.segment_id,
