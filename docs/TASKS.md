@@ -176,7 +176,6 @@ Do task FIX-01 of LyfeOS: Prove that Review cannot run a planted program.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/review/tests/review.rs, docs/review/DESIGN.md
@@ -200,7 +199,6 @@ Do task FIX-02 of LyfeOS: Replace the plain grey Windows question boxes.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/design-tokens/src/ui/win32.rs and win32_panel.rs, then each app
@@ -224,7 +222,6 @@ Do task FIX-03 of LyfeOS: Make the language and theme picked in Setup count.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup/cli/src/welcome.rs, apps/settings
@@ -247,7 +244,6 @@ Do task FIX-04 of LyfeOS: Stop Clipboard refusing ordinary long links.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/clipboard/src/sensitivity.rs
@@ -270,7 +266,6 @@ Do task FIX-05 of LyfeOS: Let updates close every app safely.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup/src/running.rs
@@ -294,7 +289,6 @@ Do task FIX-06 of LyfeOS: Take slow work off Launcher's window thread.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/launcher
@@ -317,7 +311,6 @@ Do task FIX-07 of LyfeOS: Take picture and folder loading off Media's window thr
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/media/src/platform/windows.rs
@@ -341,7 +334,6 @@ Do task FIX-08 of LyfeOS: Save every open app's work if Windows closes.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: all apps with something unsaved
@@ -365,7 +357,6 @@ Do task FIX-09 of LyfeOS: Keep the notes vault in recovery snapshots.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/recovery/src/snapshot.rs
@@ -388,7 +379,6 @@ Do task FIX-10 of LyfeOS: Offer to remove app data at uninstall.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup
@@ -411,7 +401,6 @@ Do task FIX-11 of LyfeOS: Survive Setup being closed in the middle of a trial.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup
@@ -435,7 +424,6 @@ Do task FIX-12 of LyfeOS: Give the browser setup tool its first click.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/browser-setup/src/windows.rs, fn fit
@@ -459,7 +447,6 @@ Do task FIX-13 of LyfeOS: Stop a leftover control file confusing Echo.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent/src/control.rs
@@ -482,7 +469,6 @@ Do task FIX-14 of LyfeOS: Ask before Echo clicks something without a name.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent/src/risk.rs
@@ -505,7 +491,6 @@ Do task FIX-15 of LyfeOS: Fix the JARVIS test that fails now and then.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host/tests/desktop_risky.rs
@@ -528,7 +513,6 @@ Do task FIX-16 of LyfeOS: Show dates in the person's own time in Notepad.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/notepad/src/vault/daily.rs, editor.rs
@@ -551,7 +535,6 @@ Do task FIX-17 of LyfeOS: Make Control Centre scroll past six apps with sound.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/control-centre/src/windows.rs:38
@@ -575,7 +558,6 @@ Do task FIX-18 of LyfeOS: Make the widget picker scroll.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/widgets/src/windows.rs:68
@@ -599,7 +581,6 @@ Do task FIX-19 of LyfeOS: Keep Session safe from a silent program.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/session/src/windows.rs:71
@@ -622,7 +603,6 @@ Do task FIX-20 of LyfeOS: Write Packages' hold list safely.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/packages/src/pins.rs, apps/packages/README.md
@@ -645,7 +625,6 @@ Do task FIX-21 of LyfeOS: Fix shared drawing details.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/design-tokens/src/ui/win32.rs
@@ -668,7 +647,6 @@ Do task FIX-22 of LyfeOS: Remove the copied Clipboard settings.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/clipboard-config, apps/clipboard
@@ -689,7 +667,6 @@ Do task FIX-23 of LyfeOS: Test the gaming connection on IPv6.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/network/src/gaming
@@ -712,7 +689,6 @@ Do task FIX-24 of LyfeOS: Make big text files fast in Notepad.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/notepad/src/windows/typing.rs:30
@@ -741,7 +717,6 @@ Do task TEST-01 of LyfeOS: Run every owner test that needs no special hardware.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/*/OWNER-TEST.md
@@ -764,7 +739,6 @@ Do task TEST-02 of LyfeOS: Check the first-day guide's commands.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/FIRST-DAY.md
@@ -787,7 +761,6 @@ Do task TEST-03 of LyfeOS: Install, repair, update, go back, uninstall.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup, apps/updater
@@ -810,7 +783,6 @@ Do task TEST-04 of LyfeOS: Restart crashed apps through Session.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/session/OWNER-TEST.md
@@ -833,7 +805,6 @@ Do task TEST-05 of LyfeOS: See every notification and click it.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/notifications, clock, calendar, helper
@@ -856,7 +827,6 @@ Do task TEST-06 of LyfeOS: Run Preview as a normal person, not an administrator.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/preview/WINDOWS_SANDBOX.md
@@ -879,7 +849,6 @@ Do task TEST-07 of LyfeOS: Look at every window at 100, 150 and 200 percent, and
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: all apps
@@ -903,7 +872,6 @@ Do task TEST-08 of LyfeOS: Measure start time, memory and idle work of every app
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: scripts/open-apps.ps1
@@ -926,7 +894,6 @@ Do task TEST-09 of LyfeOS: Install a few real apps through Packages.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/packages, docs/packages/OWNER-TEST.md
@@ -949,7 +916,6 @@ Do task TEST-10 of LyfeOS: Run JARVIS and Echo with a real model on the processo
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, apps/desktop-agent
@@ -972,7 +938,6 @@ Do task TEST-11 of LyfeOS: Start Dictation on Windows.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/dictation/OWNER-TEST.md
@@ -995,7 +960,6 @@ Do task TEST-12 of LyfeOS: Run Terminal's first setup.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/terminal, docs/terminal/OWNER-TEST.md
@@ -1018,7 +982,6 @@ Do task TEST-13 of LyfeOS: Build the USB stick image again with today's code.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/setup/USB.md, os/
@@ -1041,7 +1004,6 @@ Do task TEST-14 of LyfeOS: Test the bug fixes of the second VM round again.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: PR 183, PR 186
@@ -1068,7 +1030,6 @@ Do task BUILD-01 of LyfeOS: Let a screen reader and Echo read our own windows.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/design-tokens/src/ui, first Packages and Game Library
@@ -1092,7 +1053,6 @@ Do task BUILD-02 of LyfeOS: Make notifications useful everywhere.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/notifications, docs/notifications/DESIGN.md
@@ -1116,7 +1076,6 @@ Do task BUILD-03 of LyfeOS: Connect the approved Automation ideas to Windows.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/automation/IDEAS.md, apps/automation
@@ -1140,7 +1099,6 @@ Do task BUILD-04 of LyfeOS: Save sound presets.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/audio, apps/control-centre
@@ -1164,7 +1122,6 @@ Do task BUILD-05 of LyfeOS: Finish Mail.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/mail
@@ -1187,7 +1144,6 @@ Do task BUILD-06 of LyfeOS: Put Terminal in the installer.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/terminal, scripts/build-pack.ps1, apps/setup
@@ -1210,7 +1166,6 @@ Do task BUILD-07 of LyfeOS: Put JARVIS, Echo and Dictation in the installer.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, desktop-agent, dictation, vault-mcp, apps/setup
@@ -1234,7 +1189,6 @@ Do task BUILD-08 of LyfeOS: One button that starts the whole voice part.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, apps/desktop-agent
@@ -1257,7 +1211,6 @@ Do task BUILD-09 of LyfeOS: Answer JARVIS's questions by voice.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, apps/desktop-agent
@@ -1278,7 +1231,6 @@ Do task BUILD-10 of LyfeOS: Change dictation language without a restart.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/dictation/src/config.rs
@@ -1299,7 +1251,6 @@ Do task BUILD-11 of LyfeOS: Hear better in noise and French.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/JARVIS-VOICE-FRENCH-ACCURACY.md, docs/JARVIS-VOICE-REPORT.md
@@ -1322,7 +1273,6 @@ Do task BUILD-12 of LyfeOS: Set the wake word properly.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/JARVIS-VOICE-WINDOWS.md
@@ -1343,7 +1293,6 @@ Do task BUILD-13 of LyfeOS: Give the JARVIS pill its missing states.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-pill, docs/jarvis/WAKE-PILL.md
@@ -1366,7 +1315,6 @@ Do task BUILD-14 of LyfeOS: Connect JARVIS to more of our apps.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host
@@ -1387,7 +1335,6 @@ Do task BUILD-15 of LyfeOS: Let Echo understand 'this button'.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent, docs/desktop-agent/VOICE-CONTROL.md
@@ -1408,7 +1355,6 @@ Do task BUILD-16 of LyfeOS: Finish the Tern agent panel.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/tern-agents, docs/workspaces
@@ -1431,7 +1377,6 @@ Do task BUILD-17 of LyfeOS: Add more layouts to Terminal.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/terminal/src/launch.cpp:476
@@ -1452,7 +1397,6 @@ Do task BUILD-18 of LyfeOS: Give Echo a stable engine check.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent/src/engine.rs
@@ -1473,7 +1417,6 @@ Do task BUILD-19 of LyfeOS: Let Recovery bring back more.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/recovery, docs/recovery/DESIGN.md
@@ -1496,7 +1439,6 @@ Do task BUILD-20 of LyfeOS: Keep more in Clipboard and Preview on a PC without a
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/clipboard, apps/preview
@@ -1524,7 +1466,6 @@ Do task P0-01 of LyfeOS: Decide and record the interface toolkit.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/design/UI-FRAMEWORK-EVALUATION.md, docs/wiki/decisions
@@ -1547,7 +1488,6 @@ Do task P0-02 of LyfeOS: Make one parts list and notice file for everything.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/THIRD_PARTY.md, apps/*/SBOM.md
@@ -1568,7 +1508,6 @@ Do task P0-03 of LyfeOS: Check keyboard use in every app.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: all apps, docs/design/ui-guidelines.md
@@ -1592,7 +1531,6 @@ Do task P0-04 of LyfeOS: Make reduced motion and high contrast work everywhere.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/design-tokens
@@ -1615,7 +1553,6 @@ Do task P1-01 of LyfeOS: Prepare for Monitor.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs, apps/session, apps/widgets, apps/jarvis-host
@@ -1636,7 +1573,6 @@ Do task P1-02 of LyfeOS: Make Settings show who changed what.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/settings
@@ -1659,7 +1595,6 @@ Do task P2-01 of LyfeOS: Update one app at a time in Packages.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/packages/app
@@ -1683,7 +1618,6 @@ Do task P2-02 of LyfeOS: Add Microsoft Store apps to Packages.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/packages/SPEC.md
@@ -1707,7 +1641,6 @@ Do task P2-03 of LyfeOS: Show what an install will do.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/packages, docs/packages/SPEC.md
@@ -1730,7 +1663,6 @@ Do task P2-04 of LyfeOS: Preview files straight from Explorer.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/preview/EXPLORER_IPC.md, apps/preview
@@ -1751,7 +1683,6 @@ Do task P2-05 of LyfeOS: Pack zips on all processor cores.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/archive
@@ -1772,7 +1703,6 @@ Do task P2-06 of LyfeOS: Add better window moves to Workspaces.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/workspaces/RESEARCH.md
@@ -1795,7 +1725,6 @@ Do task P2-07 of LyfeOS: Improve Sketch, phase B.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/sketch/ROADMAP-SKETCH.md
@@ -1818,7 +1747,6 @@ Do task P2-08 of LyfeOS: Improve Sketch, phases C and D.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/sketch/ROADMAP-SKETCH.md
@@ -1842,7 +1770,6 @@ Do task P2-09 of LyfeOS: Finish the small gaps in Media and Widgets.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/media, apps/widgets
@@ -1865,7 +1792,6 @@ Do task P3-01 of LyfeOS: Finish Review.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/review
@@ -1888,7 +1814,6 @@ Do task P3-02 of LyfeOS: Make macros harder to break.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/automation
@@ -1911,7 +1836,6 @@ Do task P3-03 of LyfeOS: Show network history.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/network/HISTORY.md
@@ -1934,7 +1858,6 @@ Do task P3-04 of LyfeOS: Clean up what is left of Sandbox.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/sandbox, docs/sandbox, ROADMAP.md
@@ -1955,7 +1878,6 @@ Do task P4-01 of LyfeOS: Get updates from GitHub Releases.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/updater, apps/setup/src/releases.rs
@@ -1978,7 +1900,6 @@ Do task P4-02 of LyfeOS: Connect the Resource Engine.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/resource-engine, docs/resource-engine/DESIGN.md
@@ -2001,7 +1922,6 @@ Do task P4-03 of LyfeOS: Show memory before and after.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/settings or apps/control-centre
@@ -2024,7 +1944,6 @@ Do task P4-04 of LyfeOS: Tidy the test and build system.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: .github/workflows, deny.toml, docs/TEST-REPORT.md
@@ -2045,7 +1964,6 @@ Do task P5-01 of LyfeOS: Give Setup a real window.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup, docs/setup/DESIGN.md
@@ -2069,7 +1987,6 @@ Do task P5-02 of LyfeOS: Fix taskbar pins and icons.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/setup, crates/design-tokens/src/ui/logo.rs:33
@@ -2092,7 +2009,6 @@ Do task P5-03 of LyfeOS: Bring the documents up to date.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: ROADMAP.md, docs, docs/wiki
@@ -2113,7 +2029,6 @@ Do task P5-04 of LyfeOS: Show help inside the apps.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: all apps
@@ -2140,7 +2055,6 @@ Do task OS-03 of LyfeOS: Stage 3: sign-in and return.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/session, apps/setup, apps/workspaces
@@ -2166,7 +2080,6 @@ Do task OS-04 of LyfeOS: Stage 4: one layer for all assistants.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, desktop-agent, automation, session
@@ -2191,7 +2104,6 @@ Do task OS-05 of LyfeOS: Stage 5: hardware and files.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/session, apps/setup, apps/network
@@ -2217,7 +2129,6 @@ Do task OS-06 of LyfeOS: Stage 6: our own desktop bar and home screen.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: new app, beside explorer.exe
@@ -2246,7 +2157,6 @@ Do task ASK-01 of LyfeOS: Run the big feature research prompt.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: project chat, 2026-12-23
@@ -2271,7 +2181,6 @@ Do task ASK-02 of LyfeOS: Short words that grow.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/helper, docs/research/NICHE-APPS.md
@@ -2296,7 +2205,6 @@ Do task ASK-03 of LyfeOS: Send a file to your phone.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: new part, docs/research/NICHE-APPS.md
@@ -2321,7 +2229,6 @@ Do task ASK-04 of LyfeOS: What a subtitle word means.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/media
@@ -2346,7 +2253,6 @@ Do task ASK-05 of LyfeOS: An optional dock.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/launcher or a new part
@@ -2371,7 +2277,6 @@ Do task ASK-06 of LyfeOS: French in every app.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: crates/design-tokens, all apps
@@ -2396,7 +2301,6 @@ Do task ASK-07 of LyfeOS: The rest of the first list of app ideas.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/daily, project chat
@@ -2421,7 +2325,6 @@ Do task ASK-08 of LyfeOS: Small ideas from other open source apps.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/research/NICHE-APPS.md
@@ -2446,7 +2349,6 @@ Do task ASK-09 of LyfeOS: More from the voice assistant ideas.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, apps/desktop-agent
@@ -2469,7 +2371,6 @@ Do task ASK-10 of LyfeOS: Scoop as a third source in Packages.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: docs/packages/SPEC.md
@@ -2494,7 +2395,6 @@ Do task ASK-11 of LyfeOS: A second hidden desktop for agents.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent, apps/workspaces
@@ -2519,7 +2419,6 @@ Do task ASK-12 of LyfeOS: Projects that open more.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/workspaces, apps/automation
@@ -2544,7 +2443,6 @@ Do task ASK-13 of LyfeOS: Get more games from Game Library.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/game-library
@@ -2570,7 +2468,6 @@ Do task ASK-14 of LyfeOS: Echo sees the screen with a local model.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/desktop-agent
@@ -2595,7 +2492,6 @@ Do task ASK-15 of LyfeOS: Clean up branches and old pull requests.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: GitHub
@@ -2618,7 +2514,6 @@ Do task ASK-16 of LyfeOS: Battery, mice, keyboards and headsets.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: ROADMAP.md, later backlog
@@ -2643,7 +2538,6 @@ Do task ASK-17 of LyfeOS: More than one city in Weather.
 
 Repo: github.com/heylyfe/LyfeOS. Start your branch from vibe/main.
 First read AGENTS.md, docs/wiki/index.md and "Rules for every task" in docs/TASKS.md.
-(No docs/TASKS.md on vibe/main yet? Take it from branch claude/project-thread-d3amrv.)
 Use /ponytail and /i-have-adhd.
 
 Where: apps/weather
@@ -2700,13 +2594,12 @@ At the end, update the test's document with the date and what worked.
 
 ## 8. Only the owner can do these
 
-1. Say "merge" for the first-day guide ([PR 190](https://github.com/heylyfe/LyfeOS/pull/190)) and for this list.
-2. Do the first-day guide on the PC. That is PC check A, and it opens part 5.
-3. Make a free Microsoft ID so that Hotmail works in Mail: [the 5 steps](mail/HOTMAIL-SETUP.md). An agent then puts it in `APP` in apps/mail/src/outlook.rs.
-4. Press Fork for Tern, so that the agent panel has a home: see [its README](../apps/tern-agents/README.md).
-5. Say "merge into main" when the first tests are good. `main` has only old documents today.
-6. Publish the first release after that. A new build must come first, because the draft release is older than today's code. An agent then changes the "no download yet" box in the README.
-7. Say yes to the clean-up list of ASK-15.
+1. Do the first-day guide on the PC. That is PC check A, and it opens part 5.
+2. Make a free Microsoft ID so that Hotmail works in Mail: [the 5 steps](mail/HOTMAIL-SETUP.md). An agent then puts it in `APP` in apps/mail/src/outlook.rs.
+3. Press Fork for Tern, so that the agent panel has a home: see [its README](../apps/tern-agents/README.md).
+4. Say "merge into main" when the first tests are good. `main` has only old documents today.
+5. Publish the first release after that. A new build must come first, because the draft release is older than today's code. An agent then changes the "no download yet" box in the README.
+6. Say yes to the clean-up list of ASK-15.
 
 ## 9. Do not build these
 
