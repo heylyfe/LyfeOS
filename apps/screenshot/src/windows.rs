@@ -11,12 +11,13 @@ mod pin;
 use annotation::{AnnotationEditor, WM_ANNOTATION_CANCEL, WM_ANNOTATION_COMMIT, WM_ANNOTATION_PIN};
 use capture::{cursor_position, WindowsCapture};
 use clipboard::WindowsClipboard;
+use hotkeys::Shortcut;
 use notifications_core::windows::{ToastBackend, WindowsPresence, DEFAULT_AUMID};
 use notifications_core::{FixedActivity, Now, PolicyState, Thumbnail};
 use ocr::WindowsOcr;
 use overlay::{CaptureDestination, MouseEvent, MouseKind, OverlayGroup, WM_SELECTION_MOUSE};
 use pin::{PinGroup, WM_PIN_CLOSED};
-use screenshot_config::{CaptureMode, Modifiers};
+use screenshot_config::CaptureMode;
 use std::error::Error;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
@@ -34,8 +35,8 @@ use windows_sys::Win32::UI::HiDpi::{
     SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, VK_1, VK_9, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, MOD_SHIFT, VK_1, VK_9,
+    VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
@@ -49,7 +50,7 @@ use crate::{
     default_save_folder, load_settings, monitor_at, save_frame_png, send_frame_to_vault,
     write_with_retry, CaptureHistory, CommitOutcome, CopiedImage, Feedback, Frame, LoadedSettings,
     OcrBackend, OneShot, Point, Rect, RetryPolicy, ScreenshotSession, SelectionError,
-    SelectionMode, SelectionState, SessionError, COLOR_PICKER_HOTKEY, PIN_HOTKEY,
+    SelectionMode, SelectionState, SessionError,
 };
 
 const ID_CAPTURE: i32 = 1;
@@ -69,6 +70,15 @@ const ID_COLOR: i32 = 21;
 
 static APP: AtomicPtr<WindowsApp> = AtomicPtr::new(null_mut());
 
+const SHORTCUTS: [(i32, Shortcut); 6] = [
+    (ID_CAPTURE, Shortcut::Screenshot),
+    (ID_HISTORY, Shortcut::LastScreenshot),
+    (ID_OCR, Shortcut::CopyText),
+    (ID_VAULT, Shortcut::ScreenshotToNotepad),
+    (ID_PIN, Shortcut::PinScreenshot),
+    (ID_COLOR, Shortcut::PickColour),
+];
+
 struct WindowsApp {
     hwnd: HWND,
     settings: LoadedSettings,
@@ -79,6 +89,8 @@ struct WindowsApp {
     pins: PinGroup,
     feedback: Option<Feedback<ToastBackend>>,
     selection_hotkeys: Vec<i32>,
+    /// Not when it was started for one picture.
+    has_shortcuts: bool,
     history: CaptureHistory,
     destination: CaptureDestination,
     /// Set once a one-shot capture has started: quit when nothing is open.
@@ -106,6 +118,7 @@ impl WindowsApp {
             pins: PinGroup::default(),
             feedback,
             selection_hotkeys: Vec::new(),
+            has_shortcuts: false,
             history: CaptureHistory::default(),
             destination: CaptureDestination::Image,
             quit_when_idle: false,
@@ -113,74 +126,25 @@ impl WindowsApp {
     }
 
     fn register_global_hotkeys(&mut self) -> std::io::Result<()> {
-        let hotkey = &self.settings.screenshot.hotkey;
-        let mut modifiers = MOD_NOREPEAT;
-        if hotkey.modifiers.contains(Modifiers::ALT) {
-            modifiers |= MOD_ALT;
-        }
-        if hotkey.modifiers.contains(Modifiers::CTRL) {
-            modifiers |= MOD_CONTROL;
-        }
-        if hotkey.modifiers.contains(Modifiers::SHIFT) {
-            modifiers |= MOD_SHIFT;
-        }
-        if hotkey.modifiers.contains(Modifiers::WIN) {
-            modifiers |= windows_sys::Win32::UI::Input::KeyboardAndMouse::MOD_WIN;
-        }
-        let key = hotkey.virtual_key().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "unsupported hotkey")
-        })?;
-        let capture_label = hotkey.to_string();
-        let hotkeys = [
-            (ID_CAPTURE, modifiers, key, capture_label.as_str()),
-            (
-                ID_HISTORY,
-                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
-                u32::from(b'R'),
-                "Ctrl+Alt+R history",
-            ),
-            (
-                ID_OCR,
-                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
-                u32::from(b'T'),
-                "Ctrl+Alt+T OCR",
-            ),
-            (
-                ID_VAULT,
-                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
-                u32::from(b'N'),
-                "Ctrl+Alt+N Notepad vault",
-            ),
-            (
-                ID_PIN,
-                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
-                u32::from(b'P'),
-                PIN_HOTKEY,
-            ),
-            (
-                ID_COLOR,
-                MOD_NOREPEAT | MOD_CONTROL | MOD_ALT,
-                u32::from(b'K'),
-                COLOR_PICKER_HOTKEY,
-            ),
-        ];
-        for (id, modifiers, key, label) in hotkeys {
-            if unsafe { RegisterHotKey(self.hwnd, id, modifiers, key) } == 0 {
+        for (id, shortcut) in SHORTCUTS {
+            if let Err(keys) = hotkeys::windows::take(self.hwnd, id, shortcut) {
                 self.unregister_global_hotkeys();
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::AddrInUse,
-                    format!("cannot register {label}; another app may own it"),
+                    format!(
+                        "another app uses {keys} ({}); pick other keys in Settings, under Shortcuts",
+                        shortcut.about().name
+                    ),
                 ));
             }
         }
+        self.has_shortcuts = true;
         Ok(())
     }
 
     fn unregister_global_hotkeys(&self) {
-        for id in [ID_CAPTURE, ID_HISTORY, ID_OCR, ID_VAULT, ID_PIN, ID_COLOR] {
-            unsafe {
-                UnregisterHotKey(self.hwnd, id);
-            }
+        for (id, _) in SHORTCUTS {
+            hotkeys::windows::let_go(self.hwnd, id);
         }
     }
 
@@ -683,6 +647,14 @@ impl WindowsApp {
 
     fn handle_message(&mut self, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         match message {
+            changed if changed == hotkeys::windows::changed() => {
+                if self.has_shortcuts {
+                    if let Err(error) = self.register_global_hotkeys() {
+                        self.report_error(&error.to_string());
+                    }
+                }
+                Some(0)
+            }
             WM_HOTKEY => {
                 self.handle_hotkey(wparam as i32);
                 Some(0)

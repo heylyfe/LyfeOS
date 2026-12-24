@@ -80,6 +80,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
 
 [[package]]
+name = "hotkeys"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -205,6 +212,7 @@ version = "0.1.0"
 dependencies = [
  "design-tokens",
  "font8x8",
+ "hotkeys",
  "notepad",
  "notifications-core",
  "png",
@@ -267,6 +275,7 @@ version = "0.1.0"
 dependencies = [
  "clipboard-config",
  "design-tokens",
+ "hotkeys",
  "screenshot-config",
  "serde",
  "serde_json",

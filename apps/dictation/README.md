@@ -49,7 +49,7 @@ Run explicitly; no autostart, installer, service, registry write, or administrat
 
 Use `--language fr` for French and `--input-device ID` only when the default microphone is wrong. `--settings CONFIG.json` selects another existing LyfeOS settings file for conflict checks. Running without `--enabled` prints usage and starts nothing. Close the console or use Ctrl+C to quit; cleanup cancels capture and kills the worker tree.
 
-The default does not reuse fixed LyfeOS shortcuts for Control Centre, Calculator, JARVIS, Notes, Screenshot, Clipboard, Launcher, or Search. Startup also checks configured Clipboard/Screenshot/JARVIS shortcuts, and Windows `RegisterHotKey` is the final authority for running apps. User-defined shortcuts in apps that are not running cannot be discovered by this prototype; choose a unique combination and check it on the owner PC.
+Settings, **Shortcuts** changes the keys, and `--hotkey` wins over that. Startup checks them against every other shortcut in the [shared list](../../crates/hotkeys/README.md), and Windows `RegisterHotKey` is the final authority for running apps. User-defined shortcuts in apps that are not running cannot be discovered by this prototype; choose a unique combination and check it on the owner PC.
 
 ## Verification
 

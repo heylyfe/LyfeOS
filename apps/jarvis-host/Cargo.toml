@@ -16,6 +16,7 @@ chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 daily-core = { path = "../daily-core" }
 desktop-agent = { path = "../desktop-agent" }
+hotkeys = { path = "../../crates/hotkeys" }
 jarvis-core = { path = "../jarvis" }
 jarvis-pill = { path = "../jarvis-pill" }
 lyfe-voice = { path = "../../services/voice", default-features = false }

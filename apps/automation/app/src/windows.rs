@@ -11,6 +11,7 @@ use automation_macros::{
 };
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
+use hotkeys::{Keys, Shortcut};
 use std::fs;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -50,7 +51,6 @@ const SS_ENDELLIPSIS: u32 = 0x4000;
 const EM_SETSEL: u32 = 0xB1;
 const EM_SETLIMITTEXT: u32 = 0xC5;
 
-const HOTKEYS: u32 = keys::MOD_CONTROL | keys::MOD_ALT | keys::MOD_NOREPEAT;
 const HOTKEY_RECORD: i32 = 1;
 const HOTKEY_PLAY: i32 = 2;
 const TIMER: usize = 1;
@@ -72,11 +72,25 @@ const IDC_REMOVE: i32 = 113;
 const IDC_STOP: i32 = 114;
 const IDC_SPEED: i32 = 120;
 
+/// `{keys}` are the ones that record.
 const HOW: &str = "1.  Press Record. This window gets out of the way.\n\
      2.  Do the clicks and the typing once.\n\
-     3.  Press Ctrl+Alt+F9, or click the box at the top of the screen.\n\n\
+     3.  Press {keys}, or click the box at the top of the screen.\n\n\
      Then give it a name, and play it whenever you like. Esc stops a macro that is playing.\n\n\
      Keys typed in password fields are left out. Games are left alone.";
+
+fn how_to() -> String {
+    let keys = hotkeys::Saved::load().keys(Shortcut::RecordMacro);
+    HOW.replace("{keys}", &keys.to_string())
+}
+
+fn take_shortcuts(hwnd: HWND) -> [Option<Keys>; 2] {
+    [
+        (HOTKEY_RECORD, Shortcut::RecordMacro),
+        (HOTKEY_PLAY, Shortcut::PlayMacro),
+    ]
+    .map(|(id, shortcut)| hotkeys::windows::take(hwnd, id, shortcut).ok())
+}
 
 enum Event {
     Input(News),
@@ -124,7 +138,8 @@ struct State {
     /// Started only to play one macro.
     quit_after: bool,
     close_after: bool,
-    hotkeys: [bool; 2],
+    /// To record and to play, if Windows gave them to us.
+    hotkeys: [Option<Keys>; 2],
 
     events: Receiver<Event>,
     tell: Sender<Event>,
@@ -262,7 +277,7 @@ impl State {
         show(line("Macros and routines"), false);
         let list = listbox(IDC_LIST, "Macros and routines");
         let title = line("Do it once, then let Automation repeat it");
-        let how = label(HOW);
+        let how = label(&how_to());
         let name_label = line("Name");
         let name = edit(IDC_NAME, 0, MAX_NAME);
         let save = button(IDC_SAVE, "Save");
@@ -290,12 +305,7 @@ impl State {
         let delete = button(IDC_DELETE, "Delete");
         let status = line("");
 
-        let register =
-            |id, key: u16| unsafe { keys::RegisterHotKey(hwnd, id, HOTKEYS, u32::from(key)) != 0 };
-        let hotkeys = [
-            register(HOTKEY_RECORD, keys::VK_F9),
-            register(HOTKEY_PLAY, keys::VK_F10),
-        ];
+        let hotkeys = take_shortcuts(hwnd);
         let (tell, events) = channel();
         let mut state = Box::new(Self {
             hwnd,
@@ -360,8 +370,8 @@ impl State {
         state.refresh_theme();
         state.show_chosen();
         state.say(&problems.join("  "));
-        if !hotkeys[0] {
-            state.say("Another app uses Ctrl+Alt+F9. Stop a recording with the box at the top.");
+        if hotkeys[0].is_none() {
+            state.say("Another app uses the keys that record. Stop a recording with the box at the top, or pick other keys in Settings.");
         }
         Ok(state)
     }
@@ -412,10 +422,10 @@ impl State {
 
     fn say(&self, text: &str) {
         let idle = match self.hotkeys {
-            [true, true] => "Ctrl+Alt+F9 records. Ctrl+Alt+F10 plays. Esc stops.",
-            _ => "",
+            [Some(record), Some(play)] => format!("{record} records. {play} plays. Esc stops."),
+            _ => String::new(),
         };
-        change_text(self.status, if text.is_empty() { idle } else { text });
+        change_text(self.status, if text.is_empty() { &idle } else { text });
     }
 
     // What is chosen
@@ -777,10 +787,9 @@ impl State {
         if self.doing != Doing::Nothing || self.running.is_some() || !self.settle_draft() {
             return;
         }
-        let how = if self.hotkeys[0] {
-            "Click here or press Ctrl+Alt+F9 to stop"
-        } else {
-            "Click here to stop"
+        let how = match self.hotkeys[0] {
+            Some(keys) => format!("Click here or press {keys} to stop"),
+            None => "Click here to stop".into(),
         };
         if !self.begin(Doing::Recording, &format!("Recording 0:00\n{how}")) {
             return;
@@ -888,11 +897,8 @@ impl State {
     }
 
     fn recorded(&mut self, mut recording: Recording) {
-        let ours: Vec<u16> = [keys::VK_F9, keys::VK_F10]
-            .into_iter()
-            .zip(self.hotkeys)
-            .filter_map(|(key, ours)| ours.then_some(key))
-            .collect();
+        let ours = self.hotkeys.into_iter().flatten();
+        let ours: Vec<(u32, u32)> = ours.map(|keys| (keys.modifiers, keys.key)).collect();
         cut_at_hotkey(&mut recording.events, &ours);
         let mut words: Vec<String> = recording.trouble.into_iter().collect();
         match recording.dropped {
@@ -1681,6 +1687,11 @@ unsafe extern "system" fn window_proc(
             });
             ui::PostMessageW(hwnd, WM_PLAY, 0, 0);
             return 1;
+        }
+        changed if changed == hotkeys::windows::changed() => {
+            state.hotkeys = take_shortcuts(hwnd);
+            change_text(state.how, &how_to());
+            state.say("");
         }
         ui::WM_HOTKEY => state.hotkey(wparam as i32),
         ui::WM_TIMER => state.tick(),

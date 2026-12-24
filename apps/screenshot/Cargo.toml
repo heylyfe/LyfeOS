@@ -21,6 +21,7 @@ path = "src/bin/screenshot-bench.rs"
 [dependencies]
 design-tokens = { path = "../../crates/design-tokens" }
 font8x8 = "=0.3.1"
+hotkeys = { path = "../../crates/hotkeys" }
 notifications-core = { path = "../notifications" }
 notepad = { path = "../notepad" }
 png = "=0.18.1"

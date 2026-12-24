@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 mod frame;
+mod keys;
 mod paint;
 mod parts;
 mod picker;
@@ -18,14 +19,16 @@ use design_tokens::ui::win32::canvas::{self, button_face, Canvas, Look, CENTER, 
 use design_tokens::ui::win32::panel::ask_open;
 use design_tokens::ui::win32::{self, wide, AppClass, Brushes, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
+use hotkeys::{Keys, Saved, Shortcut, WINDOWS_KEY, WINDOWS_KEY_OPENS};
 use paint::{chevron, rect, Font, Painter};
-use parts::{slider_words, words_for, Act, Builder, Page};
+use parts::{slider_words, words_for, Act, Builder, Face, Page, PRESS_KEYS};
 use pictures::{post, Pictures};
 use settings::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
     SettingsError, ECHO_FAVORITES, THEME_SETTING,
 };
+use settings_app::capture::Heard;
 use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::measure::{from_code, Runs};
@@ -44,7 +47,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
@@ -62,6 +65,8 @@ const WM_REMAKE: u32 = ui::WM_APP + 2;
 const WM_PICKER: u32 = ui::WM_APP + 4;
 /// A program told its models: `lparam` is a boxed `Told`.
 const WM_MODELS: u32 = ui::WM_APP + 5;
+/// A key came while a shortcut waits for its new ones.
+const WM_KEYS: u32 = ui::WM_APP + 6;
 /// To the scrolling part: `lparam` is a control that has the keyboard now.
 const WM_SHOW_ME: u32 = ui::WM_APP + 3;
 
@@ -73,6 +78,8 @@ const PLACE: i32 = 200;
 
 /// The timer while the list closes or opens.
 const SLIDE: usize = 1;
+/// The timer that makes the page again once no button is held.
+const LATER: usize = 2;
 
 /// This file beside the settings says that the list is folded.
 const FOLDED_FILE: &str = "list-folded";
@@ -501,6 +508,7 @@ impl State {
 
     /// Makes the page's controls again. Focus stays on the same one.
     fn make_page(&mut self) {
+        keys::stop();
         let focus = unsafe { GetFocus() };
         let parts = &self.page.parts;
         let focused = parts.iter().position(|part| part.hwnd == focus);
@@ -528,6 +536,7 @@ impl State {
                 schemas: &self.schemas,
                 store: &mut store,
                 lists: &self.lists,
+                shortcuts: Saved::load(),
                 volume,
                 measure,
                 page: Page {
@@ -670,6 +679,115 @@ impl State {
         if key == THEME_SETTING {
             win32::tell_apps_theme_changed();
         }
+        if key == WINDOWS_KEY || Shortcut::of(key).is_some() {
+            hotkeys::windows::tell_changed();
+        }
+        let helper = wide("LyfeOS.Helper.Window");
+        let asleep = || unsafe { ui::FindWindowW(helper.as_ptr(), null()) }.is_null();
+        if key == WINDOWS_KEY && Saved::load().windows_key().is_some() && asleep() {
+            if let Some((words, _)) = &mut self.said {
+                words.push_str(" It works while Helper runs, so open Helper.");
+            }
+        }
+    }
+
+    /// The button of a shortcut waits for its new keys, or stops waiting.
+    fn wait_for_keys(&mut self, index: usize) {
+        if !keys::wait(self.hwnd, WM_KEYS) {
+            return self.say(
+                "Windows does not let LyfeOS read the keys now.".into(),
+                vec![],
+            );
+        }
+        let part = &mut self.page.parts[index];
+        part.face = Face::Button(Look::Primary);
+        part.label = PRESS_KEYS.into();
+        part.name();
+        unsafe { gdi::InvalidateRect(part.hwnd, null(), 0) };
+        self.say("Esc keeps the keys you have.".into(), Vec::new());
+    }
+
+    /// A key came. The button shows what is held, until all of it is up.
+    fn hear_keys(&mut self) {
+        let (Some(heard), Some((shortcut, part))) = (keys::heard(), self.waiting()) else {
+            return;
+        };
+        if let Heard::Holding(modifiers) = heard {
+            part.label = match hotkeys::held(modifiers) {
+                held if held.is_empty() => PRESS_KEYS.into(),
+                held => format!("{held}…"),
+            };
+            unsafe { gdi::InvalidateRect(part.hwnd, null(), 0) };
+            return;
+        }
+        self.stop_waiting();
+        match heard {
+            Heard::Keys(keys) => self.use_keys(shortcut, keys),
+            Heard::WindowsKey => self.say(
+                "For the Windows key alone, choose at the top of this page.".into(),
+                Vec::new(),
+            ),
+            _ => {}
+        }
+    }
+
+    /// The one whose button waits, and its button.
+    fn waiting(&mut self) -> Option<(Shortcut, &mut parts::Part)> {
+        let mut parts = self.page.parts.iter_mut();
+        parts.find_map(|part| match (&part.act, &part.face) {
+            (Act::Keys(shortcut), Face::Button(Look::Primary)) => Some((*shortcut, part)),
+            _ => None,
+        })
+    }
+
+    fn stop_waiting(&mut self) {
+        keys::stop();
+        if let Some((shortcut, part)) = self.waiting() {
+            part.face = Face::Button(Look::Soft);
+            part.label = Saved::load().keys(shortcut).to_string();
+            part.name();
+            unsafe { gdi::InvalidateRect(part.hwnd, null(), 0) };
+            self.said = None;
+            self.layout();
+        }
+    }
+
+    /// Gives `shortcut` these keys, unless something has them already.
+    fn use_keys(&mut self, shortcut: Shortcut, keys: Keys) {
+        let saved = Saved::load();
+        if saved.keys(shortcut) == keys {
+            return;
+        }
+        let free = shortcut.check(keys).and_then(|()| {
+            if let Some(other) = saved.clash(shortcut, keys) {
+                let other = other.about().name;
+                return Err(format!("{keys} is the shortcut for “{other}” already."));
+            }
+            if !hotkeys::windows::is_free(keys) {
+                return Err(format!("Windows or another app uses {keys} already."));
+            }
+            Ok(())
+        });
+        match free {
+            Ok(()) => self.set(shortcut.about().key, keys.to_string().into()),
+            Err(why) => self.say(why, Vec::new()),
+        }
+    }
+
+    fn all_usual_keys(&mut self) {
+        self.change(|store| {
+            let saved = Saved::load();
+            for shortcut in Shortcut::ALL {
+                if saved.keys(shortcut) != shortcut.default_keys() {
+                    set(store, shortcut.about().key, shortcut.about().keys.into())?;
+                }
+            }
+            if saved.windows_key().is_some() {
+                set(store, WINDOWS_KEY, WINDOWS_KEY_OPENS[0].into())?;
+            }
+            Ok("Every shortcut is the one LyfeOS came with.".into())
+        });
+        hotkeys::windows::tell_changed();
     }
 
     fn take_back(&mut self, changes: &[u64]) {
@@ -686,11 +804,24 @@ impl State {
             })
         });
         win32::tell_apps_theme_changed();
+        hotkeys::windows::tell_changed();
     }
 
     fn act(&mut self, index: usize) {
         let act = self.page.parts[index].act.clone();
+        if keys::waits() {
+            let same = self.waiting().is_some_and(|(it, _)| act == Act::Keys(it));
+            self.stop_waiting();
+            if same {
+                return;
+            }
+        }
         match act {
+            Act::Keys(_) => self.wait_for_keys(index),
+            Act::UsualKeys(shortcut) => {
+                self.use_keys(shortcut, shortcut.default_keys());
+            }
+            Act::AllUsualKeys => self.all_usual_keys(),
             Act::Switch(key) => {
                 let on = !self.page.parts[index].on;
                 self.set(&key, on.into());
@@ -1673,8 +1804,10 @@ fn success(report: ApplyReport) -> Result<ApplyReport, String> {
 /// Sets one, and says how it is now.
 fn set(store: &mut Store, key: &str, value: SettingValue) -> Result<String, String> {
     let report = done(store.set(key, value, Default::default()))?;
-    let name = describe(key).name;
-    let name = name.replace(": ", ", ");
+    let name = match Shortcut::of(key) {
+        Some(shortcut) => shortcut.about().name.to_owned(),
+        None => describe(key).name.replace(": ", ", "),
+    };
     Ok(match &report.actual_value {
         SettingValue::Bool(true) => format!("{name}: on."),
         SettingValue::Bool(false) => format!("{name}: off."),
@@ -1868,8 +2001,23 @@ unsafe extern "system" fn window_proc(
             state.slide_list();
             0
         }
+        WM_KEYS => {
+            state.hear_keys();
+            0
+        }
+        ui::WM_TIMER if wparam == LATER => {
+            ui::KillTimer(hwnd, LATER);
+            state.remake();
+            0
+        }
         WM_REMAKE => {
-            state.make_page();
+            if GetCapture().is_null() {
+                state.make_page();
+            } else {
+                // The click that brought this window to the front is still on
+                // a button, and would be lost with it.
+                ui::SetTimer(hwnd, LATER, 50, None);
+            }
             0
         }
         ui::WM_SIZE => {
@@ -1881,7 +2029,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_GETMINMAXINFO => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
             info.ptMinTrackSize.x = state.px(700);
-            info.ptMinTrackSize.y = state.px(560);
+            info.ptMinTrackSize.y = state.px(630);
             0
         }
         ui::WM_DPICHANGED => {
@@ -1896,6 +2044,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_ACTIVATE => {
             if wparam & 0xFFFF == ui::WA_INACTIVE as usize {
                 state.focus = GetFocus();
+                state.stop_waiting();
             } else if ui::IsIconic(hwnd) == 0 && state.picker.is_null() {
                 // Another app may have saved a setting meanwhile. Not when
                 // only our own menu closes.

@@ -7,6 +7,7 @@ use design_tokens::ui::win32::smooth::inset;
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
 use design_tokens::Rgb;
+use hotkeys::Shortcut;
 use std::mem::size_of;
 use std::ptr::{copy_nonoverlapping, null, null_mut};
 use windows_sys::Win32::Foundation as foundation;
@@ -872,20 +873,18 @@ pub fn run() -> Result<(), String> {
             state.refresh_theme(hwnd);
             state.refresh(hwnd);
         }
-        if input::RegisterHotKey(
-            hwnd,
-            COPY_HOTKEY_ID,
-            input::MOD_CONTROL | input::MOD_ALT | input::MOD_NOREPEAT,
-            0x43,
-        ) == 0
-        {
-            win32::show_error(
-                hwnd,
-                "Ctrl+Alt+C is unavailable. Use the Copy button; no other app's hotkey was changed.",
-            );
-        }
+        take_shortcut(hwnd);
     }
     win32::message_loop()
+}
+
+fn take_shortcut(hwnd: HWND) {
+    if let Err(keys) = hotkeys::windows::take(hwnd, COPY_HOTKEY_ID, Shortcut::CopyResult) {
+        let words = format!(
+            "Another app uses {keys}. The Copy button still works, and you can pick other keys in Settings, under Shortcuts."
+        );
+        win32::show_error(hwnd, &words);
+    }
 }
 
 pub(crate) fn copy_text(hwnd: HWND, value: &str) -> Result<(), String> {
@@ -1043,6 +1042,10 @@ unsafe extern "system" fn window_proc(
                 state.run_action(hwnd, action);
             }
         }
+        changed if changed == hotkeys::windows::changed() => {
+            // Settings made sure that the new keys are free.
+            let _ = hotkeys::windows::take(hwnd, COPY_HOTKEY_ID, Shortcut::CopyResult);
+        }
         ui::WM_HOTKEY if wparam == COPY_HOTKEY_ID as usize => state.copy_result(hwnd),
         ui::WM_CHAR => match char::from_u32(wparam as u32) {
             Some('\r' | '=') => state.run_action(hwnd, Action::Equals),
@@ -1103,7 +1106,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => state.refresh_theme(hwnd),
         ui::WM_DESTROY => {
             crate::page::close();
-            input::UnregisterHotKey(hwnd, COPY_HOTKEY_ID);
+            hotkeys::windows::let_go(hwnd, COPY_HOTKEY_ID);
             ui::PostQuitMessage(0);
         }
         ui::WM_NCDESTROY => {

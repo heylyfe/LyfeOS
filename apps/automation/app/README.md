@@ -9,7 +9,7 @@ Do it once, then let the PC repeat it. A macro recorder in one light window, lik
 - **Record**, do the clicks and the typing, press Ctrl+Alt+F9. Give it a name and save it.
 - **Play** repeats it at half, normal, 2x or 4x speed, up to 999 times. Speed and repeat are kept with the macro.
 - The map shows where it clicks, in order. The strip below shows when it clicks (dots) and types (lines).
-- Ctrl+Alt+F9 starts and stops a recording, Ctrl+Alt+F10 plays the chosen macro. Both work only while Automation is open.
+- Ctrl+Alt+F9 starts and stops a recording, Ctrl+Alt+F10 plays the chosen macro. Both work only while Automation is open, and Settings, Shortcuts changes them.
 - To JARVIS: `play macro NAME`. It asks first, every time.
 - `automation.exe --play NAME` plays one macro and closes again, for a shortcut.
 

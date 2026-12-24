@@ -66,8 +66,9 @@ pub enum IconKind {
     App,
     /// Any open window.
     Window,
-    /// A computer mouse, a page of Settings like the next four.
+    /// A computer mouse, a page of Settings like the next five.
     Mouse,
+    Keyboard,
     /// A round bell.
     Bell,
     /// A game controller.
@@ -83,7 +84,7 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::Calculator,
         Self::Clock,
         Self::Notes,
@@ -120,6 +121,7 @@ impl IconKind {
         Self::App,
         Self::Window,
         Self::Mouse,
+        Self::Keyboard,
         Self::Bell,
         Self::Games,
         Self::GameLibrary,
@@ -206,6 +208,7 @@ impl IconKind {
             Self::App => include_str!("../../art/logos/apps.svg"),
             Self::Window => include_str!("../../art/logos/window.svg"),
             Self::Mouse => include_str!("../../art/logos/mouse.svg"),
+            Self::Keyboard => include_str!("../../art/logos/keyboard.svg"),
             Self::Bell => include_str!("../../art/logos/bell.svg"),
             Self::Games => include_str!("../../art/logos/games.svg"),
             Self::GameLibrary => include_str!("../../art/logos/game-library.svg"),

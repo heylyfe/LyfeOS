@@ -12,7 +12,7 @@ use search_core::model::{Action, ProviderStatus, SearchHit, SearchRequest, Sourc
 use search_core::providers::everything::EverythingClient;
 use search_core::query::Query;
 
-use super::config::{Config, Hotkey, ThemePref};
+use super::config::{Config, ThemePref};
 use super::glyph;
 use super::icon_cache::{self, IconReady};
 use super::log::Log;
@@ -20,6 +20,7 @@ use super::render::{Fonts, Palette, Theme};
 use super::sections::{self, GroupedResults, Row};
 use super::testscript::{self, ScriptTarget, StateDump};
 use super::win32::*;
+use hotkeys::Shortcut;
 
 pub const EDIT_ID: i32 = 100;
 pub const LIST_ID: i32 = 101;
@@ -543,41 +544,21 @@ impl App {
             self.hotkey_label = self.config.hotkey.label();
             return;
         }
-        unsafe {
-            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID);
-            let hotkey = self.config.hotkey;
-            if RegisterHotKey(self.hwnd, HOTKEY_ID, hotkey.modifiers, hotkey.vk) != 0 {
-                self.hotkey_ok = true;
-                self.hotkey_label = hotkey.label();
-                self.log
-                    .write(format!("HOTKEY registered {}", hotkey.label()));
-                return;
-            }
-            // Alt+Space is normally free for launchers, but a conflicting app
-            // may own it. Fall back once and tell the user in the footer.
-            let fallback = Hotkey::parse("Ctrl+Alt+Space").unwrap_or_default();
-            if hotkey != fallback
-                && RegisterHotKey(self.hwnd, HOTKEY_ID, fallback.modifiers, fallback.vk) != 0
-            {
-                self.hotkey_ok = true;
-                self.hotkey_label = fallback.label();
-                self.notice = Some(format!(
-                    "{} unavailable; using {}",
-                    hotkey.label(),
-                    fallback.label()
-                ));
-                self.log.write(format!(
-                    "HOTKEY fallback {} -> {}",
-                    hotkey.label(),
-                    fallback.label()
-                ));
-                return;
-            }
-            self.hotkey_ok = false;
-            self.hotkey_label = hotkey.label();
-            self.notice = Some(format!("hotkey {} unavailable", hotkey.label()));
-            self.log
-                .write(format!("HOTKEY failed {}", hotkey.label()));
+        let taken = hotkeys::windows::take(self.hwnd as _, HOTKEY_ID, Shortcut::Search);
+        self.hotkey_ok = taken.is_ok();
+        let (Ok(keys) | Err(keys)) = taken;
+        self.hotkey_label = keys.to_string();
+        if self.hotkey_ok {
+            self.log.write(format!("HOTKEY registered {keys}"));
+        } else if unsafe { FindWindowW(wide("LyfeOS.Helper.Window").as_ptr(), std::ptr::null()) }
+            != 0
+        {
+            // Helper has the keys, and opens this window with `--toggle`.
+            self.hotkey_ok = true;
+            self.log.write(format!("HOTKEY left to Helper {keys}"));
+        } else {
+            self.notice = Some(format!("{keys} is used by another app"));
+            self.log.write(format!("HOTKEY failed {keys}"));
         }
     }
 
@@ -1558,7 +1539,7 @@ impl App {
         self.quitting = true;
         self.cancel.cancel();
         unsafe {
-            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID);
+            hotkeys::windows::let_go(self.hwnd as _, HOTKEY_ID);
         }
         self.remove_tray();
         if self.edit != 0 && self.config.include_history {
@@ -2112,6 +2093,10 @@ pub unsafe extern "system" fn wnd_proc(
         }
         WM_APP_TEST_QUIT => {
             app.quit();
+            0
+        }
+        other if other == hotkeys::windows::changed() => {
+            app.register_hotkey();
             0
         }
         other if other == app.taskbar_created => {

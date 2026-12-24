@@ -1,7 +1,6 @@
 #![allow(unsafe_code)]
 
 use crate::backdrop::Backdrop;
-use crate::config::Hotkey;
 use crate::desktop_win32::WindowsDesktop;
 use crate::look::{self, Fonts, Icons, Places, View};
 use crate::system::SystemActions;
@@ -9,6 +8,7 @@ use crate::{Activation, Config, Item, ItemKind, Launcher, RecentStore, SearchSer
 use design_tokens::ui::win32::canvas::Canvas;
 use design_tokens::ui::win32::{draw_art, window_icons, ArtPlayer, Brushes};
 use design_tokens::ui::{art, colorref, IconKind, Metrics, Rect};
+use hotkeys::Shortcut;
 use std::mem::{size_of, zeroed};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
@@ -40,6 +40,8 @@ fn wide(text: &str) -> Vec<u16> {
 struct Options {
     config: Option<PathBuf>,
     show: bool,
+    /// The keys were pressed: close it if it is open.
+    toggle: bool,
     clear_recents: bool,
     help: bool,
 }
@@ -57,6 +59,7 @@ impl Options {
                     ));
                 }
                 "--show" => options.show = true,
+                "--toggle" => (options.show, options.toggle) = (true, true),
                 "--clear-recents" => options.clear_recents = true,
                 "--help" | "-h" => options.help = true,
                 _ => return Err(format!("unknown argument: {arg}")),
@@ -99,7 +102,7 @@ pub fn run(args: impl Iterator<Item = String>) -> std::process::ExitCode {
 fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCode, String> {
     let options = Options::parse(args)?;
     if options.help {
-        let help = "Launcher\n\nUsage: launcher.exe [--config PATH] [--show] [--clear-recents]\n\nStarts hidden and registers the configured hotkey. --show opens the window once.\n--clear-recents clears local recent items and exits. Ctrl+Q or Alt+F4 exits.";
+        let help = "Launcher\n\nUsage: launcher.exe [--config PATH] [--show | --toggle] [--clear-recents]\n\nStarts hidden and registers the configured hotkey. --show opens the window once.\n--toggle does too, or closes it when it is open.\n--clear-recents clears local recent items and exits. Ctrl+Q or Alt+F4 exits.";
         println!("{help}");
         unsafe {
             let message = wide(help);
@@ -113,7 +116,6 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
         .or_else(crate::config::default_config_path)
         .ok_or_else(|| "APPDATA is not available".to_string())?;
     let config = Config::load(&config_path)?;
-    let hotkey = Hotkey::parse(&config.hotkey)?;
     let recents_path = crate::config::default_recents_path()
         .ok_or_else(|| "APPDATA is not available".to_string())?;
     let install_root = crate::catalog::default_install_root()
@@ -151,7 +153,12 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             let class = wide(CLASS_NAME);
             let existing = ui::FindWindowW(class.as_ptr(), null());
             if !existing.is_null() {
-                ui::PostMessageW(existing, WM_SHOW, 0, 0);
+                let message = if options.toggle {
+                    ui::WM_HOTKEY
+                } else {
+                    WM_SHOW
+                };
+                ui::PostMessageW(existing, message, 0, 0);
             }
             return Ok(std::process::ExitCode::SUCCESS);
         }
@@ -215,7 +222,6 @@ fn run_inner(args: impl Iterator<Item = String>) -> Result<std::process::ExitCod
             hwnd,
             instance,
             launcher,
-            hotkey,
             edit: null_mut(),
             list: null_mut(),
             items: Vec::new(),
@@ -277,7 +283,6 @@ struct App {
     hwnd: foundation::HWND,
     instance: foundation::HINSTANCE,
     launcher: Launcher<SearchServiceAdapter>,
-    hotkey: Hotkey,
     edit: foundation::HWND,
     list: foundation::HWND,
     items: Vec<Item>,
@@ -329,14 +334,7 @@ impl App {
             shell::SetWindowSubclass(self.edit, Some(search_proc), 0, 0);
             self.create_list()?;
             self.update_colors();
-            let registered = input::RegisterHotKey(
-                self.hwnd,
-                HOTKEY_ID,
-                self.hotkey.modifiers | input::MOD_NOREPEAT,
-                self.hotkey.key,
-            );
-            // Helper may own the hotkey. Launcher then opens its window instead.
-            self.hotkey_registered = registered != 0;
+            self.take_shortcut();
             Ok(())
         }
     }
@@ -718,6 +716,12 @@ impl App {
         }
     }
 
+    fn take_shortcut(&mut self) {
+        let took = hotkeys::windows::take(self.hwnd, HOTKEY_ID, Shortcut::Launcher);
+        // Helper may own the hotkey. Launcher then opens its window instead.
+        self.hotkey_registered = took.is_ok();
+    }
+
     fn toggle(&mut self) {
         if self.visible {
             self.hide(true);
@@ -960,7 +964,7 @@ impl Drop for App {
     fn drop(&mut self) {
         unsafe {
             if self.hotkey_registered && !self.hwnd.is_null() {
-                input::UnregisterHotKey(self.hwnd, HOTKEY_ID);
+                hotkeys::windows::let_go(self.hwnd, HOTKEY_ID);
             }
             if !self.hwnd.is_null() {
                 ui::DestroyWindow(self.hwnd);
@@ -1155,6 +1159,10 @@ unsafe extern "system" fn wndproc(
             app.add_files();
             0
         }
+        changed if changed == hotkeys::windows::changed() => {
+            app.take_shortcut();
+            0
+        }
         ui::WM_HOTKEY => {
             app.toggle();
             0
@@ -1244,7 +1252,7 @@ unsafe extern "system" fn wndproc(
         }
         ui::WM_DESTROY => {
             if app.hotkey_registered {
-                input::UnregisterHotKey(hwnd, HOTKEY_ID);
+                hotkeys::windows::let_go(hwnd, HOTKEY_ID);
                 app.hotkey_registered = false;
             }
             app.hwnd = null_mut();

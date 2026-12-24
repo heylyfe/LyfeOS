@@ -27,6 +27,7 @@ struct Cli {
     log: Option<PathBuf>,
     dry_run: bool,
     debug: bool,
+    toggle: bool,
     no_everything: bool,
     query: Option<String>,
     everything_hwnd: Option<isize>,
@@ -40,6 +41,7 @@ fn parse_args() -> Cli {
         match arg.as_str() {
             "--hidden" => cli.hidden = true,
             "--show" => cli.show = true,
+            "--toggle" => (cli.show, cli.toggle) = (true, true),
             "--config" => cli.config = args.next().map(PathBuf::from),
             "--test-script" => cli.test_script = args.next().map(PathBuf::from),
             "--log" | "--test-log" => cli.log = args.next().map(PathBuf::from),
@@ -58,6 +60,7 @@ fn parse_args() -> Cli {
                      Options:\n\
                        --hidden          start in the background (hotkey only)\n\
                        --show            show the window even if the config says otherwise\n\
+                       --toggle          the same, or hide it when it is open\n\
                        --config PATH     configuration file\n\
                        --query TEXT      prefill the search box\n\
                        --no-everything   ignore a running Everything index\n\
@@ -104,7 +107,8 @@ fn main() -> std::process::ExitCode {
         let class = wide(&format!("LyfeSearchWindow{test_suffix}"));
         let existing = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
         if existing != 0 {
-            unsafe { PostMessageW(existing, WM_APP_SHOW, 0, 0) };
+            let message = if cli.toggle { WM_HOTKEY } else { WM_APP_SHOW };
+            unsafe { PostMessageW(existing, message, 0, 0) };
         }
         return std::process::ExitCode::SUCCESS;
     }

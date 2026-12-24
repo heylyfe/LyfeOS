@@ -2,7 +2,7 @@
 
 Dependency-free Screenshot preferences shared by the capture app and Settings. It defines Print Screen/region/clipboard-only defaults, canonical hotkey parsing and virtual-key mapping, capture modes, and local save-folder validation.
 
-The configurable capture hotkey cannot reuse the fixed **Ctrl+Alt+R** history re-copy, **Ctrl+Alt+T** offline OCR, or **Ctrl+Alt+N** Notepad vault shortcuts. The crate deliberately contains no capture, clipboard, image, OCR, UI, or storage code. Dangerous Windows shortcuts, Win shortcuts, the LyfeOS Clipboard Ctrl+Alt+V conflict, relative/UNC/device paths, traversal, and reserved path components are rejected. Auto-save and annotation are opt-in; sound and notifications default on.
+Clashes with other shortcuts are checked by [`crates/hotkeys`](../hotkeys/README.md). The crate deliberately contains no capture, clipboard, image, OCR, UI, or storage code. Dangerous Windows shortcuts, Win shortcuts, the LyfeOS Clipboard Ctrl+Alt+V conflict, relative/UNC/device paths, traversal, and reserved path components are rejected. Auto-save and annotation are opt-in; sound and notifications default on.
 
 ```sh
 cargo test --locked

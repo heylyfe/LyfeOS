@@ -349,6 +349,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95505c38b4572b2d910cecb0281560f54b440a19336cbbcb27bf6ce6adc6f5a8"
 
 [[package]]
+name = "hotkeys"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1029,6 +1036,7 @@ version = "0.1.0"
 dependencies = [
  "clipboard-config",
  "design-tokens",
+ "hotkeys",
  "screenshot-config",
  "serde",
  "serde_json",

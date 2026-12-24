@@ -9,6 +9,7 @@ dependencies = [
  "automation-core",
  "automation-macros",
  "design-tokens",
+ "hotkeys",
  "serde",
  "windows",
  "windows-sys 0.61.2",
@@ -185,6 +186,13 @@ dependencies = [
  "cfg-if",
  "libc",
  "wasi",
+]
+
+[[package]]
+name = "hotkeys"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

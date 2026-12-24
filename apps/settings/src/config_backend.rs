@@ -359,6 +359,11 @@ fn normalize_value(
                 .map(SettingValue::String)
                 .map_err(|error| BackendError::new(error.message))
         }
+        _ if ::hotkeys::Shortcut::of(key).is_some() => {
+            let keys = ::hotkeys::Keys::parse(value.as_str().unwrap_or_default());
+            keys.map(|keys| SettingValue::String(keys.to_string()))
+                .map_err(BackendError::new)
+        }
         _ => Ok(value.clone()),
     }
 }

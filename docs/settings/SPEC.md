@@ -157,6 +157,15 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 - Never on the list: Store, App Installer, Xbox and Gaming Services, WebView2, OneDrive, Sticky Notes.
 - **Edge** (Marie asked on 2026-12-23): LyfeOS opens Windows' list of installed apps, where the person presses Uninstall. Microsoft offers that button [in the European Economic Area](https://blogs.windows.com/windows-insider/2025/06/02/updates-to-windows-for-the-digital-markets-act/). Its uninstaller [refuses every other caller](https://learn.microsoft.com/en-us/answers/questions/2136213/edge-uninstallation-fails-through-command-line-but). WinUtil, Win11Debloat and ReviOS get past that with a fake file or a disguised program; LyfeOS does not. It refuses while Edge is the only browser. WebView2, which other apps need, stays.
 
+### Shortcuts
+
+Every LyfeOS shortcut that works from any app comes from one list, [`crates/hotkeys`](../../crates/hotkeys/README.md), and the page is made from that list, so a new shortcut is on it by itself. Shortcuts inside one app (Ctrl+S in Notepad) are not on it, and the keys of a setup stay in Workspaces.
+
+- Pressing a button waits for new keys. Only then Windows shows Settings every key first (`WH_KEYBOARD_LL`), so that keys that are taken do not open their app. Esc, a click on the button or another window in front ends it. Nothing is kept but the chosen keys.
+- Keys that Windows, another app or another LyfeOS shortcut has are refused with the reason. So are keys that would break typing, such as Ctrl+C.
+- Open apps get a window message and take the new keys at once. JARVIS and Dictation take them when they start.
+- **The Windows key** (Marie asked on 2026-12-24) is off by default. How it works is in [Helper](../../apps/helper/README.md). It puts nothing into another program and changes nothing in Windows.
+
 ### PC check-up
 
 One page that only reads, each time it opens (`checkup.rs`):

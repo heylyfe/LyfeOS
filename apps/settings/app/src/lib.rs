@@ -1,5 +1,6 @@
 //! What the Settings window shows: names, search, and values as text.
 
+pub mod capture;
 pub mod checkup;
 pub mod clock;
 mod companion;
@@ -199,6 +200,7 @@ pub fn choice_name(key: &str, option: &str) -> String {
         (settings::night::DARK_WHEN, "off") => "By hand",
         (settings::night::DARK_WHEN, "sunset") => "At sunset",
         (settings::night::DARK_WHEN, "hours") => "At set hours",
+        (hotkeys::WINDOWS_KEY, "start") => "Start menu",
         (settings::PERFORMANCE_MODE, "ai") => "AI",
         (_, "auto") => "By itself",
         (settings::ECHO_ENGINE | settings::ECHO_BIG_ENGINE, "llama.cpp") => "llama.cpp",

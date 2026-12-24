@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #187 | Settings: a Shortcuts page for every LyfeOS shortcut, and the Windows key can open our Search | `b3475e4` | Yes (after Marie's yes). All checks pass. The Windows key opened Search 10 of 10 times on GitHub's Windows Server. Not tried on a real PC, in a game or with anti-cheat. |
 | #186 | Print Screen without restarting Helper, `setup.exe repair` opens the apps again, Archive without a blank console, our Calculator first in Launcher | `17fc60a` | Yes (after Marie's yes). All checks pass. Print Screen, repair and Archive were seen working on GitHub's Windows Server. A real PC, a sign-out and in, and "calc" in a real Launcher window are not tested. |
 | #185 | Settings: a Tweaks page, a before and after game test, a crash check, and 90 gaming tweaks judged | `922bb17` | Yes (after Marie's yes). All checks pass. The new switches and the game test worked on GitHub's Windows Server with a small test game. Not tried on a real PC, in a real game or with a Radeon card. |
 | #180 | Voice control: start while you still talk, and act when something shows up on screen | this branch | Yes (after Marie's yes). Tried on Linux only, with real speech recordings but no microphone. Not tried on Windows. |

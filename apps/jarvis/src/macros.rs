@@ -135,11 +135,17 @@ impl MacroPort for LocalMacros {
         cancel.check()?;
         self.start(["--record", name])?;
         Ok(LaunchReceipt {
-            detail: "I'm watching. Press Ctrl+Alt+F9 or click the little box when you are done"
-                .to_string(),
+            detail: format!(
+                "I'm watching. Press {} or click the little box when you are done",
+                stop_keys()
+            ),
             synthetic: false,
         })
     }
+}
+
+fn stop_keys() -> hotkeys::Keys {
+    hotkeys::Saved::load().keys(hotkeys::Shortcut::RecordMacro)
 }
 
 #[derive(Debug, Deserialize)]
@@ -193,7 +199,8 @@ impl Tool for RecordMacroTool {
             format!(" and call it {name:?}")
         };
         Ok(format!(
-            "Record your mouse and keyboard{name}? Passwords are left out; Ctrl+Alt+F9 ends it"
+            "Record your mouse and keyboard{name}? Passwords are left out; {} ends it",
+            stop_keys()
         ))
     }
 

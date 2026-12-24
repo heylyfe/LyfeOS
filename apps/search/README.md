@@ -50,13 +50,14 @@ Run it directly:
 
 Single instance per session: a second launch focuses the existing window
 (mutex `Local\LyfeOS.Search`). The global hotkey (default `Alt+Space`,
-fallback `Ctrl+Alt+Space` if the first is taken) toggles the window; a tray
+changed in Settings, Shortcuts) toggles the window; a tray
 icon offers Show/Hide, Refresh catalog, Edit settings and Exit.
 
 CLI options (`lyfe-search.exe --help`):
 
 | Option | Meaning |
 | --- | --- |
+| `--toggle` | Show the running window, or hide it if it is in front |
 | `--hidden` | Start in the background (hotkey only) |
 | `--show` | Show the window even if config says otherwise |
 | `--config PATH` | Use a specific configuration file |
@@ -75,7 +76,7 @@ Verified against `on_key` in `src/ui/app.rs`.
 
 | Key | Action |
 | --- | --- |
-| `Alt+Space` | Global hotkey: show/hide the launcher (configurable) |
+| `Alt+Space` | Global hotkey: show/hide the launcher (change it in Settings, Shortcuts) |
 | `Down` / `Up` / `PgUp` / `PgDn` / `Home` / `End` | Move from the input into the result list; in the list they move between results and always skip section headers |
 | `Enter` | Open the selected result; runs the selected action when the action strip is open |
 | `Ctrl+Enter` | Reveal the selected item in Explorer instead of opening it |
@@ -105,7 +106,7 @@ Verified against `src/ui/config.rs`:
 
 | Key | Default | Notes |
 | --- | --- | --- |
-| `hotkey` | `Alt+Space` | e.g. `Ctrl+Shift+K`, `Win+F12`; modifiers `alt/ctrl/shift/win` + one key |
+| `hotkey` | `Alt+Space` | older place, still read until you choose keys in Settings, Shortcuts; e.g. `Ctrl+Alt+K` |
 | `theme` | `auto` | `auto` (follows Windows app theme), `light`, `dark`; high contrast always follows the OS |
 | `sources` | `apps,settings,files` | comma-separated subset of `apps`, `settings`, `files` |
 | `file_roots` | *(empty = defaults)* | `;`-separated roots for the quick scan; defaults are Desktop, Documents, Downloads, Pictures, Videos, Music and the profile root |

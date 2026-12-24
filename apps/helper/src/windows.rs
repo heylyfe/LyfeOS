@@ -1,10 +1,11 @@
 #![allow(unsafe_code)]
 
+mod windows_key;
+
 use design_tokens::ui::win32::{self, AppClass, IconKind};
-use helper_core::{
-    drops_down, find_terminal, parse_hotkey, set_record_clipboard, Action, Preferences,
-};
-use session_core::{find_app, Event};
+use helper_core::{drops_down, find_terminal, set_record_clipboard, Action, Preferences};
+use hotkeys::Saved;
+use session_core::{find_app, gaming, Event};
 use settings::PerUserConfigBackend;
 use std::mem::{size_of, zeroed};
 use std::os::windows::process::CommandExt;
@@ -18,9 +19,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, RemoveClipboardFormatListener,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT,
-};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP,
     NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT,
@@ -46,6 +45,8 @@ const ID_EXIT: usize = 102;
 /// The setups of Workspaces, in the menu and as hotkeys.
 const ID_SETUP: usize = 1000;
 const MOST_SETUPS: usize = 100;
+/// What the Windows key alone does, once `windows_key` heard it.
+const ID_WINDOWS_KEY: usize = 50;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `clipboard capture --background` on an encrypted history.
 const NEEDS_PASSPHRASE: i32 = 3;
@@ -55,7 +56,6 @@ struct State {
     icon: ui::HICON,
     taskbar_created: u32,
     settings_file: PathBuf,
-    launcher_file: PathBuf,
     install_root: PathBuf,
     own_folder: PathBuf,
     local_app_data: PathBuf,
@@ -67,6 +67,8 @@ struct State {
     preferences: Preferences,
     /// Whether Windows gave us each action's hotkey.
     registered: [bool; Action::ALL.len()],
+    /// Listens to the Windows key while this is here.
+    windows_key: Option<windows_key::Hook>,
     paused: bool,
     listening: bool,
     recorder: Option<Child>,
@@ -97,7 +99,6 @@ pub fn run() -> Result<(), String> {
         .ok_or("no program folder")?
         .to_path_buf();
     let settings_file = PerUserConfigBackend::default_path().map_err(|error| error.to_string())?;
-    let launcher_file = folder("APPDATA")?.join("LyfeOS\\Launcher\\config.json");
     let local_app_data = folder("LOCALAPPDATA")?;
     let install_root = local_app_data.join("Programs\\LyfeOS");
 
@@ -129,9 +130,8 @@ pub fn run() -> Result<(), String> {
         taskbar_created: unsafe {
             ui::RegisterWindowMessageW(win32::wide("TaskbarCreated").as_ptr())
         },
-        preferences: Preferences::default(),
+        preferences: Preferences::load(&settings_file, &Saved::load()),
         settings_file,
-        launcher_file,
         install_root,
         own_folder,
         local_app_data,
@@ -141,6 +141,7 @@ pub fn run() -> Result<(), String> {
         },
         setups: Vec::new(),
         registered: [false; Action::ALL.len()],
+        windows_key: None,
         paused: false,
         listening: false,
         recorder: None,
@@ -155,11 +156,16 @@ pub fn run() -> Result<(), String> {
     // A changed hotkey works at once, and Helper comes back after a crash.
     let (window, reload) = (hwnd as isize, state.reload_news);
     session_core::join("helper", move |event| {
-        if matches!(event, Event::Joined | Event::SettingsChanged { .. }) {
+        let news = matches!(
+            event,
+            Event::Joined | Event::Left | Event::SettingsChanged { .. } | Event::Gaming { .. }
+        );
+        if news {
             unsafe { ui::PostMessageW(window as HWND, reload, 0, 0) };
         }
     });
     let result = win32::message_loop();
+    state.windows_key = None;
     state.release_hotkeys();
     state.listen(false);
     unsafe {
@@ -173,23 +179,32 @@ impl State {
     /// Read the settings again and take the hotkeys and listener to match.
     fn reload(&mut self) {
         self.release_hotkeys();
-        self.preferences = Preferences::load(&self.settings_file, &self.launcher_file);
+        self.preferences = Preferences::load(&self.settings_file, &Saved::load());
         if !self.paused {
             for (index, action) in Action::ALL.into_iter().enumerate() {
                 if self.find(action).is_none() {
                     continue;
                 }
-                if let Some((modifiers, key)) = parse_hotkey(self.preferences.hotkey(action)) {
-                    // Fails when another app owns it. The menu says so.
-                    self.registered[index] = unsafe {
-                        RegisterHotKey(self.hwnd, index as i32, modifiers | MOD_NOREPEAT, key)
-                    } != 0;
-                }
+                // Fails when another app owns it. The menu says so.
+                let took = hotkeys::windows::take(self.hwnd, index as i32, action.shortcut());
+                self.registered[index] = took.is_ok();
             }
         }
+        self.take_windows_key();
         self.take_setup_hotkeys();
         self.listen(self.preferences.record_clipboard && !self.paused);
         self.update_tip();
+    }
+
+    /// Not while a game runs: an anti-cheat need not see it listen.
+    fn take_windows_key(&mut self) {
+        let wanted = self.preferences.windows_key;
+        let opens = wanted.is_some_and(|action| self.find(action).is_some());
+        if !opens || self.paused || gaming() == Some(true) {
+            self.windows_key = None;
+        } else if self.windows_key.is_none() {
+            self.windows_key = windows_key::Hook::start(self.hwnd, ID_WINDOWS_KEY as i32);
+        }
     }
 
     fn take_setup_hotkeys(&mut self) {
@@ -214,9 +229,7 @@ impl State {
         }
         for (index, registered) in self.registered.iter_mut().enumerate() {
             if std::mem::take(registered) {
-                unsafe {
-                    UnregisterHotKey(self.hwnd, index as i32);
-                }
+                hotkeys::windows::let_go(self.hwnd, index as i32);
             }
         }
     }
@@ -255,7 +268,7 @@ impl State {
         // These show their own window again; the others are already open.
         let again = matches!(
             action,
-            Action::Launcher | Action::Park | Action::Parked | Action::Terminal
+            Action::Launcher | Action::Search | Action::Park | Action::Parked | Action::Terminal
         );
         if !again && self.open.iter().any(|(open, _)| *open == action) {
             return;
@@ -295,7 +308,7 @@ impl State {
             return;
         }
         // Read every time, so turning it off in Settings works at once.
-        if !Preferences::load(&self.settings_file, &self.launcher_file).record_clipboard {
+        if !Preferences::load(&self.settings_file, &Saved::load()).record_clipboard {
             self.reload();
             return;
         }
@@ -383,11 +396,11 @@ impl State {
                     (ui::MF_GRAYED, "not installed".to_owned())
                 } else if action == Action::Park {
                     // From this menu no other window is in front, so only its key works.
-                    (ui::MF_GRAYED, self.preferences.hotkey(action).to_owned())
+                    (ui::MF_GRAYED, self.preferences.hotkey(action).to_string())
                 } else if self.paused {
                     (0, String::new())
                 } else if self.registered[index] {
-                    (0, self.preferences.hotkey(action).to_owned())
+                    (0, self.preferences.hotkey(action).to_string())
                 } else {
                     let hotkey = self.preferences.hotkey(action);
                     (0, format!("{hotkey} is used by another app"))
@@ -535,7 +548,7 @@ fn put_terminal_away() -> bool {
 }
 
 /// Whether something fills the screen now, such as a game, a video or slides.
-fn screen_is_taken() -> bool {
+pub(crate) fn screen_is_taken() -> bool {
     let mut state = 0;
     let known = unsafe { SHQueryUserNotificationState(&mut state) } >= 0;
     known
@@ -567,7 +580,11 @@ unsafe extern "system" fn window_proc(
     };
     match message {
         ui::WM_HOTKEY => {
-            if let Some(action) = Action::ALL.get(wparam) {
+            if wparam == ID_WINDOWS_KEY {
+                if let Some(action) = state.preferences.windows_key {
+                    state.open(action);
+                }
+            } else if let Some(action) = Action::ALL.get(wparam) {
                 state.open(*action);
             } else if wparam >= ID_SETUP {
                 state.open_setup(wparam - ID_SETUP);
@@ -621,7 +638,7 @@ unsafe extern "system" fn window_proc(
             state.add_icon();
             0
         }
-        message if message == state.reload_news => {
+        message if message == state.reload_news || message == hotkeys::windows::changed() => {
             state.reload();
             0
         }

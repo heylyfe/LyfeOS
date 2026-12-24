@@ -332,6 +332,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotkeys"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "hound"
 version = "3.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -742,6 +749,7 @@ version = "0.1.0"
 dependencies = [
  "clipboard-config",
  "design-tokens",
+ "hotkeys",
  "screenshot-config",
  "serde",
  "serde_json",

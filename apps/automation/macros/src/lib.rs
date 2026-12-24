@@ -297,9 +297,14 @@ pub fn clock(ms: u32) -> String {
 /// Takes out Ctrl+Alt with one of `ours` and what follows: it stopped the
 /// recording, and playing it would stop the macro. [`Macro::from_recording`]
 /// drops the Ctrl and Alt that this leaves pressed.
-pub fn cut_at_hotkey(events: &mut Vec<Event>, ours: &[u16]) {
-    const CTRL: [u16; 3] = [0x11, 0xA2, 0xA3];
-    const ALT: [u16; 3] = [0x12, 0xA4, 0xA5];
+pub fn cut_at_hotkey(events: &mut Vec<Event>, ours: &[(u32, u32)]) {
+    /// The keys of `MOD_ALT`, `MOD_CONTROL`, `MOD_SHIFT` and `MOD_WIN`.
+    const HELD: [(u32, [u16; 3]); 4] = [
+        (1, [0x12, 0xA4, 0xA5]),
+        (2, [0x11, 0xA2, 0xA3]),
+        (4, [0x10, 0xA0, 0xA1]),
+        (8, [0x5B, 0x5C, 0x5C]),
+    ];
     let mut held: BTreeSet<u16> = BTreeSet::new();
     let stopped = events.iter().position(|event| {
         let Step::Key { vk, down, .. } = event.step else {
@@ -310,8 +315,12 @@ pub fn cut_at_hotkey(events: &mut Vec<Event>, ours: &[u16]) {
         } else {
             held.remove(&vk);
         }
-        let any = |keys: [u16; 3]| keys.iter().any(|key| held.contains(key));
-        down && ours.contains(&vk) && any(CTRL) && any(ALT)
+        let all = |modifiers: u32| {
+            let mut needed = HELD.iter().filter(|(bit, _)| modifiers & bit != 0);
+            needed.all(|(_, keys)| keys.iter().any(|key| held.contains(key)))
+        };
+        let is_ours = |(modifiers, key): &(u32, u32)| *key == u32::from(vk) && all(*modifiers);
+        down && ours.iter().any(is_ours)
     });
     if let Some(stopped) = stopped {
         events.truncate(stopped);
@@ -605,7 +614,7 @@ mod tests {
         let mut not_ours = events.clone();
         cut_at_hotkey(&mut not_ours, &[]);
         assert_eq!(not_ours, events);
-        cut_at_hotkey(&mut events, &[0x78]);
+        cut_at_hotkey(&mut events, &[(3, 0x78)]);
         let kept = Macro::from_recording("a".into(), Screen::default(), events).unwrap();
         let times: Vec<u32> = kept.events.iter().map(|event| event.at).collect();
         assert_eq!(times, [5, 9]);

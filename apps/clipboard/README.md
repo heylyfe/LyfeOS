@@ -8,7 +8,7 @@ The privacy and pin models are specified in [docs/clipboard/DESIGN.md](../../doc
 
 ## Privacy and capture defaults
 
-- Popup hotkey: **Ctrl+Alt+V**. The prototype hotkey is fixed in code.
+- Popup hotkey: **Ctrl+Alt+V**. Change it in Settings, **Shortcuts**.
 - `popup`, or the Start menu shortcut, opens the popup at once. Closing it hides it, and the hotkey brings it back. It does not read the clipboard while hidden.
 - Opening the popup starts the clipboard listener and captures the current item once. Changes are captured only while the popup remains visible.
 - Escape, Hide, or the window close button stops the listener and hidden rendering. Exit terminates the hotkey host.
