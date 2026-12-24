@@ -113,6 +113,17 @@ First make a restore point (Start, "Create a restore point"), and copy anything 
 2. Change one of your documents, press **Put back**, and pick the same drive. Expect the changed document to stay, the old one beside it as `(old PC)`, and Packages to open with your apps.
 3. In Settings open **PC check-up**. Compare both numbers with Task Manager, Performance, Memory, and with Windows' **Advanced display**.
 
+## Part K: the new switches and the game test (about 25 minutes)
+
+1. In Settings open **PC check-up**. Compare **Radeon driver** with AMD Software, and the graphics card line with Windows' Graphics page. Expect the crashes to match Reliability Monitor (Start, "reliability").
+2. Open **Tweaks**. Press **Measure** at **Before the change** and say yes. Open a game on the whole screen, play from one sound to the next. Expect an FPS near what AMD Software shows. Do it again at **After the change** without changing anything: expect "no real difference". Write down if it says something else.
+3. Do step 2 with one anti-cheat game. Nothing touches the game, but this has not been tried.
+4. In **Tweaks** set **Power mode of Windows** to Fastest. Expect the same in Windows Settings, Power. Measure again.
+5. Switch off **The network cable saves power** and restart. Expect the internet to work and "Energy Efficient Ethernet" to be off in Device Manager, your network card, Advanced. Switch it on again.
+6. Switch **Start faster after a shutdown** off, shut down and start. Time it, then switch it on again.
+7. In **Tweaks** turn on **Less delay for games in a window**. Expect "Optimizations for windowed games" to be on in Windows' Graphics page.
+8. In **Privacy** turn off **AI in Paint**, and open Paint. Expect no Copilot button there, and Paint to work.
+
 ## Part I: the LyfeOS stick (about 2 hours, mostly waiting)
 
 **This erases a drive.** Use a spare SSD, with every other drive unplugged. Do not use your everyday Windows drive for this.

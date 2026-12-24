@@ -1,6 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(windows)]
+mod frames;
+#[cfg(windows)]
 mod system;
 #[cfg(windows)]
 mod windows;
@@ -55,12 +57,17 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["--no-edge"] => system::remove_edge(),
         ["--quiet-apps"] => turn_off("windows.apps.background"),
         ["--print-screen"] => turn_off("windows.capture.print_screen"),
-        // Settings starts itself like these two, as an administrator.
+        // Settings starts itself like these four, as an administrator.
         ["--startup", place, name] => {
             let (from, name, on) = settings_app::startup::parse(place, name)?;
             system::apply_startup(from, &name, on)
         }
         ["--tracking", words @ ..] => system::apply_senders(&settings_app::tracking::parse(words)?),
+        ["--whole-pc", word] => {
+            let (whole, on) = settings_app::whole_pc::parse(word)?;
+            system::apply_whole(whole, on)
+        }
+        ["--measure"] => std::process::exit(frames::measure() as i32),
         _ => Err(HELP.into()),
     }
 }

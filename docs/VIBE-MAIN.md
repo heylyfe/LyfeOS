@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #185 | Settings: a Tweaks page, a before and after game test, a crash check, and 90 gaming tweaks judged | `922bb17` | Yes (after Marie's yes). All checks pass. The new switches and the game test worked on GitHub's Windows Server with a small test game. Not tried on a real PC, in a real game or with a Radeon card. |
 | #180 | Voice control: start while you still talk, and act when something shows up on screen | this branch | Yes (after Marie's yes). Tried on Linux only, with real speech recordings but no microphone. Not tried on Windows. |
 | #181 | Magnitude as an engine for voice control, with Gemma 4 12B as the bigger brain | `17298dd` | Yes (after Marie's yes). All tests pass on Linux and it type-checks for Windows; GitHub's machines did not run it. The real Magnitude and model were tried on a Linux processor with 8 practice screens. Windows, the Radeon, speed and a whole task are not tested. |
 | #184 | JARVIS: timers, reminders, weather, modes, lock and sleep by voice, and the "CPU usage" fix | `76cdceb` | Yes (after Marie's yes). Not tried on a real PC. |
