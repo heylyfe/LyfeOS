@@ -29,20 +29,20 @@ function Kill-Clip { [K]::Esc(); [K]::Pump(500); Clip | Stop-Process -Force; [K]
 function Go($name) { $f.Got = 0; $front = [K]::Front(); [K]::Down(); "{0}: got {1}, clip: {2}, front before: {3}" -f $name, $f.Got, ((Clip).Name -join " "), $front; Kill-Clip }
 $f = New-Object F; $f.Text = "Probe"; $null = $f.Handle
 Start-Process notepad; Start-Sleep 2
-foreach ($v in 0, 1) {
-  "== value $v"
-  Value $v; [K]::Pump(1500)
-  "hidden form: $($f.Take(0x4000))"; Go "hidden"; $f.Drop()
-  "hidden, no NOREPEAT: $($f.Take(0))"; Go "hidden, 0"
-  $f.Show(); [K]::SetForegroundWindow($f.Handle); [K]::Pump(500); Go "then in front"
-  Go "again"
-  $n = (Get-Process notepad)[0].MainWindowHandle; [K]::SetForegroundWindow($n); [K]::Pump(500); Go "notepad in front"
-  $f.Drop(); "dropped, retaken: $($f.Take(0x4000))"; Go "retaken behind"
-  $f.Drop(); [K]::SetForegroundWindow($f.Handle); [K]::Pump(300); "retaken in front: $($f.Take(0x4000))"; Go "retaken in front"
-  [K]::SetForegroundWindow($n); [K]::Pump(300); Go "notepad in front"
-  $f.Drop(); $f.Hide()
+$n = (Get-Process notepad)[0].MainWindowHandle
+function Front { [K]::SetForegroundWindow($n) | Out-Null; [K]::Pump(500) }
+foreach ($start in "absent", 1) {
+  "== taken while $start, held while it turns off"
+  if ($start -eq "absent") { Remove-ItemProperty $k PrintScreenKeyForSnippingEnabled -ErrorAction SilentlyContinue } else { Value 1 }
+  [K]::Pump(1500); Front; "take $($f.Take(0x4000))"
+  if ($start -eq 1) { Go "before"; Front }
+  Value 0; [K]::Pump(1500); Go "held"; Front; Go "held again"; Front
+  $f.Drop(); "retake $($f.Take(0x4000))"; Go "retaken"; Front; Go "retaken again"; Front
+  Value 1; [K]::Pump(1500); Go "on again"; Front
+  Value 0; [K]::Pump(1500); $f.Drop(); "retake first $($f.Take(0x4000))"; Go "retaken before the first press"; Front
+  $f.Drop()
 }
-"== value 0 with waits"
-Value 0; [K]::Pump(1000); "take $($f.Take(0x4000))"; foreach ($i in 1..6) { [K]::Pump(8000); Go "after $($i*10)s" }
-"== kill the text input host, explorer"
-$f.Drop(); Stop-Process -Name explorer -Force; Start-Sleep 5; "explorer: $((Get-Process explorer -ErrorAction SilentlyContinue).Id)"; "take $($f.Take(0x4000))"; Go "after explorer"
+"== nothing in front"
+Value 1; [K]::Pump(1000); "take $($f.Take(0x4000))"; Stop-Process -Name notepad -Force; [K]::Pump(1000); Go "on"
+Value 0; [K]::Pump(3000); Go "off, held"; $f.Drop(); $null = $f.Take(0x4000); Go "off, retaken"
+$p = Start-Process notepad -PassThru; [K]::Pump(3000); Go "off, notepad opened"
