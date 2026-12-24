@@ -365,7 +365,7 @@ impl HostCoreAdapter {
     pub fn poll_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
         let task = self.look_at_desktop_task();
         // Not while it only watches the screen, which can take an hour.
-        let works = matches!(&task, Ok(Some(task)) if task.is_running());
+        let works = matches!(&task, Ok(Some(task)) if task.is_running() || task.waits_for_person());
         self.stoppable.store(works, Ordering::Release);
         task
     }
@@ -965,5 +965,36 @@ fn map_core_error(error: jarvis_core::CoreError) -> VoiceError {
     match error {
         jarvis_core::CoreError::Cancelled => VoiceError::Cancelled,
         other => VoiceError::Core(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_is_heard_in_many_ways_and_not_inside_other_words() {
+        for said in [
+            "Stop.",
+            "stop",
+            "Echo, stop!",
+            "Jarvis, stop",
+            "stop it please",
+            "Stop the walkthrough.",
+            "Arrête !",
+            "arrête tout",
+        ] {
+            assert!(is_stop(said), "{said}");
+        }
+        for said in [
+            "stop the music",
+            "where is the next bus stop",
+            "don't stop",
+            "arrête la musique",
+            "no",
+        ] {
+            assert!(!is_stop(said), "{said}");
+        }
+        assert!(is_desktop_cancel("never mind") && is_desktop_cancel("annule"));
     }
 }

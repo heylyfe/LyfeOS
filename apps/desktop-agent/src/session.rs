@@ -1,3 +1,4 @@
+use crate::guide::{self, Guide, Kind};
 use crate::outgoing::Outgoing;
 use crate::phrases::{correction, CHANGED};
 use crate::risk::LineGate;
@@ -630,6 +631,9 @@ fn stream_resolved_chunk(
     Ok(())
 }
 
+/// The note of a task that waits for the person's own hands: a step to do or
+/// a message to read.
+pub const WAITS_FOR_YOU: &str = "waiting for you";
 const TOOK_MOUSE: &str = "you took the mouse";
 const TALKING: &str = "you are talking";
 /// Time to take the hand off the mouse after answering a question.
@@ -645,6 +649,8 @@ struct Task {
     ahead: Option<Ahead>,
     /// What it waits for before it starts, and leaves the mouse alone.
     waits: Option<Waits>,
+    /// It points at each step and the person does it.
+    guide: Option<Guide>,
     /// Only in Drive, where Echo uses the person's own mouse.
     watch: Option<Watch>,
     /// Clicking Yes moves the mouse too: until then it does not count.
@@ -684,6 +690,15 @@ struct Task {
     needs_input: bool,
     records: Vec<RecordedStep>,
     macroable: bool,
+}
+
+impl Task {
+    /// A step is on the screen and the person has not done it yet.
+    fn points(&self) -> bool {
+        self.guide
+            .as_ref()
+            .is_some_and(|guide| guide.step.is_some())
+    }
 }
 
 struct Ahead {
@@ -877,6 +892,7 @@ impl<T: Transport> Session<T> {
             self.poll_mouse()?;
             self.poll_planner()?;
             self.poll_pause()?;
+            self.poll_guide()?;
             if self.early.as_ref().is_some_and(|e| e.at.elapsed() > EARLY) {
                 let _ = self.drop_early();
             }
@@ -1088,11 +1104,9 @@ impl<T: Transport> Session<T> {
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
         }
-        if self
-            .task
-            .as_ref()
-            .is_some_and(|task| task.paused.is_some() || task.waits.is_some())
-        {
+        if self.task.as_ref().is_some_and(|task| {
+            task.paused.is_some() || task.waits.is_some() || task.guide.is_some()
+        }) {
             self.finish_task("stopped", Some("a new task came".into()))?;
         }
         if self.task.as_ref().is_some_and(|task| task.ahead.is_some()) {
@@ -1105,16 +1119,19 @@ impl<T: Transport> Session<T> {
             return Err("Echo is already running a task".into());
         }
         let plain = extra.agent.is_none() && extra.fixed.is_none() && extra.history.is_empty();
-        let awaited = waits::request(text).filter(|_| plain);
+        let shown = guide::request(text).filter(|_| plain);
+        if shown.is_some() && !matches!(self.mode, ClientMode::Drive | ClientMode::Guide) {
+            return Err(guide::CANNOT.into());
+        }
+        let awaited = waits::request(text).filter(|_| plain && shown.is_none());
         let waits = match &awaited {
             Some((what, _)) => Some(Waits::new(what).ok_or(waits::CANNOT)?),
             None => None,
         };
         let screen = self.make_context(1, &[]);
-        let early = self
-            .early
-            .as_ref()
-            .filter(|early| plain && early.text == text && same_screen(&early.context, &screen));
+        let early = self.early.as_ref().filter(|early| {
+            plain && shown.is_none() && early.text == text && same_screen(&early.context, &screen)
+        });
         let early = early.map(|early| early.id);
         if early.is_none() {
             self.drop_early()?;
@@ -1133,9 +1150,9 @@ impl<T: Transport> Session<T> {
             Some((what, then)) if then.is_empty() => Some(happened(what)),
             _ => fixed,
         };
-        let watch = match waits {
-            Some(_) => None,
-            None => self.watch_mouse()?,
+        let watch = match waits.is_some() || shown.is_some() {
+            true => None,
+            false => self.watch_mouse()?,
         };
         if early.is_none() {
             self.task_id += 1;
@@ -1154,7 +1171,12 @@ impl<T: Transport> Session<T> {
             watch,
             watch_from: Instant::now(),
             paused: None,
-            text: awaited.map_or(text.to_string(), |(_, then)| then),
+            text: match (&shown, awaited) {
+                (Some(shown), _) => shown.task(),
+                (_, Some((_, then))) => then,
+                _ => text.to_string(),
+            },
+            guide: shown.map(Guide::new),
             fixed,
             waits,
             agent: extra.agent.clone(),
@@ -1213,7 +1235,10 @@ impl<T: Transport> Session<T> {
             json!({
                 "task_id": task.id,
                 "title": task.title,
-                "state": if task.waits.is_some() { "paused" } else { "running" },
+                "state": match task.waits.is_some() || task.points() {
+                    true => "paused",
+                    false => "running",
+                },
                 "notes": [],
                 "origin": "model",
                 "outcome": Value::Null,
@@ -1382,7 +1407,11 @@ impl<T: Transport> Session<T> {
             ahead.heard = Instant::now();
             return Ok(json!({ "started": true }));
         }
-        if self.task.is_some() || text.is_empty() || crate::undo::is_request(text) {
+        if self.task.is_some()
+            || text.is_empty()
+            || crate::undo::is_request(text)
+            || guide::request(text).is_some()
+        {
             return Ok(Value::Null);
         }
         self.drop_early()?;
@@ -1433,7 +1462,11 @@ impl<T: Transport> Session<T> {
     /// Stops for as long as the person talks.
     fn hold(&mut self) -> Result<Value, String> {
         // It does nothing yet, so it can go on watching.
-        if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|task| task.waits.is_some() || task.guide.is_some())
+        {
             return Ok(json!({ "held": true }));
         }
         self.pause(TALKING)?;
@@ -1450,6 +1483,10 @@ impl<T: Transport> Session<T> {
         let said = said.trim();
         if said.is_empty() {
             if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
+                return Ok(self.describe_task());
+            }
+            if self.task.as_ref().is_some_and(|task| task.guide.is_some()) {
+                self.next_step(Duration::ZERO)?;
                 return Ok(self.describe_task());
             }
             let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
@@ -1469,6 +1506,10 @@ impl<T: Transport> Session<T> {
                 "" => correction(said).unwrap_or_else(|| said.into()),
                 text => format!("{text}{CHANGED}{said}"),
             };
+            return Ok(self.describe_task());
+        }
+        if self.task.as_ref().is_some_and(|task| task.guide.is_some()) {
+            self.guide_anew(said)?;
             return Ok(self.describe_task());
         }
         self.pause(TALKING)?;
@@ -1576,7 +1617,8 @@ impl<T: Transport> Session<T> {
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
-        if task.paused.is_some() || task.waits.is_some() {
+        // In a walkthrough the mouse is the person's all along.
+        if task.paused.is_some() || task.waits.is_some() || task.guide.is_some() {
             return Ok(());
         }
         // Half a macro cannot be picked up: its next step may not fit the screen.
@@ -1982,7 +2024,12 @@ impl<T: Transport> Session<T> {
             let Some(task) = self.task.as_ref() else {
                 return Ok(());
             };
-            if task.awaiting.is_some() || task.confirm.is_some() || task.waiting_frame {
+            if task.awaiting.is_some()
+                || task.confirm.is_some()
+                || task.waiting_frame
+                || task.points()
+                || task.guide.as_ref().is_some_and(|g| g.next_at.is_some())
+            {
                 return Ok(());
             }
             let next = self.task.as_mut().and_then(|task| task.queue.pop_front());
@@ -1993,6 +2040,10 @@ impl<T: Transport> Session<T> {
                 let saw_command = self.task.as_ref().is_some_and(|task| task.saw_command);
                 if saw_command {
                     if let Some(task) = self.task.as_mut() {
+                        if let Some(guide) = task.guide.as_mut() {
+                            guide.next_at = Some(Instant::now());
+                            return Ok(());
+                        }
                         task.waiting_frame = true;
                         task.look_by = Instant::now() + REST;
                     }
@@ -2008,6 +2059,21 @@ impl<T: Transport> Session<T> {
                     task.queue.push_front(line);
                 }
                 return Ok(());
+            }
+            let guided = self.task.as_ref().and_then(|task| task.guide.as_ref());
+            if let (Some(guide), Some(command)) = (guided, &line.command) {
+                if !matches!(line.checked.verdict, "deny" | "rejected") {
+                    if guide.asked.is_some() {
+                        let said = command.args.get("text").and_then(Value::as_str);
+                        let said = said.filter(|_| matches!(command.verb.as_str(), "say" | "done"));
+                        let said = said.unwrap_or_default().to_string();
+                        return self.explain(&said);
+                    }
+                    if guide::is_step(command) {
+                        let command = command.clone();
+                        return self.show_step(&command);
+                    }
+                }
             }
             let table = self.make_context(0, &[]).elements;
             let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
@@ -2218,6 +2284,7 @@ impl<T: Transport> Session<T> {
                 "I can't show you the message here, so I did not send it. It is ready in the window: press Send yourself.",
             );
         }
+        self.send_task_update("paused", Some(WAITS_FOR_YOU.into()))?;
         self.set_label(
             "Send this?",
             Some("Look at the card at the top of the screen"),
@@ -2304,6 +2371,7 @@ impl<T: Transport> Session<T> {
             task.watch_from = Instant::now() + AFTER_ANSWER;
             task.queue.push_front(line);
         }
+        self.send_task_update("running", None)?;
         self.acting_label()?;
         self.drive_queue()
     }
@@ -2465,6 +2533,7 @@ impl<T: Transport> Session<T> {
             }
         }
         self.show_newer_message()?;
+        self.check_step()?;
         self.check_waits()
     }
 
@@ -2644,6 +2713,10 @@ impl<T: Transport> Session<T> {
             cancel.cancel();
         }
         self.planner_stream = None;
+        let walked = self.task.as_ref().and_then(|task| task.guide.as_ref());
+        if walked.is_some_and(|guide| guide.request.kind == Kind::Walk || state == "stopped") {
+            self.clear_drawing()?;
+        }
         let event = match state {
             "done" => Some(EchoEvent::Done),
             "stopped" => Some(EchoEvent::Stopped),
@@ -2694,6 +2767,11 @@ impl<T: Transport> Session<T> {
     }
 
     fn acting_label(&mut self) -> Result<(), String> {
+        if self.task.as_ref().is_some_and(|task| task.guide.is_some()) {
+            self.set_label("Looking", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Pointing);
+            return Ok(());
+        }
         self.set_label("Working", Some("Echo is acting · Esc twice to stop"))?;
         self.set_label("Echo is acting", Some("Esc twice to stop"))?;
         self.publish(if self.mode == ClientMode::Guide {
@@ -2721,6 +2799,223 @@ impl<T: Transport> Session<T> {
                 text: text.to_string(),
             },
         )
+    }
+
+    /// Draws the step instead of doing it.
+    fn show_step(&mut self, command: &Command) -> Result<(), String> {
+        let context = self.make_context(0, &[]);
+        let table = context.elements.as_ref();
+        let element = guide::element(command, table);
+        let window = self.window_in_front().unwrap_or_default();
+        let place = guide::place(command, element);
+        let Some(guide) = self.task.as_mut().and_then(|task| task.guide.as_mut()) else {
+            return Ok(());
+        };
+        let french = guide.request.french;
+        let name = element
+            .map(|element| freefall_lines::commands::element_name(&Value::Object(element.clone())))
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| guide.request.what.clone());
+        if guide.request.kind == Kind::Walk {
+            guide.number += 1;
+            let text = guide::words(command, element, french);
+            let text = format!("{}. {text}", guide.number);
+            guide.step = Some(guide::Step::new(
+                command,
+                element,
+                text.clone(),
+                window,
+                table,
+            ));
+            if let Some(task) = self.task.as_mut() {
+                task.saw_command = true;
+                task.macroable = false;
+            }
+            self.draw_guide(place, &text, None)?;
+            self.send_task_update("paused", Some(WAITS_FOR_YOU.into()))?;
+            self.set_label("Your turn", Some(&text))?;
+            self.publish(EchoEvent::YourTurn);
+            return Ok(());
+        }
+        if guide.request.kind == Kind::Point {
+            self.draw_guide(place, &name, Some(guide::STAYS_MS))?;
+            return self.finish_task("done", Some(name));
+        }
+        guide.asked = Some(place);
+        guide.request.what = name.clone();
+        guide.next_at = Some(Instant::now());
+        let question = guide.request.question();
+        if let Some(task) = self.task.as_mut() {
+            task.queue.clear();
+            task.text = question;
+        }
+        self.planner_stream = None;
+        self.draw_guide(place, &name, Some(guide::STAYS_MS))
+    }
+
+    /// Puts what the thing does beside it.
+    fn explain(&mut self, said: &str) -> Result<(), String> {
+        let Some(guide) = self.task.as_ref().and_then(|task| task.guide.as_ref()) else {
+            return Ok(());
+        };
+        let place = guide.asked.flatten();
+        let said = match (said.trim(), guide.request.french) {
+            ("", false) => "I can see it, but not what it does.",
+            ("", true) => "Je le vois, mais pas à quoi il sert.",
+            (said, _) => said,
+        };
+        let text = format!("{}: {said}", guide.request.what);
+        self.draw_guide(place, &text, Some(guide::STAYS_MS))?;
+        self.finish_task("done", Some(said.to_string()))
+    }
+
+    /// `ttl` is None for a step, which stays until it is done.
+    fn draw_guide(
+        &mut self,
+        place: Option<guide::Place>,
+        text: &str,
+        ttl: Option<u64>,
+    ) -> Result<(), String> {
+        let size = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.width.zip(frame.height));
+        let Some((width, height)) = size else {
+            return Ok(());
+        };
+        self.clear_drawing()?;
+        let frame = (i64::from(width), i64::from(height));
+        let ms = ttl.unwrap_or(30_000);
+        for shape in guide::drawing(place, text, frame, ms, ttl.is_none()) {
+            self.send(ev::INK_DRAW, &shape)?;
+        }
+        Ok(())
+    }
+
+    fn clear_drawing(&mut self) -> Result<(), String> {
+        let all = json!({"shape": "note_hide", "params": {"id": "all"}, "ttl_ms": 100});
+        self.send(ev::INK_DRAW, &all)
+    }
+
+    /// The person did the step, or pressed Next.
+    fn next_step(&mut self, settles: Duration) -> Result<(), String> {
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let Some(guide) = task.guide.as_mut() else {
+            return Ok(());
+        };
+        let Some(step) = guide.step.take() else {
+            return Ok(());
+        };
+        guide.next_at = Some(Instant::now() + settles);
+        task.history.push(format!("{} ok", step.line));
+        self.clear_drawing()?;
+        self.send_task_update("running", None)?;
+        self.acting_label()
+    }
+
+    /// "No, the other one": plans again from here with what they said.
+    fn guide_anew(&mut self, said: &str) -> Result<(), String> {
+        if let Some(cancel) = self.planner_cancel.take() {
+            cancel.cancel();
+        }
+        self.planner_stream = None;
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        task.text = format!("{}{CHANGED}{said}", task.text);
+        task.history.push(format!("The person said: {said}"));
+        task.queue.clear();
+        task.waiting_frame = false;
+        if let Some(guide) = task.guide.as_mut() {
+            guide.step = None;
+            guide.asked = None;
+            guide.next_at = Some(Instant::now());
+        }
+        self.clear_drawing()?;
+        self.send_task_update("running", None)?;
+        self.acting_label()
+    }
+
+    /// Sees on the screen that the step is done, and follows what moves.
+    fn check_step(&mut self) -> Result<(), String> {
+        if !self.task.as_ref().is_some_and(Task::points) {
+            return Ok(());
+        }
+        let context = self.make_context(0, &[]);
+        let table = context.elements.as_ref();
+        let window = self.window_in_front().unwrap_or_default();
+        let guide = self.task.as_mut().and_then(|task| task.guide.as_mut());
+        let Some(step) = guide.and_then(|guide| guide.step.as_mut()) else {
+            return Ok(());
+        };
+        if step.is_done(&window, table) {
+            return self.next_step(guide::SETTLES);
+        }
+        let Some(place) = step.moved_to(table) else {
+            return Ok(());
+        };
+        step.place = Some(place);
+        self.redraw_step()
+    }
+
+    fn redraw_step(&mut self) -> Result<(), String> {
+        let guide = self.task.as_mut().and_then(|task| task.guide.as_mut());
+        let Some(step) = guide.and_then(|guide| guide.step.as_mut()) else {
+            return Ok(());
+        };
+        step.drawn = Instant::now();
+        let (place, text) = (step.place, step.text.clone());
+        self.draw_guide(place, &text, None)
+    }
+
+    fn poll_guide(&mut self) -> Result<(), String> {
+        let Some(guide) = self.task.as_ref().and_then(|task| task.guide.as_ref()) else {
+            return Ok(());
+        };
+        if let Some(step) = &guide.step {
+            if step.since.elapsed() > guide::STEP_WAITS {
+                let why = "Nothing happened for ten minutes, so I ended the walkthrough.";
+                self.say(why)?;
+                return self.finish_task("stopped", Some(why.into()));
+            }
+            if step.drawn.elapsed() > guide::REDRAW {
+                return self.redraw_step();
+            }
+            return Ok(());
+        }
+        if !guide.next_at.is_some_and(|at| Instant::now() >= at) {
+            return Ok(());
+        }
+        // The rest of a plan still fits if it names nothing on the old screen.
+        let rest = self.task.as_ref().and_then(|task| task.queue.front());
+        let fits = rest
+            .and_then(|line| line.command.as_ref())
+            .is_some_and(|command| {
+                !["element", "x", "x1"]
+                    .iter()
+                    .any(|key| command.args.contains_key(*key))
+            });
+        // The model may still be ending its last answer.
+        if !fits && self.planner.is_none() {
+            return Ok(());
+        }
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        if let Some(guide) = task.guide.as_mut() {
+            guide.next_at = None;
+        }
+        if fits {
+            return self.drive_queue();
+        }
+        task.queue.clear();
+        task.turn += 1;
+        // Only the model's own time counts.
+        task.started = Instant::now();
+        self.planner_stream = None;
+        self.begin_planning()
     }
 
     fn draw_note(&mut self, x: f64, y: f64, text: &str) -> Result<(), String> {

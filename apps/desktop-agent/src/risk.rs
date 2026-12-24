@@ -132,7 +132,7 @@ fn risky_element(element: &Element, paying: bool) -> Option<String> {
 
 /// What a click at this point lands on: the smallest element there, then any
 /// button around it (a button's label is often its own, smaller element).
-fn hit(table: Option<&ElementTable>, (x, y): (i64, i64)) -> Vec<&Element> {
+pub(crate) fn hit(table: Option<&ElementTable>, (x, y): (i64, i64)) -> Vec<&Element> {
     let int = |element: &Element, key: &str| element.get(key).and_then(Value::as_i64).unwrap_or(0);
     let mut under: Vec<&Element> = table
         .into_iter()

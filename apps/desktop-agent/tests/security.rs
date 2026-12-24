@@ -475,8 +475,13 @@ fn return_asks_unless_a_search_box_has_focus() {
     let reply = "type #1 \"cats\"\npress return\ndone \"ok\"";
     let (asked, _) = run(Mode::Background, reply, field("Search"));
     assert!(asked.is_empty(), "{asked:?}");
-    let (asked, _) = run(Mode::Background, reply, field("Message Bob"));
+    let (asked, _) = run(Mode::Background, reply, field("Notes"));
     assert_eq!(asked.len(), 1);
+    // A message has its own card, and nobody here can show it.
+    let (asked, handles) = run(Mode::Background, reply, field("Message Bob"));
+    assert!(asked.is_empty(), "{asked:?}");
+    let posted = format!("{:?}", handles.posted.borrow()).to_lowercase();
+    assert!(!posted.contains("return"), "{posted}");
 }
 
 #[test]

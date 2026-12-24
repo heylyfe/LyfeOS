@@ -9,6 +9,7 @@ pub mod apps;
 mod cloud;
 pub mod control;
 pub mod engine;
+mod guide;
 pub mod indicator;
 pub mod instant;
 pub mod mcp;

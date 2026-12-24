@@ -27,8 +27,10 @@ const APP: TargetBinding = TargetBinding {
 /// Each question's task and history.
 type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
-/// Presses one key each turn; every question it gets is kept.
+/// Presses one key each turn, or answers from `script`; every question it
+/// gets is kept.
 struct Steps {
+    script: Vec<&'static str>,
     asked: Asked,
     think: Duration,
 }
@@ -45,12 +47,13 @@ impl Planner for Steps {
     fn plan_with_context(&mut self, task: &str, context: &PlanContext) -> Result<String, String> {
         let mut asked = self.asked.lock().unwrap();
         asked.push((task.into(), context.history.clone()));
-        let first = asked.len() == 1;
+        let turn = asked.len();
         drop(asked);
         std::thread::sleep(self.think);
-        Ok(match first {
-            true => "type \"three\"".into(),
-            false => "press ctrl+f\ndone \"ok\"".into(),
+        Ok(match self.script.get(turn - 1) {
+            Some(answer) => answer.to_string(),
+            None if turn == 1 => "type \"three\"".into(),
+            None => "press ctrl+f\ndone \"ok\"".into(),
         })
     }
 }
@@ -83,6 +86,7 @@ struct Pc {
     session: SessionHandle,
     questions: Vec<String>,
     states: Vec<String>,
+    drawn: Vec<Value>,
     _endpoint: control::Endpoint,
     _dir: TempDir,
 }
@@ -94,7 +98,17 @@ impl Pc {
             binding: APP,
             name: "FixtureApp".into(),
         };
-        Self::start(mode, scope, agents, answers)
+        Self::start(mode, scope, agents, answers, &[])
+    }
+
+    /// Its model gives these answers, one after the other.
+    fn scripted(mode: Mode, script: &[&'static str]) -> Self {
+        let scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        Self::start(mode, scope, false, &[], script)
     }
 
     /// As on the PC, where any app may be opened.
@@ -104,15 +118,23 @@ impl Pc {
             CaptureScope::FullScreen { display: 1 },
             false,
             &[],
+            &[],
         )
     }
 
-    fn start(mode: Mode, scope: CaptureScope, agents: bool, answers: &[ConfirmAnswer]) -> Self {
+    fn start(
+        mode: Mode,
+        scope: CaptureScope,
+        agents: bool,
+        answers: &[ConfirmAnswer],
+        script: &[&'static str],
+    ) -> Self {
         let (client_transport, brain_transport) = mem_pair();
         let dir = TempDir::new();
         let handle = SessionHandle::with_local_state(LocalState::with_root(dir.0.clone()));
         let asked = Arc::new(Mutex::new(Vec::new()));
         let planner = Box::new(Steps {
+            script: script.to_vec(),
             asked: asked.clone(),
             think: Duration::from_millis(150),
         });
@@ -163,6 +185,7 @@ impl Pc {
             session: handle,
             questions: Vec::new(),
             states: Vec::new(),
+            drawn: Vec::new(),
             _endpoint: endpoint,
             _dir: dir,
         }
@@ -180,10 +203,17 @@ impl Pc {
             self.client.capture_once().unwrap();
             match self.client.pump(Duration::from_millis(15)).unwrap() {
                 Some(BrainEvent::TaskUpdated(update)) => self.states.push(update.state),
+                Some(BrainEvent::InkDraw(shape)) => self.drawn.push(shape),
                 Some(BrainEvent::ConfirmRequest(ask)) => self.questions.push(ask.summary),
                 _ => {}
             }
         }
+    }
+
+    /// Echo sees what is on the screen now.
+    fn look(&mut self) {
+        let until = Instant::now() + Duration::from_millis(150);
+        self.pump(|_| Instant::now() > until);
     }
 
     fn say(&mut self, text: &str) {
@@ -620,6 +650,7 @@ fn a_message_goes_out_only_after_a_yes_to_exactly_that_message() {
     let mut pc = Pc::new(Mode::Drive, false, &[]);
     let events = pc.session.subscribe().unwrap();
     chat(&pc, "Message @bob", "See you at 5");
+    pc.look();
 
     let card = ask_to_send(&mut pc, &events);
     assert_eq!(card.text, "See you at 5");
@@ -658,6 +689,95 @@ fn a_message_goes_out_only_after_a_yes_to_exactly_that_message() {
 fn a_message_that_cannot_be_shown_is_not_sent() {
     let mut pc = Pc::new(Mode::Drive, false, &[]);
     chat(&pc, "Message @bob", "See you at 5");
+    pc.look();
     pc.say("click send");
     assert_eq!(pc.did(), "");
+}
+
+/// The words beside the last ring.
+fn note(pc: &Pc) -> &str {
+    let last = pc.drawn.last().map(|shape| &shape["params"]["text"]);
+    last.and_then(Value::as_str).unwrap_or_default()
+}
+
+#[test]
+fn a_walkthrough_points_at_each_step_and_the_person_does_it() {
+    let script = [
+        "click @\"Send\"\nclick @\"Send\"",
+        "type \"hello\"\npress ctrl+s",
+        "done \"Saved.\"",
+    ];
+    let mut pc = Pc::scripted(Mode::Drive, &script);
+    let events = pc.session.subscribe().unwrap();
+    let voice = pc.agent.clone().with_voice_drive();
+    voice.run_task("Walk me through saving a note").unwrap();
+    pc.pump(|pc| pc.last() == "paused");
+    assert_eq!(
+        note(&pc),
+        "1. Click “Send”\nCheck it first: this may be hard to undo."
+    );
+    let ring = &pc.drawn[pc.drawn.len() - 2];
+    assert_eq!(ring["shape"], "circle", "{ring}");
+    assert_eq!(pc.last(), "paused");
+    assert!(events
+        .try_iter()
+        .any(|event| matches!(event, EchoEvent::YourTurn)));
+    assert_eq!(pc.asked.lock().unwrap()[0].0, "saving a note");
+
+    // It waits as long as nothing happens, also while they talk.
+    pc.agent.hold().unwrap();
+    let until = Instant::now() + Duration::from_millis(400);
+    pc.pump(|_| Instant::now() > until);
+    assert_eq!(pc.asked.lock().unwrap().len(), 1);
+
+    // The button does something else now, so the person clicked it.
+    chat(&pc, "Name", "");
+    pc.handles.tree.borrow_mut()[0].title = Some("Sent".into());
+    pc.pump(|pc| note(pc).starts_with("2. "));
+    assert_eq!(note(&pc), "2. Type “hello”");
+    let history = pc.asked.lock().unwrap()[1].1.clone();
+    assert!(history.last().unwrap().ends_with("ok"), "{history:?}");
+
+    // The text stands there, and the rest of the plan needs no new one.
+    chat(&pc, "Name", "hello");
+    pc.pump(|pc| note(pc) == "3. Press Ctrl + S");
+    assert_eq!(pc.asked.lock().unwrap().len(), 2);
+    pc.session.press(EchoButton::GoOn);
+    pc.pump(|pc| pc.last() == "done");
+    assert_eq!(pc.drawn.last().unwrap()["shape"], "note_hide");
+    assert_eq!(pc.did(), "");
+}
+
+#[test]
+fn stop_ends_a_walkthrough_and_takes_the_ring_away() {
+    let mut pc = Pc::scripted(Mode::Drive, &["click @\"Send\""]);
+    let voice = pc.agent.clone().with_voice_drive();
+    voice.run_task("walk me through sending a mail").unwrap();
+    pc.pump(|pc| note(pc).starts_with("1. "));
+    pc.agent.stop().unwrap();
+    pc.pump(|pc| pc.last() == "stopped" && pc.drawn.last().unwrap()["shape"] == "note_hide");
+    assert_eq!(pc.did(), "");
+}
+
+#[test]
+fn a_button_is_circled_or_explained_and_never_clicked() {
+    let mut pc = Pc::scripted(Mode::Drive, &["done \"It mails your message.\""]);
+    pc.say("circle the send button");
+    assert_eq!(note(&pc), "Send");
+    assert!(pc.asked.lock().unwrap().is_empty());
+    pc.say("What does the Send button do?");
+    assert_eq!(note(&pc), "Send: It mails your message.");
+    assert_eq!(pc.asked.lock().unwrap().len(), 1);
+    assert_eq!(pc.did(), "");
+
+    // Whatever the model answers, nothing is clicked.
+    let mut pc = Pc::scripted(Mode::Drive, &["click @\"Send\""]);
+    pc.say("What does the Send button do?");
+    assert_eq!(note(&pc), "Send: I can see it, but not what it does.");
+    assert_eq!(pc.did(), "");
+
+    let pc = Pc::new(Mode::Background, false, &[]);
+    let voice = pc.agent.clone().with_voice_drive();
+    let refused = voice.run_task("circle the send button").unwrap_err();
+    assert!(refused.to_string().contains("whole screen"), "{refused}");
 }
