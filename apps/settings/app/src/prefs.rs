@@ -460,7 +460,7 @@ pub const PREFS: &[Pref] = &[
         "windows.capture.print_screen",
         (
             "Print Screen opens the Snipping Tool",
-            "Off gives the key to LyfeOS Screenshot",
+            "Off gives it to LyfeOS Screenshot, on some PCs at the next sign-in",
         ),
         "screenshot key capture",
         ON,

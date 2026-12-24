@@ -41,7 +41,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         (Some("extract"), [archive, destination]) => extract(archive, destination),
         (Some("create"), [output, sources @ ..]) if !sources.is_empty() => create(output, sources),
         #[cfg(windows)]
-        (_, []) => Ok(windows::run(command.map(PathBuf::from))?),
+        (_, []) => {
+            // The commands above need the console, the window does not.
+            // SAFETY: no arguments, and nothing here holds a console handle.
+            unsafe { windows_sys::Win32::System::Console::FreeConsole() };
+            Ok(windows::run(command.map(PathBuf::from))?)
+        }
         _ => Err(invalid_input(USAGE).into()),
     }
 }
