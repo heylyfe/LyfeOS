@@ -226,7 +226,7 @@ pub(crate) fn answer(text: &str) -> Option<(String, Language)> {
 
 #[cfg(windows)]
 fn run(ask: Ask, language: Language) -> Result<String, String> {
-    use audio_core::{AudioBackend, MainDevice, Volume, WindowsAudioBackend};
+    use audio_core::{MainDevice, Volume, WindowsAudioBackend};
 
     // The way Control Centre changes the output too: Windows has no official one.
     let audio = WindowsAudioBackend::new_with_undocumented_default_control()
