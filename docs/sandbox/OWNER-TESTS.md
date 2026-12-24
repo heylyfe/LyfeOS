@@ -113,7 +113,7 @@ keeps your own checkout untouched.
 ```powershell
 rustup show active-toolchain   # expect ...-x86_64-pc-windows-msvc
 cd <your LyfeOS clone>
-git fetch origin claude/project-thread-nb54zv-sandbox-core
+git fetch origin vibe/main
 git worktree add D:\LyfeOS\worktrees\sandbox-core FETCH_HEAD
 cd D:\LyfeOS\worktrees\sandbox-core\apps\sandbox
 cargo test --locked 2>&1 | Tee-Object -FilePath "$r\A6-cargo-test.txt"

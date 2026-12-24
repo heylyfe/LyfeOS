@@ -6,7 +6,7 @@ Use a disposable vault and disposable settings/log files. These steps are for th
 
 ## Owner-PC steps
 
-1. In PowerShell, select `vibe/jarvis-memory-7c32a2` in the LyfeOS checkout. Create the smoke files outside any private vault:
+1. In PowerShell, select `vibe/main` in the LyfeOS checkout. Create the smoke files outside any private vault:
 
    ```powershell
    $root = "$env:USERPROFILE\Documents\JARVIS Memory Smoke"

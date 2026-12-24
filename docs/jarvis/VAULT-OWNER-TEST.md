@@ -12,7 +12,7 @@ The scanner is bounded to 512 query characters, 20 results, 32 directory levels,
 
 Use a disposable vault first, not private notes.
 
-1. Open PowerShell in the `LyfeOS` checkout and select the PR branch `vibe/jarvis-vault-7c32a2`.
+1. Open PowerShell in the `LyfeOS` checkout and select `vibe/main`.
 2. Create two smoke notes and one hidden note:
 
    ```powershell
