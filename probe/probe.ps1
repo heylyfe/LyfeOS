@@ -33,8 +33,10 @@ $o = "$env:RUNNER_TEMP\probe"; New-Item -ItemType Directory -Force $o | Out-Null
 $pack = "$env:RUNNER_TEMP\build\LyfeOS-pack-0.1.0\setup.exe"; $root = "$env:LOCALAPPDATA\Programs\LyfeOS"
 $k = "HKCU:\Control Panel\Keyboard"
 function Ours { Get-Process helper, session, launcher, notepad, archive, screenshot -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | ForEach-Object { "   $($_.Name) $($_.Id)" } }
+function Look { [P]::List() -split "`n" | Where-Object { $_ -match '\S' -and $_ -notmatch "Progman|Shell_Tray|Narrator|EdgeUi" } }
 function Try-Key($name) {
-  "-- $name"; [P]::Key(0x2C); Start-Sleep 3; [P]::List() -split "`n" | Where-Object { $_ -match "Overlay|Snip|ScreenClip" }
+  "-- $name"; [P]::Key(0x2C); Start-Sleep 4; Look
+  "   processes: $((Get-Process screenshot, SnippingTool, ScreenClippingHost -ErrorAction SilentlyContinue).Name)"
   [P]::Key(0x1B); Start-Sleep 1; [P]::Key(0x1B)
   Get-Process SnippingTool, ScreenClippingHost, screenshot -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
 }
@@ -43,15 +45,18 @@ foreach ($a in "helper", "session", "launcher") { & $pack features $a --on start
 Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 1 -Type DWord
 foreach ($a in "session", "helper", "launcher") { & "$root\$a\launch.exe"; Start-Sleep 2 }
 "== print screen"
+Ours; Look
+"-- Ctrl+Alt+T"; [P]::Chord(0x54); Start-Sleep 4; Look; Get-Process screenshot -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
 Try-Key "on, Snipping Tool"
 $set = (Get-ChildItem "$root\settings\releases\*\payload\settings\settings.exe")[0].FullName
 Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 0 -Type DWord; Start-Sleep 3
 Try-Key "off without a word to Helper"
 Start-Process $set "--print-screen" -Wait; Start-Sleep 2
 Try-Key "after Settings said so"
+Try-Key "again"
 "== repair"
 & "$root\notepad\launch.exe"; Start-Sleep 3; Ours
-& $pack repair helper session launcher notepad --yes --plain; "exit $LASTEXITCODE"; Start-Sleep 5; Ours
+& $pack repair helper session launcher notepad --yes --plain 2>$null; "exit $LASTEXITCODE"; Start-Sleep 5; Ours
 Try-Key "after the repair"
 "== repair, nothing open"
 Get-Process helper, session, launcher -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | Stop-Process -Force; Start-Sleep 1
@@ -60,6 +65,6 @@ Get-Process helper, session, launcher -ErrorAction SilentlyContinue | Where-Obje
 $arc = (Get-ChildItem "$root\archive\releases\*\payload\archive\archive.exe")[0].FullName
 "hi" | Set-Content D:\a.txt; Compress-Archive D:\a.txt D:\a.zip
 Start-Process $arc "D:\a.zip"; Start-Sleep 4; [P]::List()
-& $pack repair archive --yes --plain; "exit $LASTEXITCODE"
+& $pack repair archive --yes --plain 2>$null; "exit $LASTEXITCODE"
 Get-Process archive | Stop-Process
 Push-Location D:\; & $arc extract D:\a.zip D:\out; "extract exit $LASTEXITCODE"; Get-ChildItem D:\out -Recurse -Name; Pop-Location

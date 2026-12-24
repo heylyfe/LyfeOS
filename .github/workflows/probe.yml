@@ -21,6 +21,8 @@ jobs:
           workspaces: "apps/setup/cli"
           cache-directories: ${{ runner.temp }}\build\target
           cache-on-failure: true
+      - run: cargo test --manifest-path apps/setup/Cargo.toml --test running
+        env: {CARGO_TARGET_DIR: "${{ runner.temp }}\\build\\target"}
       - run: |
           $p = "scripts/build-pack.ps1"
           $keep = "helper", "session", "launcher", "notepad", "archive", "screenshot", "settings"
