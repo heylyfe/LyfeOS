@@ -1,6 +1,14 @@
-Add-Type -TypeDefinition @'
-using System; using System.Runtime.InteropServices; using System.Threading;
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms;
+public class F : Form { public int Got; public bool Reg; protected override void WndProc(ref Message m){ if(m.Msg==0x312) Got++; base.WndProc(ref m);} 
+  public string Take(uint mod){ Reg=K.RegisterHotKey(Handle,9,mod,0x2C); return Reg?"free":"taken "+Marshal.GetLastWin32Error(); } public void Drop(){ K.UnregisterHotKey(Handle,9); } }
 public static class K {
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr w);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);
+  public static string Front(){ uint p; GetWindowThreadProcessId(GetForegroundWindow(),out p); try{return System.Diagnostics.Process.GetProcessById((int)p).ProcessName;}catch{return "none";} }
+  public static void Pump(int ms){ for(int i=0;i<ms/20;i++){ Application.DoEvents(); Thread.Sleep(20);} }
+  public static void Down(){ keybd_event(0x2C,0,0,IntPtr.Zero); Pump(60); keybd_event(0x2C,0,2,IntPtr.Zero); Pump(1800); }
   [StructLayout(LayoutKind.Sequential)] public struct MSG { public IntPtr h; public uint m; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; public uint z; }
   [DllImport("user32.dll",SetLastError=true)] public static extern bool RegisterHotKey(IntPtr w,int id,uint mod,uint vk);
   [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr w,int id);
@@ -16,20 +24,25 @@ public static class K {
 '@
 $k = "HKCU:\Control Panel\Keyboard"
 function Value($v) { Set-ItemProperty $k PrintScreenKeyForSnippingEnabled $v -Type DWord }
-$sw = [Diagnostics.Stopwatch]::StartNew()
 function Clip { Get-Process ScreenClippingHost, SnippingTool -ErrorAction SilentlyContinue }
-function Kill-Clip { [K]::Esc(); Start-Sleep -Milliseconds 500; Clip | Stop-Process -Force; Start-Sleep -Milliseconds 500 }
-function Watch($name, $n) { $r = foreach ($i in 1..$n) { $x = [K]::Take(); if ($x -eq "free") { [K]::Drop() }; $x; Start-Sleep -Milliseconds 700 }; "{0,6:n1}s {1}: {2}" -f $sw.Elapsed.TotalSeconds, $name, ($r -join ",") }
-function Test-Key($name) { $t = [K]::Take(); $got = [K]::Press(); "{0,6:n1}s {1}: {2}, we got it: {3}, clip: {4}" -f $sw.Elapsed.TotalSeconds, $name, $t, $got, ((Clip).Name -join " "); Kill-Clip; [K]::Drop() }
-"value at the start: $((Get-ItemProperty $k).PrintScreenKeyForSnippingEnabled)"
-Watch "fresh" 3; Test-Key "fresh"
-Value 1; Watch "1" 5; Test-Key "1"; Test-Key "1 again"
-Value 0; Watch "0" 12; Test-Key "0"; Watch "0 after a press" 6; Test-Key "0 again"
-Value 1; Watch "1" 8; Test-Key "1"
-Value 0; [K]::Tell("TraySettings"); Watch "0 TraySettings" 5; Test-Key "0 told"; Test-Key "0 told again"
-"-- held while it changes"
-Value 1; Start-Sleep 3; "take: $([K]::Take())"; "got: $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip
-Value 0; Start-Sleep 3; "still held, 0. got: $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip
-[K]::Drop(); "taken again: $([K]::Take())  got: $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip
-[K]::Drop(); Start-Sleep 1; "after 1 s: $([K]::Take())  got: $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip
-[K]::Drop(); Start-Sleep 5; "after 5 s: $([K]::Take())  got: $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip; [K]::Drop()
+function Kill-Clip { [K]::Esc(); [K]::Pump(500); Clip | Stop-Process -Force; [K]::Pump(500) }
+function Go($name) { $f.Got = 0; $front = [K]::Front(); [K]::Down(); "{0}: got {1}, clip: {2}, front before: {3}" -f $name, $f.Got, ((Clip).Name -join " "), $front; Kill-Clip }
+$f = New-Object F; $f.Text = "Probe"; $null = $f.Handle
+Start-Process notepad; Start-Sleep 2
+foreach ($v in 0, 1) {
+  "== value $v"
+  Value $v; [K]::Pump(1500)
+  "hidden form: $($f.Take(0x4000))"; Go "hidden"; $f.Drop()
+  "hidden, no NOREPEAT: $($f.Take(0))"; Go "hidden, 0"
+  $f.Show(); [K]::SetForegroundWindow($f.Handle); [K]::Pump(500); Go "then in front"
+  Go "again"
+  $n = (Get-Process notepad)[0].MainWindowHandle; [K]::SetForegroundWindow($n); [K]::Pump(500); Go "notepad in front"
+  $f.Drop(); "dropped, retaken: $($f.Take(0x4000))"; Go "retaken behind"
+  $f.Drop(); [K]::SetForegroundWindow($f.Handle); [K]::Pump(300); "retaken in front: $($f.Take(0x4000))"; Go "retaken in front"
+  [K]::SetForegroundWindow($n); [K]::Pump(300); Go "notepad in front"
+  $f.Drop(); $f.Hide()
+}
+"== value 0 with waits"
+Value 0; [K]::Pump(1000); "take $($f.Take(0x4000))"; foreach ($i in 1..6) { [K]::Pump(8000); Go "after $($i*10)s" }
+"== kill the text input host, explorer"
+$f.Drop(); Stop-Process -Name explorer -Force; Start-Sleep 5; "explorer: $((Get-Process explorer -ErrorAction SilentlyContinue).Id)"; "take $($f.Take(0x4000))"; Go "after explorer"
