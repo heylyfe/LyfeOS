@@ -24,7 +24,7 @@ For everyone, built in: copy one `pet("id", "Name the animal", [[ ... ]])` block
 
 ## A guest, such as Gemma
 
-While Gemma has the conversation (["summon Gemma"](HOST.md#summon-gemma)), the pill is solid cobalt with a sky border and shows the name "Gemma" beside the companion, in every state. Rose parts become sky and the "!" becomes paper, because rose and red are hard to see on cobalt. The name is there so that colour alone never tells who listens. The change stretches the pill in 200 ms, or at once with reduced motion. `PillModel::set_guest`; try it with `jarvis-pill-demo --gemma`.
+While Gemma has the conversation (["summon Gemma"](HOST.md#summon-gemma)), the pill is solid wisteria purple (the lilac token) with a darker purple border, ink signs, and shows the name "Gemma" beside the companion, in every state. Rose parts become the darker purple; the check and the "!" become ink. The name is there so that colour alone never tells who listens. The change stretches the pill in 200 ms, or at once with reduced motion. `PillModel::set_guest`; try it with `jarvis-pill-demo --gemma`.
 
 ## States
 

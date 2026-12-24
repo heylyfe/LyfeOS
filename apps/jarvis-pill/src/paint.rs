@@ -71,9 +71,10 @@ pub struct Colors {
     pub error: Rgb,
     pub muted: Rgb,
     pub warning: Rgb,
-    /// The pill while a guest listens, and its rose parts then.
+    /// The pill while a guest listens, its rose parts and its words then.
     pub guest_surface: Rgb,
     pub guest_mark: Rgb,
+    pub guest_glyph: Rgb,
 }
 
 /// Words that the platform draws over a canvas.
@@ -102,8 +103,9 @@ impl Colors {
             error: c(t.syntax_color("dark", "error")),
             muted: c(t.theme_color("dark", "textMuted")),
             warning: c(t.syntax_color("dark", "warning")),
-            guest_surface: c(t.palette_color("cobalt")),
-            guest_mark: c(t.palette_color("sky")),
+            guest_surface: c(t.palette_color("lilac")),
+            guest_mark: c(t.syntax_color("light", "keyword")),
+            guest_glyph: c(t.palette_color("ink")),
         }
     }
 }
@@ -125,7 +127,7 @@ pub fn pill_text(frame: &PillFrame, scale: f32, colors: &Colors) -> Option<TextR
         canvas_size(scale).0 as f32 / 2.0 + (content_left(frame) - frame.shape.width / 2.0) * scale;
     let shown = frame.content_opacity.clamp(0.0, 1.0);
     let mix = |from: u8, to: u8| (from as f32 + (to as f32 - from as f32) * shown).round() as u8;
-    let (from, to) = (colors.guest_surface, colors.glyph);
+    let (from, to) = (colors.guest_surface, colors.guest_glyph);
     Some(TextRun {
         text: name.to_string(),
         rect: [
@@ -159,12 +161,14 @@ pub fn paint(frame: &PillFrame, scale: f32, colors: &Colors) -> Canvas {
         return c;
     }
     let warning = colors.error;
-    // Rose and the error red are hard to see on cobalt.
+    // Paper, rose and the dark theme's green and red are hard to see on lilac.
     let guest_colors = Colors {
         surface: colors.guest_surface,
         border: colors.guest_mark,
         mark: colors.guest_mark,
-        error: colors.glyph,
+        glyph: colors.guest_glyph,
+        done: colors.guest_glyph,
+        error: colors.guest_glyph,
         ..*colors
     };
     let colors = match frame.guest {

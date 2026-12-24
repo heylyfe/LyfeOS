@@ -707,7 +707,10 @@ fn a_guest_changes_the_colour_and_says_the_name() {
     assert_eq!(surface(&own), solid(colors.surface));
 
     let name = jarvis_pill::paint::pill_text(&guest, 1.0, &colors).unwrap();
-    assert_eq!((name.text.as_str(), name.color), ("Gemma", colors.glyph));
+    assert_eq!(
+        (name.text.as_str(), name.color),
+        ("Gemma", colors.guest_glyph)
+    );
     assert_eq!(jarvis_pill::paint::pill_text(&own, 1.0, &colors), None);
     assert_eq!(
         guest.shape.width,
