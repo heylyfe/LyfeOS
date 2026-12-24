@@ -116,6 +116,8 @@ struct OpenSegment {
     last_speech_end: usize,
     /// Where the speech ended in the last draft.
     drafted: usize,
+    /// How much of the segment the last draft held.
+    read: usize,
 }
 
 #[derive(Debug)]
@@ -194,6 +196,21 @@ impl VadSegmenter {
             return None;
         }
         open.drafted = open.last_speech_end;
+        open.read = open.samples.len();
+        let open = open.clone();
+        Some(self.finish_segment(open, SegmentEndReason::Silence))
+    }
+
+    /// What was said so far in the middle of speaking, once every `every_ms`.
+    /// Its last word may be cut off.
+    pub fn draft_while_talking(&mut self, every_ms: u32) -> Option<AudioSegment> {
+        let every = self.config.samples(every_ms);
+        let min_speech = self.config.samples(self.config.min_speech_ms);
+        let open = self.open.as_mut()?;
+        if open.speech_samples < min_speech || open.samples.len() - open.read < every {
+            return None;
+        }
+        open.read = open.samples.len();
         let open = open.clone();
         Some(self.finish_segment(open, SegmentEndReason::Silence))
     }
@@ -258,6 +275,7 @@ impl VadSegmenter {
                 silence_samples: 0,
                 last_speech_end,
                 drafted: 0,
+                read: 0,
             });
             events.push(VadEvent::SpeechStarted {
                 segment_id: id,

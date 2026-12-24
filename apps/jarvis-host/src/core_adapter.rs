@@ -517,16 +517,20 @@ impl CoreAdapter for HostCoreAdapter {
     }
 
     /// A pause in the person's words: Echo may already plan what they ask so
-    /// far. `handle_event_early` decides later if it is really a task.
-    fn draft(&self, said: &Transcription) {
+    /// far, and open what it begins with. `handle_event_early` decides later
+    /// if it is really a task.
+    fn draft(&self, said: &Transcription) -> bool {
+        if !self.hands_on() || !self.screen_free.load(Ordering::Acquire) {
+            return false;
+        }
         let text = self.echo_request(&said.text);
         let (Some(desktop), Some(task)) = (&self.desktop, after_echo(&text)) else {
-            return;
+            // "Echo, open" may still be coming.
+            return said.text.split_whitespace().count() < 3;
         };
-        if self.hands_on() && self.screen_free.load(Ordering::Acquire) {
-            // Without it the task only starts a little later.
-            let _ = desktop.port.prepare(task.trim());
-        }
+        // Without it the task only starts a little later.
+        let started = desktop.port.prepare(task.trim()).unwrap_or(false);
+        !started && desktop_agent::instant::may_open_first(task)
     }
 
     fn handle_event(

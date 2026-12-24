@@ -85,7 +85,8 @@ impl ControlClient {
         self.call(json!({"op": "hold", "origin": "voice"}))
     }
 
-    /// Plans a spoken task while the person may still talk. Nothing runs.
+    /// Plans a spoken task while the person may still talk. `started`
+    /// is true once its first step, opening something, runs.
     pub fn prepare(&self, task: &str) -> Result<Value, String> {
         self.call(json!({"op": "prepare", "text": task, "origin": "voice"}))
     }

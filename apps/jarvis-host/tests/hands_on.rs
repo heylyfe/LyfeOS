@@ -143,6 +143,7 @@ impl Pc {
     fn finish(&mut self) -> DesktopTask {
         let deadline = Instant::now() + Duration::from_secs(4);
         while Instant::now() < deadline {
+            self.client.capture_once().unwrap();
             let _ = self.client.pump(Duration::from_millis(20)).unwrap();
             let task = self.adapter.poll_desktop_task().unwrap();
             if let Some(task) = task.filter(|task| !task.is_running()) {
@@ -319,5 +320,33 @@ fn a_pause_only_prepares_a_task_for_echo() {
     assert_eq!(pc.posted(), 0);
     pc.say(words);
     pc.finish();
+    assert!(pc.posted() > 0);
+}
+
+#[test]
+fn what_a_request_begins_with_opens_while_the_person_talks() {
+    let mut pc = Pc::new("done \"ok\"", ON);
+    *pc.handles.open_works.borrow_mut() = true;
+    let hears = |pc: &mut Pc, words: &str| {
+        let draft = Transcription::new(1, words.into(), Language::English, "test".into());
+        let more = pc.adapter.draft(&draft);
+        for _ in 0..10 {
+            pc.client.pump(Duration::from_millis(15)).unwrap();
+        }
+        (more, pc.handles.opened.borrow().len())
+    };
+    // Whether it wants to hear more at once, and what has opened.
+    assert_eq!(hears(&mut pc, "what is the weather"), (false, 0));
+    assert_eq!(hears(&mut pc, "Echo, new tab"), (false, 0));
+    assert_eq!(hears(&mut pc, "Echo"), (true, 0));
+    assert_eq!(hears(&mut pc, "Echo, open FixtureApp"), (true, 0));
+    assert_eq!(hears(&mut pc, "Echo, open FixtureApp and ty"), (true, 0));
+    assert_eq!(hears(&mut pc, "Echo, open FixtureApp and type"), (false, 1));
+    assert_eq!(pc.posted(), 0);
+    let words = "Echo, open FixtureApp and type hello";
+    assert_eq!(pc.say(words), "On it: open FixtureApp and type hello");
+    let ended = pc.finish();
+    assert_eq!(ended.outcome.as_deref(), Some("completed"));
+    assert_eq!(pc.handles.opened.borrow().len(), 1);
     assert!(pc.posted() > 0);
 }
