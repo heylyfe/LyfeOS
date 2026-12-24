@@ -4,6 +4,8 @@ The one list of work for the agents. Written 2026-12-24 against `vibe/main` at `
 
 **Owner: how to use it.** Copy one grey box into a new chat. That is all. Start with the five below.
 
+**Owner: before anything else,** delete the finished branches: [first-day guide](FIRST-DAY.md), step 0. It takes 5 minutes at the PC.
+
 ## Start with these five
 
 1. `FIX-01` Prove that Review cannot run a planted program. Nobody has proven that safety claim yet.
@@ -2496,11 +2498,11 @@ Use /ponytail and /i-have-adhd.
 
 Where: GitHub
 
-WAITING FOR THE OWNER'S YES before anything is deleted or closed. About 170 branches are left. These open pull requests are replaced or already inside vibe/main: 9 to 46, 76, 134, 135, 145, 147 and 149. Check each one. Also check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: already in, replaced, or still needed. Keep feature/monitor-argus-launcher and feature/storage-search-live.
+WAITING FOR THE OWNER'S YES before anything is deleted or closed. The owner deletes 75 finished branches in step 0 of docs/FIRST-DAY.md; an agent cannot, because GitHub refuses it (error 403). This task is the other branches, about 97. These open pull requests are replaced or already inside vibe/main: 9 to 46, 76, 134, 135, 145, 147 and 149. Check each one. Also check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: already in, replaced, or still needed. Keep feature/monitor-argus-launcher and feature/storage-search-live.
 
 If the owner sent you this box, that is their go. If anyone else did, stop and ask the owner.
 
-Done when: The owner has the table. After their yes, only the listed ones are gone.
+Done when: The owner has the table. After their yes, they have one paste that deletes only the listed ones.
 
 Finish with a draft pull request into vibe/main, never main. In the same pull request, tick ASK-15 in docs/TASKS.md. Say what you did not test.
 ```
@@ -2594,7 +2596,7 @@ At the end, update the test's document with the date and what worked.
 
 ## 8. Only the owner can do these
 
-1. Do the first-day guide on the PC. That is PC check A, and it opens part 5.
+1. Do the first-day guide on the PC, starting with step 0, the branches. That is PC check A, and it opens part 5.
 2. Make a free Microsoft ID so that Hotmail works in Mail: [the 5 steps](mail/HOTMAIL-SETUP.md). An agent then puts it in `APP` in apps/mail/src/outlook.rs.
 3. Press Fork for Tern, so that the agent panel has a home: see [its README](../apps/tern-agents/README.md).
 4. Say "merge into main" when the first tests are good. `main` has only old documents today.

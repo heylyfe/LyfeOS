@@ -1,9 +1,10 @@
 # First days back at the Windows PC
 
-Next: do step 1. Stop after any step you like, and start again at the same number.
+Next: do step 0. Stop after any step you like, and start again at the same number.
 
 | Part | Steps | Your time | When |
 |---|---|---|---|
+| First: the branches | 0 | 5 minutes | Day 1 |
 | A. Install | 1 to 9 | 30 minutes, plus a long build you don't watch | Day 1 |
 | B. Does it work? | 10 to 15 | 1 hour | Day 1 |
 | C. Changes to Windows | 16 to 20 | 1 hour | Day 2 |
@@ -12,8 +13,31 @@ Next: do step 1. Stop after any step you like, and start again at the same numbe
 
 - **Checked:** GitHub's Windows built, installed and opened the apps on 2026-12-24, before the last voice changes (pull request 189). Only Clipboard and Preview could not open there, because it has no graphics driver.
 - **Not checked:** a real home PC, your Radeon, your microphone, any game or anti-cheat.
-- **Your own work is safe:** everything here goes in new folders. Nothing goes into `main`, gets published or gets deleted without your yes.
+- **Your own work is safe:** everything here goes in new folders. Nothing goes into `main`, gets published or gets deleted without your yes. Step 0 only deletes branches whose work is in `vibe/main`.
 - **Something fails?** Copy the last 20 lines into the chat with the step number, and skip to the next step unless it says stop.
+
+## First: the branches
+
+**0. Delete the finished branches.** All their work is in `vibe/main`. Claude can't delete them from the cloud, because GitHub refuses that. Open PowerShell from Start, the normal way, not as administrator, and paste:
+
+```powershell
+git --version
+```
+
+If that is red, paste `winget install --id Git.Git -e`, then close PowerShell and open it again. Now paste this whole box. It also gets LyfeOS, which is step 5:
+
+```powershell
+if (-not (Test-Path D:\LyfeOS\vibe-main)) { git clone -b vibe/main https://github.com/heylyfe/LyfeOS D:\LyfeOS\vibe-main }
+cd D:\LyfeOS\vibe-main
+git fetch origin
+$b = -split "04q10x 0866d9 0p4c3i 15594r 1b0zvk-ci-cost 23ixol 2hnfe9 2ya4zf 2ya4zf-hosts 2ya4zf-picks 2zed20 2zpmij 38pqi5 3gj638 3pc8wf 6jjfr4 6m7vwg 6xk71a 74o0ez 7kpgo1 7wem4o 88tu3c 94o4yu a9nnc2 bgyeby bk3f6z bkmuao ci6yak clpfzp d3amrv d416qv dp8d75 dxbtf9 e19p8x ffv9kf fpiwkn gm79h2 i45xl2 i4q6vq-archive-deps i4q6vq-dep-pins i4q6vq-desktop-agent-confirm i4q6vq-echo-checks i4q6vq-jarvis-host-fix i4q6vq-local-checks i4q6vq-preview-deps i4q6vq-sketch-zip i4q6vq-voice-json j82c5k jhjozo jz0cjt k6xm1b kapa13 kcpmi8 ll6ift ln9gz0 lsfrlx m12h3i macit1 ml3kng ncenr7 noaheq nrfh7a qdfnkx r2ta8f r7d3lx rravwa s3fkex t2cwhn vd7ahv w5wn0p wqhhpl xlqr8m yywo3b 9aiq40" | ForEach-Object { "claude/project-thread-$_" }
+$b += "claude/agent-browser-tern"
+$ok = @($b | Where-Object { git merge-base --is-ancestor "origin/$_" origin/vibe/main; $LASTEXITCODE -eq 0 })
+$ok.Count
+git push origin --delete $ok
+```
+
+If a browser window asks you to sign in to GitHub, do that. You should see `75`, then a line with `[deleted]` for each branch. A branch with work that is not in `vibe/main` is skipped by itself. Red text or another number: send the last 20 lines in the chat, and go on with step 1.
 
 ## A. Install
 
@@ -54,7 +78,7 @@ winget install --id Rustlang.Rustup -e
 winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-**5. Get LyfeOS** in a new folder. Your own Explorer, Search and Storage folder is not touched.
+**5. Get LyfeOS** in a new folder. Your own Explorer, Search and Storage folder is not touched. Skip this if step 0 worked.
 
 ```powershell
 git clone -b vibe/main https://github.com/heylyfe/LyfeOS D:\LyfeOS\vibe-main
@@ -255,7 +279,7 @@ You should see `7`, and at the end a folder `D:\LyfeOS\build\release-0.1.0` with
 
 **26. Fill the draft release.** On the [Releases page](https://github.com/heylyfe/LyfeOS/releases) open the draft **LyfeOS 0.1.0 test build** and press the pencil. Remove the old zip, drop in the three new files, set **Target** to `main` and the tag to `v0.1.0`, and correct the text about commit `4544a9d`. Tick **Set as a pre-release** and press **Save draft**. **Publish release** makes it public, so press that only when you are sure. Then tell me, and I update the README.
 
-**27. Clean up the old branches.** There were 169 on 2026-12-24. Paste:
+**27. Clean up the other branches.** Step 0 took the finished ones from Claude. For the rest, paste:
 
 ```text
 List every branch and open pull request of LyfeOS in one table: already in main, replaced, or still needed.
