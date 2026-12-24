@@ -294,6 +294,30 @@ pub fn clock(ms: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
+/// Takes out Ctrl+Alt with one of `ours` and what follows: it stopped the
+/// recording, and playing it would stop the macro. [`Macro::from_recording`]
+/// drops the Ctrl and Alt that this leaves pressed.
+pub fn cut_at_hotkey(events: &mut Vec<Event>, ours: &[u16]) {
+    const CTRL: [u16; 3] = [0x11, 0xA2, 0xA3];
+    const ALT: [u16; 3] = [0x12, 0xA4, 0xA5];
+    let mut held: BTreeSet<u16> = BTreeSet::new();
+    let stopped = events.iter().position(|event| {
+        let Step::Key { vk, down, .. } = event.step else {
+            return false;
+        };
+        if down {
+            held.insert(vk);
+        } else {
+            held.remove(&vk);
+        }
+        let any = |keys: [u16; 3]| keys.iter().any(|key| held.contains(key));
+        down && ours.contains(&vk) && any(CTRL) && any(ALT)
+    });
+    if let Some(stopped) = stopped {
+        events.truncate(stopped);
+    }
+}
+
 /// Removes halves: keys let go that were pressed before the recording, and keys
 /// still down at its end. That also takes out the hotkeys that start and stop it.
 fn tidy(events: Vec<Event>) -> Vec<Event> {
@@ -563,6 +587,28 @@ mod tests {
             key(2, 65, true),
         ];
         assert!(Macro::from_recording("a".into(), Screen::default(), only_moves).is_none());
+    }
+
+    /// All of the hotkey can be let go before the recording has ended.
+    #[test]
+    fn a_whole_stop_hotkey_is_left_out() {
+        let mut events = vec![
+            key(5, 0x78, true), // F9 alone is not the hotkey.
+            key(9, 0x78, false),
+            key(20, 0xA2, true),
+            key(21, 0xA4, true),
+            key(22, 0x78, true),
+            key(23, 0x78, false),
+            key(24, 0xA4, false),
+            key(25, 0xA2, false),
+        ];
+        let mut not_ours = events.clone();
+        cut_at_hotkey(&mut not_ours, &[]);
+        assert_eq!(not_ours, events);
+        cut_at_hotkey(&mut events, &[0x78]);
+        let kept = Macro::from_recording("a".into(), Screen::default(), events).unwrap();
+        let times: Vec<u32> = kept.events.iter().map(|event| event.at).collect();
+        assert_eq!(times, [5, 9]);
     }
 
     #[test]

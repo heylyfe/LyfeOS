@@ -42,6 +42,12 @@ public static class Look {
         }, IntPtr.Zero);
         return best;
     }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int size);
+    // Whether it is only a message, such as what went wrong.
+    public static bool Message(IntPtr window) {
+        var name = new System.Text.StringBuilder(20); GetClassName(window, name, 20);
+        return name.ToString() == "#32770";
+    }
     public static void Close(IntPtr window) { PostMessage(window, 0x10, IntPtr.Zero, IntPtr.Zero); }
     // Returns how many different colours a sample of the picture has: 1 is an empty window.
     public static int Picture(IntPtr window, string file) {
@@ -88,6 +94,10 @@ function Open-App($exe) {
         $window = [Look]::Window($process.Id)
         if ($window -ne [IntPtr]::Zero) { break }
         Start-Sleep -Milliseconds 5
+    }
+    if ($window -ne [IntPtr]::Zero -and [Look]::Message($window)) {
+        [Look]::Close($window)
+        $process.WaitForExit(5000) | Out-Null
     }
     [pscustomobject]@{ Process = $process; Window = $window; Ms = [int]$clock.ElapsedMilliseconds }
 }

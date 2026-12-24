@@ -890,6 +890,25 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                 ),
             ),
             (
+                "--print-screen",
+                say(
+                    "The Print Screen key opens the Snipping Tool of Windows. LyfeOS Screenshot can have it instead.",
+                    "La touche Impr. écran ouvre l'Outil Capture de Windows. LyfeOS Screenshot peut la prendre.",
+                ),
+                say(
+                    "Give Print Screen to LyfeOS Screenshot?",
+                    "Donner Impr. écran à LyfeOS Screenshot ?",
+                ),
+                say(
+                    "Done. To change it: Settings, search for Print Screen.",
+                    "C'est fait. Pour changer : Settings, cherchez Print Screen.",
+                ),
+                say(
+                    "Windows kept it as it was. Try again in Settings: search for Print Screen.",
+                    "Windows n'a rien changé. Réessayez dans Settings : cherchez Print Screen.",
+                ),
+            ),
+            (
                 "--no-edge",
                 say(
                     "Only Windows itself can remove Edge. LyfeOS can open the right list for you.",
@@ -907,7 +926,10 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             ),
         ] {
             // A new PC has no other browser yet, and Edge must stay until then.
-            if fresh && option == "--no-edge" {
+            let edge_stays = fresh && option == "--no-edge";
+            let nobody_for_it =
+                option == "--print-screen" && !plan.units.iter().any(|u| u.name == "screenshot");
+            if edge_stays || nobody_for_it {
                 continue;
             }
             self.ui.say(about);

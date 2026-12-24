@@ -17,6 +17,7 @@ use super::{
     EmptyStateLayout, Metrics, Rect as UiRect, UiTheme,
 };
 use crate::{Rgb, TokenSet};
+use std::borrow::Cow;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -249,8 +250,22 @@ pub fn window_text(hwnd: foundation::HWND) -> String {
     }
 }
 
+/// Yu Gothic UI draws a yen sign for `\`, as Japanese fonts do. This letter
+/// looks like the real one. Only for words on screen, never for a path in use.
+pub(super) fn with_backslashes(text: &str) -> Cow<'_, str> {
+    if text.contains('\\') {
+        text.replace('\\', "\u{29f5}").into()
+    } else {
+        text.into()
+    }
+}
+
 pub fn set_text(hwnd: foundation::HWND, value: &str) {
-    let value = wide(&control_lines(value));
+    let mut value = control_lines(value);
+    if is_class(hwnd, "Static") {
+        value = with_backslashes(&value).into();
+    }
+    let value = wide(&value);
     unsafe {
         ui::SetWindowTextW(hwnd, value.as_ptr());
     }
@@ -1504,10 +1519,10 @@ pub fn focus(hwnd: foundation::HWND) {
     input_focus(hwnd);
 }
 
-fn is_edit(hwnd: foundation::HWND) -> bool {
-    let mut class = [0u16; 8];
+fn is_class(hwnd: foundation::HWND, name: &str) -> bool {
+    let mut class = [0u16; 16];
     let length = unsafe { ui::GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
-    String::from_utf16_lossy(&class[..length.max(0) as usize]).eq_ignore_ascii_case("edit")
+    String::from_utf16_lossy(&class[..length.max(0) as usize]).eq_ignore_ascii_case(name)
 }
 
 pub fn message_loop() -> Result<(), String> {
@@ -1524,7 +1539,7 @@ pub fn message_loop() -> Result<(), String> {
             let root = ui::GetAncestor(message.hwnd, ui::GA_ROOT);
             let typed = message.message == ui::WM_CHAR;
             // Ctrl+A, which Windows' own edit boxes do not know.
-            if typed && message.wParam == 1 && is_edit(message.hwnd) {
+            if typed && message.wParam == 1 && is_class(message.hwnd, "Edit") {
                 ui::SendMessageW(message.hwnd, controls::EM_SETSEL, 0, -1);
                 continue;
             }
@@ -1574,6 +1589,18 @@ pub fn show_error(hwnd: foundation::HWND, message: &str) {
             ui::MB_OK | ui::MB_ICONERROR,
         );
     }
+}
+
+/// Says why `app` has no window, for the apps that draw with OpenGL.
+pub fn show_no_window(app: &str, error: &str) {
+    let message = if error.to_lowercase().contains("opengl") {
+        format!(
+            "{app} needs a graphics driver, and this PC has none yet.\n\nInstall it with Windows Update, then open {app} again."
+        )
+    } else {
+        format!("{app} could not open: {error}")
+    };
+    show_error(null_mut(), &message);
 }
 
 /// A question that only Yes answers with yes.

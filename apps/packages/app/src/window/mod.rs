@@ -1461,11 +1461,6 @@ unsafe extern "system" fn search_proc(
     _: usize,
     _: usize,
 ) -> isize {
-    if message == ui::WM_CHAR && wparam == 1 {
-        // Ctrl+A.
-        ui::SendMessageW(hwnd, EM_SETSEL, 0, -1);
-        return 0;
-    }
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
     let redraw = [
         ui::WM_PAINT,

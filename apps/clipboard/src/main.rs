@@ -715,7 +715,8 @@ fn popup(workspace: Workspace, show: bool) -> Result<(), Box<dyn Error>> {
             passphrase: workspace.passphrase,
         },
         show,
-    )?;
+    )
+    .inspect_err(|error| design_tokens::ui::win32::show_no_window("Clipboard", &error.to_string()))?;
     Ok(())
 }
 

@@ -6,8 +6,8 @@ use crate::pill::Pill;
 use crate::Asked;
 use automation_app::{outcomes, Prepared, Routine, Task};
 use automation_macros::{
-    clean_name, clock, find, folder, free_name, load, save, Macro, Named, Saved, MAX_NAME,
-    MAX_REPEAT, SPEEDS,
+    clean_name, clock, cut_at_hotkey, find, folder, free_name, load, save, Macro, Named, Saved,
+    MAX_NAME, MAX_REPEAT, SPEEDS,
 };
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
@@ -887,7 +887,13 @@ impl State {
         }
     }
 
-    fn recorded(&mut self, recording: Recording) {
+    fn recorded(&mut self, mut recording: Recording) {
+        let ours: Vec<u16> = [keys::VK_F9, keys::VK_F10]
+            .into_iter()
+            .zip(self.hotkeys)
+            .filter_map(|(key, ours)| ours.then_some(key))
+            .collect();
+        cut_at_hotkey(&mut recording.events, &ours);
         let mut words: Vec<String> = recording.trouble.into_iter().collect();
         match recording.dropped {
             0 => {}

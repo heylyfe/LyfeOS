@@ -543,3 +543,29 @@ fn setups_are_found_by_name_when_workspaces_is_installed() {
         [LaunchTarget::OpenSetup("Coding".into())]
     );
 }
+
+#[test]
+fn an_app_of_ours_is_listed_once() {
+    let dir = TempDir::new().unwrap();
+    let install = dir.path().join("installed");
+    write_setup_app(&install, "archive", 'a');
+    let menu = dir.path().join("Programs");
+    let ours = item("app:ours", "Archive", &menu.join("LyfeOS/Archive.lnk"));
+    // Another maker's app with the same name stays.
+    let other = item("app:other", "Archive", &menu.join("Other/Archive.lnk"));
+    let mut launcher = Launcher::new(
+        FakeSearch {
+            apps: vec![ours.clone(), other.clone()],
+            hits: vec![RankedItem::new(ours, 900), RankedItem::new(other, 800)],
+            include_files: Rc::new(Cell::new(false)),
+        },
+        install,
+        RecentStore::load(dir.path().join("recents.json"), 10),
+        Config::default(),
+    );
+    for items in [launcher.home(), launcher.query("archive")] {
+        let mut ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["app:other", "lyfeos:archive"]);
+    }
+}

@@ -2866,10 +2866,6 @@ unsafe extern "system" fn field_proc(
     _: usize,
     _: usize,
 ) -> isize {
-    if message == ui::WM_CHAR && wparam == 1 {
-        select_all(hwnd);
-        return 0;
-    }
     let result = DefSubclassProc(hwnd, message, wparam, lparam);
     // Edit boxes paint over the placeholder at these moments, without WM_PAINT.
     let painted = [
