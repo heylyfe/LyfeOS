@@ -1561,6 +1561,13 @@ pub fn show_error(hwnd: foundation::HWND, message: &str) {
     }
 }
 
+/// Steps to follow in another program. Stays open until OK.
+pub fn show_steps(hwnd: foundation::HWND, steps: &str) {
+    let (steps, title) = (wide(steps), wide("LyfeOS"));
+    let how = ui::MB_OK | ui::MB_ICONINFORMATION;
+    unsafe { ui::MessageBoxW(hwnd, steps.as_ptr(), title.as_ptr(), how) };
+}
+
 /// A question that only Yes answers with yes.
 pub fn ask_yes(hwnd: foundation::HWND, question: &str) -> bool {
     let (question, title) = (wide(question), wide("LyfeOS"));

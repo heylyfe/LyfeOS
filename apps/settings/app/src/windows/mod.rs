@@ -25,6 +25,7 @@ use settings::{
     ApplyReport, PerUserConfigBackend, PersistenceStatus, SettingRule, SettingSchema, SettingValue,
     SettingsError, ECHO_FAVORITES, THEME_SETTING,
 };
+use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::menu::{Answer, Listed, Menu};
 use settings_app::models::{Kind, Lists, Slot, Source};
@@ -781,6 +782,44 @@ impl State {
                 };
                 self.say(words, Vec::new());
                 self.remake();
+            }
+            Act::Clock => {
+                let on = !self.page.parts[index].on;
+                if on && !win32::ask_yes(self.hwnd, clock::RISKS) {
+                    return;
+                }
+                let words = match system::let_clock_open_calendar(on) {
+                    Ok(()) if on => "On. Now follow the steps below it.".into(),
+                    Ok(()) => "Off. The clock opens Windows' own calendar again.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
+            Act::GetWindhawk => self.in_windows(|| {
+                system::winget("install")?;
+                Ok("Windhawk is on this PC. Next is step 2.".into())
+            }),
+            Act::OpenWindhawk => {
+                if let Err(error) = system::open_windhawk() {
+                    self.say(format!("Windhawk did not open: {error}"), Vec::new());
+                }
+            }
+            Act::OnlyExplorer => win32::show_steps(self.hwnd, clock::ONLY_EXPLORER),
+            Act::CopyAddOn => match system::copy_text(self.hwnd, clock::ADD_ON) {
+                Ok(()) => win32::show_steps(self.hwnd, clock::PASTE),
+                Err(error) => self.say(error, Vec::new()),
+            },
+            Act::RemoveWindhawk => {
+                let question = "Remove Windhawk? Everything else you added to it goes too.";
+                if !win32::ask_yes(self.hwnd, question) {
+                    return;
+                }
+                self.in_windows(|| {
+                    system::let_clock_open_calendar(false)?;
+                    system::winget("uninstall")?;
+                    Ok("Windhawk is gone, and the taskbar is Windows' own again.".into())
+                });
             }
             Act::RemoveEdge => {
                 let words = match system::remove_edge() {
