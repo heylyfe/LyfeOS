@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #181 | Magnitude as an engine for voice control, with Gemma 4 12B as the bigger brain | this branch | Yes (after Marie's yes). All tests pass on Linux and it type-checks for Windows; GitHub's machines did not run it. The real Magnitude and model were tried on a Linux processor with 8 practice screens. Windows, the Radeon, speed and a whole task are not tested. |
 | #183 | The bugs from the VM test: Calculator typing, Clock alerts, Media closing, Workspaces, Print Screen, Automation, Control Centre, Launcher, cut-off text | this branch | Yes (after Marie's yes). All checks pass. Most fixes were seen working on GitHub's Windows Server. The Launcher fixes, Setup's Print Screen question, an alert popping up and a real PC are not tested. |
 | #182 | Our calendar from the taskbar clock (optional Windhawk add-on, off by default), and questions in LyfeOS's own look | this branch | Yes (after Marie's yes). All checks pass. The small calendar and Settings were tried in Wine only, with a stand-in for WinGet. The add-on compiles but has never run in a real taskbar; Windhawk and games with anti-cheat are not tested. |
 | #179 | Linux (Ubuntu in WSL) and Docker Desktop as ticks on the coding page of Packages | this branch | Yes (after Marie's yes). All checks pass. Installing and removing were tried in Wine only, with stand-ins for WinGet and WSL. Real WSL, Docker and games with anti-cheat are not tested. |
