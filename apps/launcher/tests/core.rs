@@ -545,6 +545,34 @@ fn setups_are_found_by_name_when_workspaces_is_installed() {
 }
 
 #[test]
+fn our_app_goes_before_the_one_of_windows() {
+    let dir = TempDir::new().unwrap();
+    let install = dir.path().join("installed");
+    write_setup_app(&install, "calculator", 'a');
+    let theirs = item(
+        "app:theirs",
+        "Calculator",
+        &dir.path().join("Calculator.lnk"),
+    );
+    let hits = vec![RankedItem::new(theirs.clone(), 694)];
+    let mut recents = RecentStore::load(dir.path().join("recents.json"), 10);
+    recents.record(&theirs).unwrap();
+    let mut launcher = Launcher::new(
+        FakeSearch {
+            apps: vec![theirs],
+            hits,
+            include_files: Rc::new(Cell::new(false)),
+        },
+        install,
+        recents,
+        Config::default(),
+    );
+    let items = launcher.query("calc");
+    let ids: Vec<_> = items.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["lyfeos:calculator", "app:theirs"]);
+}
+
+#[test]
 fn an_app_of_ours_is_listed_once() {
     let dir = TempDir::new().unwrap();
     let install = dir.path().join("installed");

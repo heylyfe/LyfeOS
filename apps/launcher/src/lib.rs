@@ -184,6 +184,11 @@ impl<P: SearchProvider> Launcher<P> {
             };
             if app {
                 item.score = item.score.saturating_add(10_000);
+                // "calc": ours goes before Windows' own, also when that one was
+                // opened lately, which counts for 30.
+                if item.item.kind == ItemKind::LyfeOsApp {
+                    item.score = item.score.saturating_add(31);
+                }
             }
         }
         ranked.sort_by(compare_ranked);

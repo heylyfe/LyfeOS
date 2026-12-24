@@ -8,8 +8,8 @@ mod welcome;
 
 use settings::{PerUserConfigBackend, JARVIS_PILL_COMPANION, STARTUP_SETTING};
 use setup::{
-    human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError,
-    UpdateRow, CORE,
+    human_size, Catalogue, Finding, Host, Op, Phase, Plan, Releases, Report, Setup, SetupError,
+    Unit, UpdateRow, CORE,
 };
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -174,6 +174,22 @@ impl Ui<'_> {
             Some(a) => a.starts_with(['y', 'o']),
         }
     }
+}
+
+/// The apps that a repair installs again, without Setup itself.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn repaired(plan: &Plan) -> impl Iterator<Item = &Unit> {
+    plan.units
+        .iter()
+        .filter(|u| u.op == Op::Install && !u.name.contains('.') && u.name != CORE)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn starts_with_windows(plan: &Plan, id: &str) -> bool {
+    let feature = format!("{id}.startup");
+    plan.units
+        .iter()
+        .any(|u| u.op == Op::Install && u.name == feature)
 }
 
 /// Whether Settings, just installed, did what `option` says. `None` when it is
@@ -364,6 +380,72 @@ impl<H: Host, R: Releases> App<'_, H, R> {
             }
             ChangeOver::Closed => format!("  {name} closed. Please open it yourself."),
         });
+    }
+
+    /// Windows keeps the files of an open app, so open apps are closed for the
+    /// repair. Then they open again, with those that start with Windows.
+    #[cfg(windows)]
+    fn repair_open_apps(&mut self, plan: &Plan) -> Result<bool, String> {
+        let apps: Vec<(String, String, PathBuf)> = repaired(plan)
+            .map(|u| {
+                let root = self.setup.paths.app_root(&u.name);
+                (u.name.clone(), u.display.clone(), root)
+            })
+            .collect();
+        let find = |root: &PathBuf| setup::Running::find(root);
+        let mut open = Vec::new();
+        for (id, name, root) in &apps {
+            match find(root) {
+                Some(app) if app.stays() => {
+                    self.ui
+                        .say(format!("{name} is open. Exit it, then run this again."));
+                    return Ok(false);
+                }
+                Some(_) => open.push((id, name, root)),
+                None => {}
+            }
+        }
+        if !open.is_empty() {
+            let names: Vec<&str> = open.iter().map(|(_, name, _)| name.as_str()).collect();
+            let question = format!(
+                "Open now: {}. Close them for the repair and open them again after it?",
+                names.join(", ")
+            );
+            if !self.ui.confirm(&question, true) {
+                self.ui.say("Nothing was changed.");
+                return Ok(false);
+            }
+        }
+        let mut closed = Vec::new();
+        let mut stuck = None;
+        for (id, name, root) in open {
+            let patience = std::time::Duration::from_secs(30);
+            if find(root).is_some_and(|app| !app.close(patience)) {
+                stuck = Some(name);
+                break;
+            }
+            closed.push(id);
+        }
+        let done = match stuck {
+            Some(name) => {
+                self.ui
+                    .say(format!("{name} did not close, so nothing was repaired."));
+                Ok(false)
+            }
+            None => self.go(plan),
+        };
+        for (id, name, root) in &apps {
+            let starts = matches!(done, Ok(true)) && starts_with_windows(plan, id);
+            if (closed.contains(&id) || starts)
+                && find(root).is_none()
+                && setup::reopen(root).is_err()
+            {
+                self.ui.say(format!(
+                    "{name} did not open again. Please open it yourself."
+                ));
+            }
+        }
+        done
     }
 
     fn components(&self) -> Result<Vec<String>, SetupError> {
@@ -582,6 +664,9 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     self.ui.say("Nothing is damaged.");
                     return Ok(true);
                 }
+                #[cfg(windows)]
+                return self.repair_open_apps(&plan);
+                #[cfg(not(windows))]
                 self.go(&plan)
             }
             "check" => {
@@ -1237,6 +1322,38 @@ mod tests {
         assert!(parse(["try", "--minutes", "0"].map(String::from)).is_err());
         assert!(parse(["--bogus".to_string()]).is_err());
         assert!(parse(["features".to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_repair_opens_what_starts_with_windows() {
+        let unit = |name: &str, op| Unit {
+            name: name.into(),
+            display: name.into(),
+            op,
+            version: "1.0.0".into(),
+            actions: Vec::new(),
+            entry: None,
+            requires: Vec::new(),
+        };
+        let plan = Plan {
+            units: vec![
+                unit("helper.startup", Op::Remove),
+                unit("helper", Op::Remove),
+                unit(CORE, Op::Install),
+                unit("helper", Op::Install),
+                unit("helper.startup", Op::Install),
+                unit("notepad", Op::Install),
+                unit("notepad.open-with", Op::Install),
+                unit("launcher.startup", Op::Remove),
+            ],
+            remove_data: false,
+            bytes: 0,
+        };
+        let apps: Vec<_> = repaired(&plan).map(|u| u.name.as_str()).collect();
+        assert_eq!(apps, ["helper", "notepad"]);
+        assert!(starts_with_windows(&plan, "helper"));
+        assert!(!starts_with_windows(&plan, "notepad"));
+        assert!(!starts_with_windows(&plan, "launcher"));
     }
 
     #[test]

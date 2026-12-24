@@ -36,6 +36,10 @@ const WM_SHOW_MENU: u32 = ui::WM_APP + 2;
 /// `NIN_SELECT` with the keyboard.
 const NIN_KEYSELECT: u32 = NIN_SELECT + 1;
 const RECORDER_TIMER: usize = 1;
+const SETTINGS_TIMER: usize = 2;
+/// Windows needs a moment to let go of a key such as Print Screen, and a
+/// change often comes as several messages.
+const SETTINGS_WAIT_MS: u32 = 1000;
 const ID_RECORD: usize = 100;
 const ID_PAUSE: usize = 101;
 const ID_EXIT: usize = 102;
@@ -574,8 +578,19 @@ unsafe extern "system" fn window_proc(
             state.record();
             0
         }
+        ui::WM_TIMER if wparam == SETTINGS_TIMER => {
+            ui::KillTimer(hwnd, SETTINGS_TIMER);
+            state.reload();
+            0
+        }
         ui::WM_TIMER => {
             state.check_recorder();
+            0
+        }
+        // Print Screen stays dead after "Print Screen opens the Snipping Tool"
+        // is turned off, until its hotkey is taken again.
+        ui::WM_SETTINGCHANGE => {
+            ui::SetTimer(hwnd, SETTINGS_TIMER, SETTINGS_WAIT_MS, None);
             0
         }
         WM_TRAY => {
