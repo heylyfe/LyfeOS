@@ -4,7 +4,7 @@ Optional, per-user, search-first launcher for Windows 11. It sits on top of the 
 
 **Status: headless Linux tests pass. The Win32 overlay, Search adapter, shared today adapter, and Windows action adapters are MSVC-compile-checked only. Nothing has run on Windows.**
 
-- `Ctrl+Space` opens or hides the window by default; the hotkey is configurable in `%APPDATA%\LyfeOS\Launcher\config.json`.
+- `Ctrl+Space` opens or hides the window by default; change it in Settings, **Shortcuts**. A `hotkey` in `%APPDATA%\LyfeOS\Launcher\config.json` still counts until then.
 - If another program such as Helper already has that hotkey, Launcher opens its window instead of waiting hidden.
 - Empty query: a row of big logos, recent items first and then all apps, seven at a time. The next event or alarm of today is in the search bar.
 - Typed query: ranked today items, fuzzy apps, Setup-installed LyfeOS apps, files, Workspaces, and JARVIS entry points.

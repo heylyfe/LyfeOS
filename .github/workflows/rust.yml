@@ -81,6 +81,10 @@ jobs:
             exit 1
           fi
 
+      # Reads the code of every app, so it has to run whichever one changed.
+      - name: Every shortcut is in the shared list
+        run: cargo test --locked --manifest-path crates/hotkeys/Cargo.toml
+
   plan:
     name: Pick crates to test
     runs-on: ubuntu-latest
@@ -116,6 +120,7 @@ jobs:
               {"name": "Storage", "path": "apps/storage"},
               {"name": "Search", "path": "apps/search"},
               {"name": "Explorer", "path": "apps/explorer"},
+              {"name": "Hotkeys", "path": "crates/hotkeys"},
               {"name": "Design tokens", "path": "crates/design-tokens"},
               {"name": "Syntax highlight", "path": "crates/syntax-highlight"},
               {"name": "Archive", "path": "apps/archive"},

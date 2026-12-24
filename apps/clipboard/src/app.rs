@@ -2,8 +2,9 @@ use eframe::egui::{
     Button, ComboBox, Context, Event, Key, ScrollArea, Style, TextEdit, Theme, ViewportCommand,
 };
 use eframe::{App, NativeOptions};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use hotkeys::{Keys, Saved, Shortcut};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -53,15 +54,14 @@ impl PopupStores {
     }
 }
 
-/// Opens the popup. Without `show` it also takes Ctrl+Alt+V and stays, hidden,
+/// Opens the popup. Without `show` it also takes its shortcut and stays, hidden,
 /// when closed. With `show`, or when Helper owns the hotkey, it exits when closed.
 pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> {
     let manager = if show {
         None
     } else {
         let manager = GlobalHotKeyManager::new()?;
-        let hotkey = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyV);
-        match manager.register(hotkey) {
+        match manager.register(chosen(Shortcut::Clipboard)) {
             Ok(()) => Some(manager),
             Err(global_hotkey::Error::AlreadyRegistered(_)) => None,
             Err(error) => return Err(error.into()),
@@ -108,7 +108,8 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
             let context = creation.egui_ctx.clone();
             let next_pressed = Arc::new(AtomicBool::new(false));
             let next_flag = Arc::clone(&next_pressed);
-            let next_id = next_hotkey().id();
+            let next_hotkey = chosen(Shortcut::PasteNext);
+            let next_id = next_hotkey.id();
             GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
                 if event.id == next_id {
                     // On release, so the key itself cannot mix with the Ctrl+V.
@@ -127,6 +128,7 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 manager,
                 hotkey_pressed,
                 next_pressed,
+                next_hotkey,
             )))
         }),
     )
@@ -134,9 +136,12 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
     Ok(())
 }
 
-/// Pastes the next queued item. Only taken while something is queued.
-fn next_hotkey() -> HotKey {
-    HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyB)
+/// The keys of a shortcut, for the library that egui apps need.
+fn chosen(shortcut: Shortcut) -> HotKey {
+    let read = |keys: Keys| keys.to_string().replace("Win+", "Super+").parse();
+    let own = read(Saved::load().keys(shortcut));
+    own.or_else(|_| read(shortcut.default_keys()))
+        .expect("the default keys are known")
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -204,6 +209,9 @@ struct PopupApp {
     queue: PasteQueue,
     /// Holds the hotkey for the next item.
     next_hotkey: Option<GlobalHotKeyManager>,
+    /// The keys it takes, read when the window opened.
+    next_keys: HotKey,
+    next_words: String,
     plain: bool,
     listener: Option<Box<dyn ClipboardListener>>,
     backend: Box<dyn ClipboardBackend>,
@@ -239,6 +247,7 @@ impl PopupApp {
         hotkey_manager: Option<GlobalHotKeyManager>,
         hotkey_pressed: Arc<AtomicBool>,
         next_pressed: Arc<AtomicBool>,
+        next_keys: HotKey,
     ) -> Self {
         Self {
             stores,
@@ -247,6 +256,8 @@ impl PopupApp {
             next_pressed,
             queue: PasteQueue::default(),
             next_hotkey: None,
+            next_keys,
+            next_words: Saved::load().keys(Shortcut::PasteNext).to_string(),
             plain: false,
             listener: None,
             backend: platform_clipboard(),
@@ -345,7 +356,7 @@ impl PopupApp {
             self.next_hotkey = None;
         } else if self.next_hotkey.is_none() {
             let manager = GlobalHotKeyManager::new().and_then(|manager| {
-                manager.register(next_hotkey())?;
+                manager.register(self.next_keys)?;
                 Ok(manager)
             });
             match manager {
@@ -353,7 +364,7 @@ impl PopupApp {
                 Err(_) => {
                     self.queue.clear();
                     self.status = Some(
-                        "Ctrl+Alt+B is used by another app or Clipboard window, so pasting in order is off"
+                        "Another app or Clipboard window uses the keys that paste the next item, so pasting in order is off"
                             .to_string(),
                     );
                 }
@@ -366,7 +377,10 @@ impl PopupApp {
             return;
         };
         if self.visible && context.input(|input| input.focused) {
-            self.status = Some("Click where the text should go, then press Ctrl+Alt+B".into());
+            self.status = Some(format!(
+                "Click where the text should go, then press {}",
+                self.next_words
+            ));
             return;
         }
         let next = if self.plain { next.plain() } else { next };
@@ -1064,8 +1078,9 @@ impl App for PopupApp {
                 .on_hover_text("Copies a changed version of the chosen item, or of what you copied last.");
                 if let Some(next) = self.queue.next() {
                     ui.label(format!(
-                        "{} to paste in order. Ctrl+Alt+B pastes the next: {}",
+                        "{} to paste in order. {} pastes the next: {}",
                         self.queue.len(),
+                        self.next_words,
                         next.summary(40)
                     ));
                     if ui.button("Stop").clicked() {

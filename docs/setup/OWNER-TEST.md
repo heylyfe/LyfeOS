@@ -113,6 +113,17 @@ First make a restore point (Start, "Create a restore point"), and copy anything 
 2. Change one of your documents, press **Put back**, and pick the same drive. Expect the changed document to stay, the old one beside it as `(old PC)`, and Packages to open with your apps.
 3. In Settings open **PC check-up**. Compare both numbers with Task Manager, Performance, Memory, and with Windows' **Advanced display**.
 
+## Part K: your own shortcuts (about 10 minutes)
+
+Helper and Search must be installed, and Helper open.
+
+1. In Settings open **Shortcuts**, press the button at **Launcher** and then Ctrl+Alt+L. Expect Ctrl+Alt+L to open Launcher at once, and Ctrl+Space to do nothing.
+2. Give **Control Centre** the same keys. Expect a line that Launcher has them, and nothing changed.
+3. Under **The Windows key** choose **Search**. Press the Windows key alone ten times, quickly and slowly. Expect Search each time and never Start. Then try Win+E, Win+D, Win+L and Win+Shift+S: all as before.
+4. Click Start on the taskbar, and press Ctrl+Esc. Expect Start both times.
+5. Start a game, one with anti-cheat too, and press the Windows key. Expect Windows' own Start, and no complaint from the game.
+6. Close Helper. Expect the Windows key to open Start again. Open Helper, then press **Put all back** at the end of the page. Expect everything as it came.
+
 ## Part I: the LyfeOS stick (about 2 hours, mostly waiting)
 
 **This erases a drive.** Use a spare SSD, with every other drive unplugged. Do not use your everyday Windows drive for this.

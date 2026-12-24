@@ -64,35 +64,10 @@ impl WindowsHotkey {
     const ID: i32 = 0x4A52;
     const WM_HOTKEY: u32 = 0x0312;
     const PM_REMOVE: u32 = 0x0001;
-    const MOD_ALT: u32 = 0x0001;
-    const MOD_CONTROL: u32 = 0x0002;
-    const MOD_SHIFT: u32 = 0x0004;
-    const MOD_WIN: u32 = 0x0008;
-    const MOD_NOREPEAT: u32 = 0x4000;
 
     pub fn new(hotkey: PushToTalkHotkey, sender: Sender<HostControl>) -> Result<Self, String> {
-        let mut modifiers = Self::MOD_NOREPEAT;
-        if hotkey.alt {
-            modifiers |= Self::MOD_ALT;
-        }
-        if hotkey.control {
-            modifiers |= Self::MOD_CONTROL;
-        }
-        if hotkey.shift {
-            modifiers |= Self::MOD_SHIFT;
-        }
-        if hotkey.windows {
-            modifiers |= Self::MOD_WIN;
-        }
-        let registered = unsafe {
-            RegisterHotKey(
-                std::ptr::null_mut(),
-                Self::ID,
-                modifiers,
-                hotkey.virtual_key(),
-            )
-        };
-        if registered == 0 {
+        let keys = hotkeys::Keys::parse(&hotkey.label())?;
+        if !hotkeys::windows::take_keys(std::ptr::null_mut(), Self::ID, keys) {
             let error = std::io::Error::last_os_error();
             return Err(format!(
                 concat!(
@@ -172,9 +147,7 @@ impl HotkeyBackend for WindowsHotkey {
 #[cfg(windows)]
 impl Drop for WindowsHotkey {
     fn drop(&mut self) {
-        unsafe {
-            UnregisterHotKey(std::ptr::null_mut(), Self::ID);
-        }
+        hotkeys::windows::let_go(std::ptr::null_mut(), Self::ID);
     }
 }
 
@@ -204,8 +177,6 @@ struct Point {
 #[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
-    fn RegisterHotKey(hwnd: *mut std::ffi::c_void, id: i32, modifiers: u32, key: u32) -> i32;
-    fn UnregisterHotKey(hwnd: *mut std::ffi::c_void, id: i32) -> i32;
     fn PeekMessageW(
         message: *mut Msg,
         hwnd: *mut std::ffi::c_void,

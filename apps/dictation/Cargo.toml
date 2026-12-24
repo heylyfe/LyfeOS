@@ -17,6 +17,7 @@ native-audio = ["lyfe-voice/native-audio"]
 test-worker = []
 
 [dependencies]
+hotkeys = { path = "../../crates/hotkeys" }
 lyfe-voice = { path = "../../services/voice", default-features = false }
 settings = { path = "../settings" }
 

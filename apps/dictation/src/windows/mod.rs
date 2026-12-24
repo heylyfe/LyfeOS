@@ -4,7 +4,7 @@
 mod overlay;
 mod target;
 
-use crate::config::{ensure_no_settings_conflicts, parse_hotkey, parse_language, DEFAULT_HOTKEY};
+use crate::config::{chosen_hotkey, parse_language};
 use crate::session::{capture_audio, transcribe_recording, CaptureOutcome};
 use crate::transcript::TranscriptOutcome;
 use lyfe_voice::audio::CancellationToken;
@@ -40,8 +40,7 @@ pub fn run() -> Result<(), String> {
         print_usage();
         return Ok(());
     }
-    let hotkey = parse_hotkey(&options.hotkey)?;
-    ensure_no_settings_conflicts(hotkey, options.settings.clone())?;
+    let hotkey = chosen_hotkey(options.hotkey.as_deref(), options.settings.clone())?;
     let language = parse_language(&options.language)?;
     let worker = worker_config(&options)?;
     #[cfg(not(feature = "native-audio"))]
@@ -441,29 +440,11 @@ impl WindowsRuntime {
     fn new(hotkey: PushToTalkHotkey) -> Result<Self, String> {
         let automation = Automation::new()?;
         let overlay = Overlay::new()?;
-        let mut modifiers = MOD_NOREPEAT;
-        if hotkey.alt {
-            modifiers |= MOD_ALT;
-        }
-        if hotkey.control {
-            modifiers |= MOD_CONTROL;
-        }
-        if hotkey.shift {
-            modifiers |= MOD_SHIFT;
-        }
-        unsafe {
-            RegisterHotKey(
-                Some(overlay.hwnd()),
-                DICTATION_HOTKEY_ID,
-                modifiers,
-                hotkey.virtual_key(),
-            )
-            .map_err(|error| {
-                format!(
-                    "cannot register dictation hotkey {}; another application may own it: {error}",
-                    hotkey.label()
-                )
-            })?;
+        let keys = hotkeys::Keys::parse(&hotkey.label())?;
+        if !hotkeys::windows::take_keys(overlay.hwnd().0, DICTATION_HOTKEY_ID, keys) {
+            return Err(format!(
+                "another application uses {keys}; choose other keys in Settings, under Shortcuts"
+            ));
         }
         Ok(Self {
             automation,
@@ -580,7 +561,7 @@ fn key_down(key: u32) -> bool {
 
 struct Options {
     enabled: bool,
-    hotkey: String,
+    hotkey: Option<String>,
     language: String,
     worker: Option<PathBuf>,
     model: Option<PathBuf>,
@@ -594,7 +575,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             enabled: false,
-            hotkey: DEFAULT_HOTKEY.into(),
+            hotkey: None,
             language: "en".into(),
             worker: None,
             model: None,
@@ -618,7 +599,7 @@ fn parse_options() -> Result<Option<Options>, String> {
         };
         match argument.as_str() {
             "--enabled" => options.enabled = true,
-            "--hotkey" => options.hotkey = value("--hotkey")?,
+            "--hotkey" => options.hotkey = Some(value("--hotkey")?),
             "--language" => options.language = value("--language")?,
             "--worker" => options.worker = Some(PathBuf::from(value("--worker")?)),
             "--model" => options.model = Some(PathBuf::from(value("--model")?)),

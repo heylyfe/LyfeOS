@@ -19,7 +19,7 @@ Create a title in the manager and choose **New note**, or select an existing fil
 
 Closing a note, putting it away, or signing out saves what you typed.
 
-While the manager is open, `Ctrl+Alt+M` creates and opens a UTC-timestamped quick-capture note immediately. A registration conflict is reported and never overridden; **New note** remains available. The hotkey is not an autostart or a background service.
+While the manager is open, `Ctrl+Alt+M` (change it in Settings, Shortcuts) creates and opens a UTC-timestamped quick-capture note immediately. A registration conflict is reported and never overridden; **New note** remains available. The hotkey is not an autostart or a background service.
 
 **Colour** cycles through Theme, Sakura, Mint, Butter, Sky, and Lilac. These are fixed design-token roles, not arbitrary colours. Pastel choices use token ink text with at least 4.5:1 contrast; high contrast always uses the shared high-contrast surface/text roles. Colour is not written into the Markdown.
 

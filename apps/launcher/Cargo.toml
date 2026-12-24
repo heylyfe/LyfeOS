@@ -23,6 +23,7 @@ daily-adapter = []
 [dependencies]
 daily-core = { path = "../daily-core" }
 design-tokens = { path = "../../crates/design-tokens" }
+hotkeys = { path = "../../crates/hotkeys" }
 jarvis-core = { path = "../jarvis" }
 notifications-core = { path = "../notifications" }
 serde = { version = "1.0", features = ["derive"] }

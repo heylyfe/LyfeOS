@@ -1,8 +1,8 @@
+use hotkeys::{Keys, Saved, Shortcut};
 use jarvis_pill::PillConfig;
 use settings::{
-    normalize_clipboard_hotkey, normalize_screenshot_hotkey, schema_for_key, PerUserConfigBackend,
-    PushToTalkHotkey, SettingValue, SettingsBackend, CLIPBOARD_HOTKEY, JARVIS_HOST_DFLASH2,
-    JARVIS_HOST_ENGINE_UPDATES, JARVIS_HOST_PUSH_TO_TALK_HOTKEY, SCREENSHOT_HOTKEY,
+    schema_for_key, PerUserConfigBackend, PushToTalkHotkey, SettingValue, SettingsBackend,
+    JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 use std::path::PathBuf;
 
@@ -18,41 +18,19 @@ pub fn load_host_settings(path: Option<PathBuf>) -> Result<HostSettings, String>
         Some(path) => path,
         None => PerUserConfigBackend::default_path().map_err(|error| error.to_string())?,
     };
+    let file = path.clone();
     let mut backend = PerUserConfigBackend::new(path);
     let pill = jarvis_pill::settings::config_from_backend(&mut backend)
         .map_err(|error| error.to_string())?;
     let hotkey =
         PushToTalkHotkey::parse(&read_string(&mut backend, JARVIS_HOST_PUSH_TO_TALK_HOTKEY)?)
             .map_err(|error| error.to_string())?;
-    let clipboard = normalize_clipboard_hotkey(&read_string(&mut backend, CLIPBOARD_HOTKEY)?)
-        .map_err(|error| error.to_string())?;
-    if hotkey.label() == clipboard {
+    let keys = Keys::parse(&hotkey.label())?;
+    if let Some(other) = Saved::from_file(&file).clash(Shortcut::Jarvis, keys) {
+        let other = other.about();
         return Err(format!(
-            concat!(
-                "push-to-talk hotkey {} conflicts with clipboard.hotkey; ",
-                "choose a different jarvis.host.push_to_talk_hotkey"
-            ),
-            hotkey.label()
-        ));
-    }
-    let screenshot = normalize_screenshot_hotkey(&read_string(&mut backend, SCREENSHOT_HOTKEY)?)
-        .map_err(|error| error.to_string())?;
-    if hotkey.label() == screenshot {
-        return Err(format!(
-            concat!(
-                "push-to-talk hotkey {} conflicts with screenshot.hotkey; ",
-                "choose a different jarvis.host.push_to_talk_hotkey"
-            ),
-            hotkey.label()
-        ));
-    }
-    if matches!(hotkey.label().as_str(), "Alt+Space" | "Ctrl+Alt+Space") {
-        return Err(format!(
-            concat!(
-                "push-to-talk hotkey {} conflicts with Search; ",
-                "choose a different jarvis.host.push_to_talk_hotkey"
-            ),
-            hotkey.label()
+            "push-to-talk hotkey {keys} conflicts with {} ({}); choose a different {}",
+            other.name, other.key, JARVIS_HOST_PUSH_TO_TALK_HOTKEY
         ));
     }
     Ok(HostSettings {

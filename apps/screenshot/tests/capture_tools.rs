@@ -1,10 +1,10 @@
 use design_tokens::ui::UiTheme;
 use design_tokens::Rgb;
+use hotkeys::Saved;
 use screenshot::theme::{Bgra, ScreenshotColors};
 use screenshot::{
     color_at, copy_color_with_retry, fit_frame, hex_color, initial_pin_bounds, validate_hotkeys,
     DesktopFrame, FakeClipboard, Frame, Hotkey, Monitor, Point, Rect, RetryPolicy,
-    COLOR_PICKER_HOTKEY, LYFEOS_GLOBAL_HOTKEYS, PIN_HOTKEY,
 };
 
 fn desktop() -> DesktopFrame {
@@ -83,14 +83,12 @@ fn pin_placement_preserves_aspect_ratio_and_stays_inside_work_area() {
 }
 
 #[test]
-fn new_global_hotkeys_are_unused_and_cannot_be_reassigned_to_capture() {
-    for (fixed, key) in [(PIN_HOTKEY, b'P'), (COLOR_PICKER_HOTKEY, b'K')] {
-        assert!(!LYFEOS_GLOBAL_HOTKEYS.contains(&fixed));
-        let capture = fixed.parse::<Hotkey>().unwrap();
-        assert_eq!(capture.virtual_key(), Some(u32::from(key)));
-        assert!(validate_hotkeys(&capture).is_err());
+fn capture_cannot_have_the_keys_of_another_shortcut() {
+    let saved = Saved::from_file(std::path::Path::new("no such file"));
+    for taken in ["Ctrl+Alt+P", "Ctrl+Alt+K", "Ctrl+Alt+R", "Ctrl+Space"] {
+        let capture = taken.parse::<Hotkey>().unwrap();
+        assert!(validate_hotkeys(&capture, &saved).is_err(), "{taken}");
     }
-    assert_ne!(PIN_HOTKEY, COLOR_PICKER_HOTKEY);
     let capture = "Ctrl+Alt+S".parse::<Hotkey>().unwrap();
-    assert!(validate_hotkeys(&capture).is_ok());
+    assert!(validate_hotkeys(&capture, &saved).is_ok());
 }

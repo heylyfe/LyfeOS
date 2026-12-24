@@ -3,6 +3,7 @@ mod echo;
 mod gaming;
 mod helper;
 mod host;
+mod hotkeys;
 mod performance;
 mod pill;
 mod screenshot;
@@ -29,6 +30,7 @@ pub use host::{
     DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES,
     JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
+pub use hotkeys::HotkeysSettingsProvider;
 pub use performance::{PerformanceSettingsProvider, PERFORMANCE_MODE, PERFORMANCE_MODES};
 pub use pill::{
     PillSettingsProvider, JARVIS_PILL_COMPANION, JARVIS_PILL_ENABLED, JARVIS_PILL_MY_PETS,
@@ -84,6 +86,7 @@ pub fn register_providers(registry: &mut Registry) -> Result<(), RegistryError> 
     registry.register_provider(&GamingSettingsProvider)?;
     registry.register_provider(&PerformanceSettingsProvider)?;
     registry.register_provider(&HelperSettingsProvider)?;
+    registry.register_provider(&HotkeysSettingsProvider)?;
     registry.register_provider(&UpdaterSettingsProvider)?;
     registry.register_provider(&PillSettingsProvider)?;
     registry.register_provider(&ScreenshotSettingsProvider)?;
@@ -102,6 +105,7 @@ pub fn schema_for_key(key: &str) -> Option<SettingSchema> {
         .chain(GamingSettingsProvider.settings())
         .chain(PerformanceSettingsProvider.settings())
         .chain(HelperSettingsProvider.settings())
+        .chain(HotkeysSettingsProvider.settings())
         .chain(UpdaterSettingsProvider.settings())
         .chain(PillSettingsProvider.settings())
         .chain(ScreenshotSettingsProvider.settings())

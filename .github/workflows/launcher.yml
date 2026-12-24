@@ -17,6 +17,7 @@ on:
       - "apps/setup/launcher/**"
       - "crates/clipboard-config/**"
       - "crates/design-tokens/**"
+      - "crates/hotkeys/**"
       - "crates/screenshot-config/**"
       - "docs/launcher/**"
       - ".github/workflows/launcher.yml"

@@ -8,6 +8,7 @@ use design_tokens::ui::win32::smooth::mix;
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics, UiTheme};
 use design_tokens::Rgb;
+use hotkeys::Shortcut;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +37,6 @@ const GWLP_USERDATA: i32 = -21;
 const EDGE: i32 = 20;
 /// A note on the wall, with the room around it.
 const CARD: (i32, i32) = (196, 160);
-const HINT: &str = "Ctrl+Alt+M makes a note from anywhere.";
 
 const CLASS_NAME: &str = "LyfeOS.Notes.Window";
 /// Notes was started again: show the manager of this one.
@@ -789,21 +789,17 @@ fn open_manager(class: &AppClass) -> Result<foundation::HWND, String> {
         &params as *const CreateParams as *const c_void,
     )?;
     MANAGER.store(hwnd as usize, Ordering::Relaxed);
-    unsafe {
-        if input::RegisterHotKey(
-            hwnd,
-            QUICK_CAPTURE_HOTKEY_ID,
-            input::MOD_CONTROL | input::MOD_ALT | input::MOD_NOREPEAT,
-            0x4d,
-        ) == 0
-        {
-            win32::show_error(
-                hwnd,
-                "Ctrl+Alt+M is unavailable. Use New note; no other app's hotkey was changed.",
-            );
-        }
-    }
+    take_shortcut(hwnd);
     Ok(hwnd)
+}
+
+fn take_shortcut(hwnd: foundation::HWND) {
+    if let Err(keys) = hotkeys::windows::take(hwnd, QUICK_CAPTURE_HOTKEY_ID, Shortcut::QuickNote) {
+        let words = format!(
+            "Another app uses {keys}. New note still works, and you can pick other keys in Settings, under Shortcuts."
+        );
+        win32::show_error(hwnd, &words);
+    }
 }
 
 fn client_of(hwnd: foundation::HWND) -> foundation::RECT {
@@ -895,8 +891,11 @@ impl ManagerState {
             right: canvas.all.right - common.px(EDGE),
             bottom: common.px(EDGE + 70),
         };
+        let hint;
         let notice = if self.notice.is_empty() {
-            HINT
+            let keys = hotkeys::Saved::load().keys(Shortcut::QuickNote);
+            hint = format!("{keys} makes a note from anywhere.");
+            &hint
         } else {
             &self.notice
         };
@@ -1156,6 +1155,14 @@ unsafe extern "system" fn window_proc(
             info.ptMinTrackSize.y = Metrics::scale(height, dpi);
             0
         }
+        changed if changed == hotkeys::windows::changed() => {
+            if matches!(state_of(hwnd), Some(State::Manager(_))) {
+                // Settings made sure that the new keys are free.
+                let _ = hotkeys::windows::take(hwnd, QUICK_CAPTURE_HOTKEY_ID, Shortcut::QuickNote);
+                gdi::InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            0
+        }
         ui::WM_HOTKEY if wparam == QUICK_CAPTURE_HOTKEY_ID as usize => {
             if let Some(State::Manager(state)) = state_of(hwnd) {
                 state.quick_capture(hwnd);
@@ -1313,7 +1320,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_DESTROY => {
             if matches!(state_of(hwnd), Some(State::Manager(_))) {
                 MANAGER.store(0, Ordering::Relaxed);
-                input::UnregisterHotKey(hwnd, QUICK_CAPTURE_HOTKEY_ID);
+                hotkeys::windows::let_go(hwnd, QUICK_CAPTURE_HOTKEY_ID);
             }
             0
         }

@@ -8,6 +8,7 @@ use design_tokens::pets::{self, Pet};
 use design_tokens::ui::win32::canvas::{self, Canvas, Look};
 use design_tokens::ui::win32::{self, wide};
 use design_tokens::ui::Metrics;
+use hotkeys::{Group, Saved, Shortcut};
 use settings::night::DARK_WHEN;
 use settings::{
     SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
@@ -47,6 +48,10 @@ pub enum Act {
     AddTo(Kind),
     Slide(String),
     Volume,
+    /// Waits for new keys, or puts the usual ones back.
+    Keys(Shortcut),
+    UsualKeys(Shortcut),
+    AllUsualKeys,
     Edit(String),
     /// A box for the code of a new pet.
     Adopt,
@@ -126,12 +131,16 @@ pub struct Builder<'a> {
     pub schemas: &'a [SettingSchema],
     pub store: &'a mut Store,
     pub lists: &'a Lists,
+    pub shortcuts: Saved,
     /// The main volume in percent, and whether it is off.
     pub volume: Option<(i64, bool)>,
     pub measure: Canvas,
     pub page: Page,
     pub y: i32,
 }
+
+/// On the button of a shortcut that waits for its new keys.
+pub const PRESS_KEYS: &str = "Press the new keys";
 
 /// What stands at the end of a row.
 struct End {
@@ -335,6 +344,8 @@ impl Builder<'_> {
                 Row::Block(Block::Extras) => self.extras(),
                 Row::Block(Block::Clock) => self.clock(),
                 Row::Block(Block::Checkup) => self.checkup(),
+                Row::Block(Block::Shortcuts(group)) => self.shortcuts(*group),
+                Row::Block(Block::ShortcutsBack) => self.shortcuts_back(),
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
         }
@@ -364,6 +375,7 @@ impl Builder<'_> {
             // Narrator names the control after its row.
             let says = match end.act {
                 Act::Undo(_) => format!("Undo {name}"),
+                Act::UsualKeys(_) => format!("Reset {name}"),
                 _ => name.to_owned(),
             };
             self.part(end.act, end.face, &end.label, &says, end.on, area);
@@ -455,6 +467,9 @@ impl Builder<'_> {
             short_name(key)
         };
         let hint = place.unwrap_or(named.hint);
+        if let Some(shortcut) = Shortcut::of(key) {
+            return self.shortcut(shortcut, (&name, hint), line);
+        }
         let value = match self.store.get(key) {
             Ok(value) => value,
             Err(_) if settings_app::prefs::pref_of(key).is_some() => {
@@ -544,6 +559,44 @@ impl Builder<'_> {
             }
             _ => self.edit(key, (&name, hint), line, &show(key, &value)),
         }
+    }
+
+    fn shortcuts(&mut self, group: Group) {
+        let all = Shortcut::ALL.map(Shortcut::about).into_iter();
+        for (index, about) in all.filter(|about| about.group == group).enumerate() {
+            self.setting(about.key, index > 0, None);
+        }
+    }
+
+    fn shortcut(&mut self, shortcut: Shortcut, (name, hint): (&str, &str), line: bool) {
+        let now = self.shortcuts.keys(shortcut);
+        let twice = self.shortcuts.clash(shortcut, now);
+        let hint = match twice {
+            Some(other) => format!("{} has the same keys", other.about().name),
+            None => hint.into(),
+        };
+        let mut keys = self.button(Act::Keys(shortcut), &now.to_string(), Look::Soft);
+        // All of them as wide as what a button says while it waits.
+        let room = self.wide(PRESS_KEYS, Font::Bold) + self.px(36);
+        keys.width = keys.width.max(room);
+        let mut ends = vec![keys];
+        if now != shortcut.default_keys() {
+            ends.insert(0, self.words(Act::UsualKeys(shortcut), "Reset"));
+        }
+        self.row(name, &hint, line, ends);
+    }
+
+    fn shortcuts_back(&mut self) {
+        let mut all = Shortcut::ALL.into_iter();
+        let changed = self.shortcuts.windows_key().is_some()
+            || all.any(|it| self.shortcuts.keys(it) != it.default_keys());
+        let (hint, ends) = if changed {
+            let back = self.button(Act::AllUsualKeys, "Put all back", Look::Soft);
+            ("The keys LyfeOS came with", vec![back])
+        } else {
+            ("They are all the ones LyfeOS came with", vec![])
+        };
+        self.row("Every shortcut", hint, false, ends);
     }
 
     /// Beside each other while they fit, otherwise in a menu.
@@ -1188,7 +1241,7 @@ impl Part {
             ("", label) => format!("{label}{state}"),
             (says, "") => format!("{says}{state}"),
             // `Undo File name endings` already says it all.
-            (says, "Undo") => says.to_owned(),
+            (says, "Undo" | "Reset") => says.to_owned(),
             (says, label) => format!("{says}: {label}{state}"),
         };
         let words = wide(&words);

@@ -1,14 +1,11 @@
 //! What the tray helper opens, with which hotkey, and where those apps are.
 
+use hotkeys::{Keys, Saved, Shortcut};
 use settings::{
     register_providers, MemoryPersistence, PerUserConfigBackend, Registry, SettingValue,
-    SettingsStore, CLIPBOARD_HOTKEY, HELPER_RECORD_CLIPBOARD, SCREENSHOT_HOTKEY,
+    SettingsStore, HELPER_RECORD_CLIPBOARD,
 };
 use std::path::{Path, PathBuf};
-
-pub const MOD_ALT: u32 = 1;
-pub const MOD_CONTROL: u32 = 2;
-pub const MOD_SHIFT: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -20,10 +17,11 @@ pub enum Action {
     Park,
     Parked,
     Terminal,
+    Search,
 }
 
 impl Action {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::ControlCentre,
         Self::Screenshot,
         Self::CopyText,
@@ -32,19 +30,25 @@ impl Action {
         Self::Park,
         Self::Parked,
         Self::Terminal,
+        Self::Search,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn shortcut(self) -> Shortcut {
         match self {
-            Self::ControlCentre => "Control Centre",
-            Self::Screenshot => "Take a screenshot",
-            Self::CopyText => "Copy text from the screen",
-            Self::Clipboard => "Clipboard history",
-            Self::Launcher => "Launcher",
-            Self::Park => "Park this window",
-            Self::Parked => "Parked windows",
-            Self::Terminal => "Drop-down terminal",
+            Self::ControlCentre => Shortcut::ControlCentre,
+            Self::Screenshot => Shortcut::Screenshot,
+            Self::CopyText => Shortcut::CopyText,
+            Self::Clipboard => Shortcut::Clipboard,
+            Self::Launcher => Shortcut::Launcher,
+            Self::Park => Shortcut::Park,
+            Self::Parked => Shortcut::Parked,
+            Self::Terminal => Shortcut::Terminal,
+            Self::Search => Shortcut::Search,
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        self.shortcut().about().name
     }
 
     /// Setup's id for the app that does this, or Windows' own program.
@@ -56,6 +60,7 @@ impl Action {
             Self::Launcher => "launcher",
             Self::Park | Self::Parked => "workspaces",
             Self::Terminal => "wt",
+            Self::Search => "search",
         }
     }
 
@@ -65,7 +70,7 @@ impl Action {
             Self::Screenshot => &["capture"],
             Self::CopyText => &["capture", "text"],
             Self::Clipboard => &["popup", "--show"],
-            Self::Launcher => &["--show"],
+            Self::Launcher | Self::Search => &["--toggle"],
             Self::Park => &["--park"],
             Self::Parked => &["--parked"],
             // Shows the one that is open, or opens the first one.
@@ -79,57 +84,30 @@ impl Action {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Preferences {
     pub record_clipboard: bool,
-    screenshot: String,
-    clipboard: String,
-    launcher: String,
-}
-
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            record_clipboard: false,
-            screenshot: "PrintScreen".into(),
-            clipboard: "Ctrl+Alt+V".into(),
-            launcher: "Ctrl+Space".into(),
-        }
-    }
+    /// In the order of [`Action::ALL`].
+    keys: [Keys; Action::ALL.len()],
+    /// What the Windows key alone opens instead of Start.
+    pub windows_key: Option<Action>,
 }
 
 impl Preferences {
-    /// `settings` is the shared settings file, `launcher` Launcher's own one.
-    pub fn load(settings: &Path, launcher: &Path) -> Self {
-        let mut preferences = Self::default();
-        if let Ok(mut store) = open_store(settings) {
-            if let Ok(SettingValue::Bool(on)) = store.get(HELPER_RECORD_CLIPBOARD) {
-                preferences.record_clipboard = on;
-            }
-            if let Ok(SettingValue::String(hotkey)) = store.get(SCREENSHOT_HOTKEY) {
-                preferences.screenshot = hotkey;
-            }
-            if let Ok(SettingValue::String(hotkey)) = store.get(CLIPBOARD_HOTKEY) {
-                preferences.clipboard = hotkey;
-            }
-        }
-        let launcher = std::fs::read(launcher)
+    /// `settings` is the shared settings file, `saved` the shortcuts in it.
+    pub fn load(settings: &Path, saved: &Saved) -> Self {
+        let record = open_store(settings)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-        if let Some(hotkey) = launcher.as_ref().and_then(|json| json["hotkey"].as_str()) {
-            preferences.launcher = hotkey.to_owned();
+            .and_then(|mut store| store.get(HELPER_RECORD_CLIPBOARD).ok());
+        let opens = saved.windows_key();
+        Self {
+            record_clipboard: record == Some(SettingValue::Bool(true)),
+            keys: Action::ALL.map(|action| saved.keys(action.shortcut())),
+            windows_key: Action::ALL
+                .into_iter()
+                .find(|action| opens == Some(action.shortcut())),
         }
-        preferences
     }
 
-    pub fn hotkey(&self, action: Action) -> &str {
-        match action {
-            Action::ControlCentre => "Ctrl+Alt+A",
-            Action::Screenshot => &self.screenshot,
-            Action::CopyText => "Ctrl+Alt+T",
-            Action::Clipboard => &self.clipboard,
-            Action::Launcher => &self.launcher,
-            Action::Park => "Ctrl+Alt+Down",
-            Action::Parked => "Ctrl+Alt+Up",
-            Action::Terminal => "Ctrl+Alt+Enter",
-        }
+    pub fn hotkey(&self, action: Action) -> Keys {
+        self.keys[action as usize]
     }
 }
 
@@ -157,54 +135,22 @@ fn open_store(path: &Path) -> Result<Store, String> {
     .map_err(|error| error.to_string())
 }
 
-/// Modifiers and virtual key for `RegisterHotKey`.
-pub fn parse_hotkey(text: &str) -> Option<(u32, u32)> {
-    let (mut modifiers, mut key) = (0, None);
-    for part in text.split('+').map(|part| part.trim().to_ascii_lowercase()) {
-        match part.as_str() {
-            "ctrl" | "control" => modifiers |= MOD_CONTROL,
-            "alt" => modifiers |= MOD_ALT,
-            "shift" => modifiers |= MOD_SHIFT,
-            _ => {
-                if key.replace(virtual_key(&part)?).is_some() {
-                    return None;
-                }
-            }
-        }
-    }
-    Some((modifiers, key?))
+/// Tells the Windows key pressed alone from Win+E and the like.
+#[derive(Default)]
+pub struct WindowsKey {
+    alone: bool,
 }
 
-fn virtual_key(name: &str) -> Option<u32> {
-    let named = [
-        ("space", 0x20),
-        ("enter", 0x0D),
-        ("tab", 0x09),
-        ("backspace", 0x08),
-        ("delete", 0x2E),
-        ("insert", 0x2D),
-        ("home", 0x24),
-        ("end", 0x23),
-        ("pageup", 0x21),
-        ("pagedown", 0x22),
-        ("up", 0x26),
-        ("down", 0x28),
-        ("left", 0x25),
-        ("right", 0x27),
-        ("printscreen", 0x2C),
-    ];
-    if let Some((_, key)) = named.iter().find(|(known, _)| *known == name) {
-        return Some(*key);
-    }
-    match name.as_bytes() {
-        [key] if key.is_ascii_alphanumeric() => Some(u32::from(key.to_ascii_uppercase())),
-        [b'f', digits @ ..] => std::str::from_utf8(digits)
-            .ok()?
-            .parse::<u32>()
-            .ok()
-            .filter(|number| (1..=24).contains(number))
-            .map(|number| 0x6F + number),
-        _ => None,
+impl WindowsKey {
+    /// Hears every key. `held` is whether Ctrl, Alt or Shift is down too.
+    /// True when the Windows key comes up and nothing was pressed with it.
+    pub fn hear(&mut self, key: u32, down: bool, held: bool) -> bool {
+        let windows = matches!(key, 0x5B | 0x5C);
+        if down {
+            self.alone = windows && !held;
+            return false;
+        }
+        windows && std::mem::take(&mut self.alone) && !held
     }
 }
 
@@ -230,22 +176,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hotkeys_cover_every_default_and_reject_nonsense() {
-        let preferences = Preferences::default();
-        let parsed: Vec<_> = Action::ALL
-            .iter()
-            .map(|action| parse_hotkey(preferences.hotkey(*action)).unwrap())
-            .collect();
-        assert_eq!(parsed[0], (MOD_CONTROL | MOD_ALT, 0x41));
-        assert_eq!(parsed[1], (0, 0x2C));
-        assert_eq!(parsed[4], (MOD_CONTROL, 0x20));
-        assert_eq!(
-            parse_hotkey("ctrl + shift + f24"),
-            Some((MOD_CONTROL | MOD_SHIFT, 0x87))
-        );
-        for bad in ["", "Ctrl", "Ctrl+A+B", "Ctrl+F25", "Ctrl+é", "Ctrl++"] {
-            assert_eq!(parse_hotkey(bad), None, "{bad}");
-        }
+    fn only_the_windows_key_by_itself_counts() {
+        let (win, right, e) = (0x5B, 0x5C, 0x45);
+        let mut key = WindowsKey::default();
+        let mut press = |keys: &[(u32, bool)], held| {
+            let heard: Vec<bool> = keys
+                .iter()
+                .map(|(k, down)| key.hear(*k, *down, held))
+                .collect();
+            heard.contains(&true)
+        };
+        assert!(press(&[(win, true), (win, false)], false));
+        assert!(press(
+            &[(right, true), (right, true), (right, false)],
+            false
+        ));
+        // Win+E, in both orders of letting go, and Ctrl+Win.
+        assert!(!press(
+            &[(win, true), (e, true), (e, false), (win, false)],
+            false
+        ));
+        assert!(!press(
+            &[(win, true), (e, true), (win, false), (e, false)],
+            false
+        ));
+        assert!(!press(&[(win, true), (win, false)], true));
+        // Win+L locks, and nobody hears the keys come up.
+        assert!(!press(&[(win, true), (0x4C, true)], false));
+        assert!(press(&[(win, true), (win, false)], false));
+        assert!(!press(&[(win, false)], false));
     }
 
     #[test]
@@ -262,20 +221,25 @@ mod tests {
     fn recording_is_off_until_turned_on_and_off_when_unreadable() {
         let folder = tempfile::tempdir().unwrap();
         let settings = folder.path().join("config.json");
-        let launcher = folder.path().join("launcher.json");
-        assert_eq!(
-            Preferences::load(&settings, &launcher),
-            Preferences::default()
-        );
+        let load = || Preferences::load(&settings, &Saved::from_file(&settings));
+        assert!(!load().record_clipboard);
+        assert_eq!(load().windows_key, None);
 
         set_record_clipboard(&settings, true).unwrap();
-        std::fs::write(&launcher, r#"{"hotkey":"Ctrl+Shift+L"}"#).unwrap();
-        let loaded = Preferences::load(&settings, &launcher);
-        assert!(loaded.record_clipboard);
-        assert_eq!(loaded.hotkey(Action::Launcher), "Ctrl+Shift+L");
+        assert!(load().record_clipboard);
+        let mut store = open_store(&settings).unwrap();
+        for (key, value) in [
+            ("hotkeys.park", "Ctrl+Alt+F2"),
+            ("hotkeys.windows_key", "search"),
+        ] {
+            store.set(key, value.into(), Default::default()).unwrap();
+        }
+        assert_eq!(load().hotkey(Action::Park).to_string(), "Ctrl+Alt+F2");
+        assert_eq!(load().hotkey(Action::Parked).to_string(), "Ctrl+Alt+Up");
+        assert_eq!(load().windows_key, Some(Action::Search));
 
         std::fs::write(&settings, "not json").unwrap();
-        assert!(!Preferences::load(&settings, &launcher).record_clipboard);
+        assert!(!load().record_clipboard);
         assert!(set_record_clipboard(&settings, true).is_err());
     }
 }

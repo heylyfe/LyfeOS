@@ -39,7 +39,6 @@ pub use color::{color_at, copy_color_with_retry, hex_color};
 pub use config::{
     default_settings_path, load_settings, load_settings_from, parse_setting_value,
     set_setting_from_str, validate_hotkeys, write_setting, ConfigLoadError, LoadedSettings,
-    COLOR_PICKER_HOTKEY, LYFEOS_GLOBAL_HOTKEYS, PIN_HOTKEY,
 };
 pub use feedback::Feedback;
 pub use geometry::{
@@ -62,10 +61,7 @@ pub use pin::{fit_frame, initial_pin_bounds};
 pub use save::{
     default_save_folder, file_name_at, save_bytes, save_frame_png, save_png, SaveError,
 };
-pub use screenshot_config::{
-    CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig, HISTORY_HOTKEY,
-    NOTEPAD_VAULT_HOTKEY, OCR_HOTKEY,
-};
+pub use screenshot_config::{CaptureMode, ConfigError, Hotkey, Modifiers, ScreenshotConfig};
 pub use selection::{Selection, SelectionError, SelectionMachine, SelectionMode, SelectionState};
 pub use session::{complete_copy, CommitOutcome, CopiedImage, ScreenshotSession, SessionError};
 pub use table::{table, Word};

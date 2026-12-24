@@ -79,7 +79,7 @@ The no-argument command starts the host. These commands only inspect or change t
 .\target\release\screenshot.exe config set screenshot.notepad_vault "C:\Users\Marie\Documents\LyfeOS Notes"
 ```
 
-Restart the host after a change. Ctrl+Alt+R, Ctrl+Alt+T, Ctrl+Alt+N, Ctrl+Alt+P, and Ctrl+Alt+K are fixed and reserved, so the configurable capture hotkey cannot reuse them. The fixed pin and colour-picker shortcuts were checked against LyfeOS's existing global defaults. If any host key is already owned by another app, Screenshot takes one capture and exits; it never overrides the other app. Auto-save defaults to the Screenshots folder of Windows (also when Pictures is in OneDrive) when enabled without an explicit folder.
+Restart the host after a change, except for shortcuts: Settings, **Shortcuts** changes all six, warns of clashes, and the host takes them at once. If any host key is already owned by another app, Screenshot takes one capture and exits; it never overrides the other app. Auto-save defaults to the Screenshots folder of Windows (also when Pictures is in OneDrive) when enabled without an explicit folder.
 
 ## Setup and rollback
 

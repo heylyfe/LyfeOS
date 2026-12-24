@@ -1,4 +1,5 @@
 use crate::prefs::pref_of;
+use hotkeys::Shortcut;
 use notifications_core::settings as notifications;
 use settings::night;
 
@@ -23,6 +24,12 @@ pub struct Named {
 }
 
 const NAMES: &[(&str, &str, &str, Unit)] = &[
+    (
+        hotkeys::WINDOWS_KEY,
+        "Windows key opens",
+        "start menu search launcher shortcut hotkey keyboard raccourci touche",
+        Unit::None,
+    ),
     (
         "accessibility.reduced_motion",
         "Less motion in LyfeOS apps",
@@ -63,12 +70,6 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         "clipboard.excluded_apps",
         "Clipboard: apps it never records",
         "password privacy history",
-        Unit::None,
-    ),
-    (
-        "clipboard.hotkey",
-        "Clipboard: shortcut",
-        "hotkey keyboard key raccourci",
         Unit::None,
     ),
     (
@@ -228,12 +229,6 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
-        "jarvis.host.push_to_talk_hotkey",
-        "JARVIS: talk shortcut",
-        "hotkey keyboard voice raccourci",
-        Unit::None,
-    ),
-    (
         "jarvis.pill.companion",
         "JARVIS: your companion",
         "pet cat sprite pixel animal compagnon chat",
@@ -279,12 +274,6 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         "screenshot.default_mode",
         "Screenshot: what it captures",
         "region window monitor desktop",
-        Unit::None,
-    ),
-    (
-        "screenshot.hotkey",
-        "Screenshot: shortcut",
-        "hotkey keyboard print screen raccourci",
         Unit::None,
     ),
     (
@@ -451,6 +440,7 @@ const HINTS: &[(&str, &str)] = &[
         "jarvis.pill.my_pets",
         "One code for each pet. Delete a code to remove it",
     ),
+    (hotkeys::WINDOWS_KEY, "Pressed alone, and not in a game"),
     ("vault_mcp.exclude", "Put ; between folders"),
     ("updates.channel", "Beta gets new things first"),
 ];
@@ -472,6 +462,14 @@ pub fn describe(key: &str) -> Named {
             hint: pref.hint,
             words: pref.words,
             unit: unit_of(key),
+        };
+    }
+    if let Some(shortcut) = Shortcut::of(key) {
+        return Named {
+            name: format!("Shortcut: {}", shortcut.about().name),
+            hint: shortcut.about().hint,
+            words: "hotkey keyboard key raccourci",
+            unit: Unit::None,
         };
     }
     if let Some((_, name, words, unit)) = NAMES.iter().find(|entry| entry.0 == key) {

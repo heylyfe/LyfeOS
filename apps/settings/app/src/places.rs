@@ -1,6 +1,7 @@
 //! Which page and which card each setting is on.
 
 use design_tokens::ui::IconKind;
+use hotkeys::{Group, Shortcut};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -37,6 +38,10 @@ pub enum Block {
     Clock,
     /// Memory and screens below their speed. Only reads.
     Checkup,
+    /// Every shortcut of a group, from the list all apps share.
+    Shortcuts(Group),
+    /// Puts all shortcuts back.
+    ShortcutsBack,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +214,21 @@ pub const PLACES: &[Place] = &[
         ],
     ),
     place(
+        "Shortcuts",
+        IconKind::Keyboard,
+        &[
+            card("The Windows key", &[Set(hotkeys::WINDOWS_KEY)]),
+            card("Open", &[Part(B::Shortcuts(Group::Open))]),
+            card("Screenshots", &[Part(B::Shortcuts(Group::Capture))]),
+            card("Voice", &[Part(B::Shortcuts(Group::Voice))]),
+            card(
+                "While an app is open",
+                &[Part(B::Shortcuts(Group::WhileOpen))],
+            ),
+            card("Start over", &[Part(B::ShortcutsBack)]),
+        ],
+    ),
+    place(
         "Network",
         IconKind::Network,
         &[
@@ -295,7 +315,6 @@ pub const PLACES: &[Place] = &[
             card(
                 "JARVIS",
                 &[
-                    Set("jarvis.host.push_to_talk_hotkey"),
                     Set("jarvis.pill.enabled"),
                     Set("jarvis.pill.show_over_fullscreen"),
                     Set("jarvis.pill.reduced_motion"),
@@ -339,7 +358,6 @@ pub const PLACES: &[Place] = &[
             card(
                 "Clipboard",
                 &[
-                    Set("clipboard.hotkey"),
                     Set("clipboard.sensitive_filter"),
                     Set("clipboard.excluded_apps"),
                     All("clipboard.retention."),
@@ -350,7 +368,6 @@ pub const PLACES: &[Place] = &[
             card(
                 "Screenshots",
                 &[
-                    Set("screenshot.hotkey"),
                     Set("windows.capture.print_screen"),
                     Set("screenshot.default_mode"),
                     Set("screenshot.annotate"),
@@ -473,6 +490,9 @@ impl Row {
             Self::Block(Block::Tiles) => {
                 ["appearance.dark_when", "windows.look.mode"].contains(&key)
             }
+            Self::Block(Block::Shortcuts(group)) => {
+                Shortcut::of(key).is_some_and(|it| it.about().group == *group)
+            }
             _ => false,
         }
     }
@@ -507,6 +527,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "Open my Calendar from the taskbar clock",
         "windhawk date time events agenda flyout mod horloge calendrier",
         "Desktop and taskbar",
+    ),
+    (
+        "Change the keyboard shortcuts",
+        "hotkey hotkeys keys keybind shortcut windows key start raccourci raccourcis clavier touche",
+        "Shortcuts",
     ),
     (
         "Does this PC run at full speed?",
@@ -551,6 +576,7 @@ mod tests {
         assert_eq!(found("copilot"), ["Apps"]);
         assert_eq!(found("expo"), ["PC check-up"]);
         assert_eq!(found("calendar clock"), ["Desktop and taskbar"]);
+        assert_eq!(found("hotkeys"), ["Shortcuts"]);
         assert_eq!(found(""), [""; 0]);
         assert_eq!(found("zzz"), [""; 0]);
     }

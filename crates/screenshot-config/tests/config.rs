@@ -47,10 +47,6 @@ fn rejects_dangerous_reserved_and_conflicting_hotkeys() {
         "Alt+PrintScreen",
         "Ctrl+Esc",
         "Esc",
-        "Ctrl+Alt+V",
-        "Ctrl+Alt+R",
-        "Ctrl+Alt+T",
-        "Ctrl+Alt+N",
         "Shift+S",
         "S",
         "F12",
@@ -62,7 +58,7 @@ fn rejects_dangerous_reserved_and_conflicting_hotkeys() {
 
 #[test]
 fn allows_deliberate_modified_shortcuts() {
-    for value in ["Ctrl+Alt+S", "Ctrl+Shift+F13", "F13"] {
+    for value in ["Ctrl+Alt+S", "Ctrl+Shift+F13", "F13", "Ctrl+Alt+Home"] {
         Hotkey::from_str(value).unwrap();
     }
 }

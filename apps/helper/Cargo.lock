@@ -61,12 +61,20 @@ name = "helper"
 version = "0.1.0"
 dependencies = [
  "design-tokens",
+ "hotkeys",
  "serde_json",
  "session",
  "settings",
  "tempfile",
  "windows-sys",
  "workspaces-core",
+]
+
+[[package]]
+name = "hotkeys"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -215,6 +223,7 @@ version = "0.1.0"
 dependencies = [
  "clipboard-config",
  "design-tokens",
+ "hotkeys",
  "screenshot-config",
  "serde",
  "serde_json",

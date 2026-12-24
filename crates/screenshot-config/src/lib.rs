@@ -2,11 +2,6 @@ use std::error::Error;
 use std::fmt;
 use std::str::FromStr;
 
-pub const CLIPBOARD_HOTKEY_CONFLICT: &str = "Ctrl+Alt+V";
-pub const HISTORY_HOTKEY: &str = "Ctrl+Alt+R";
-pub const OCR_HOTKEY: &str = "Ctrl+Alt+T";
-pub const NOTEPAD_VAULT_HOTKEY: &str = "Ctrl+Alt+N";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigError {
     pub message: String,
@@ -129,26 +124,6 @@ impl Hotkey {
                 "a modified hotkey must include Ctrl or Alt",
             ));
         }
-        if self.to_string() == CLIPBOARD_HOTKEY_CONFLICT {
-            return Err(ConfigError::new(
-                "Ctrl+Alt+V conflicts with the LyfeOS Clipboard hotkey",
-            ));
-        }
-        if self.to_string() == HISTORY_HOTKEY {
-            return Err(ConfigError::new(
-                "Ctrl+Alt+R is reserved to re-copy the previous screenshot",
-            ));
-        }
-        if self.to_string() == OCR_HOTKEY {
-            return Err(ConfigError::new(
-                "Ctrl+Alt+T is reserved for copy-text OCR mode",
-            ));
-        }
-        if self.to_string() == NOTEPAD_VAULT_HOTKEY {
-            return Err(ConfigError::new(
-                "Ctrl+Alt+N is reserved for Notepad vault export",
-            ));
-        }
         Ok(())
     }
 
@@ -165,7 +140,7 @@ impl Hotkey {
             key if key.len() == 1 && key.as_bytes()[0].is_ascii_digit() => {
                 Some(u32::from(key.as_bytes()[0]))
             }
-            key => function_key(key).map(|number| 0x70 + number - 1),
+            key => other_key(key).or(function_key(key).map(|number| 0x70 + number - 1)),
         }
     }
 }
@@ -372,6 +347,7 @@ fn normalize_key(value: &str) -> Result<String, ConfigError> {
             key.as_str(),
             "PRINT_SCREEN" | "DELETE" | "SPACE" | "TAB" | "ESC"
         )
+        || other_key(&key).is_some()
         || function_key(&key).is_some();
     if valid {
         Ok(key)
@@ -380,6 +356,24 @@ fn normalize_key(value: &str) -> Result<String, ConfigError> {
             "unsupported hotkey key: {value:?}"
         )))
     }
+}
+
+fn other_key(value: &str) -> Option<u32> {
+    const KEYS: [(&str, u32); 11] = [
+        ("BACKSPACE", 0x08),
+        ("ENTER", 0x0D),
+        ("PAGEUP", 0x21),
+        ("PAGEDOWN", 0x22),
+        ("END", 0x23),
+        ("HOME", 0x24),
+        ("LEFT", 0x25),
+        ("UP", 0x26),
+        ("RIGHT", 0x27),
+        ("DOWN", 0x28),
+        ("INSERT", 0x2D),
+    ];
+    let known = KEYS.iter().find(|(name, _)| *name == value);
+    known.map(|(_, key)| *key)
 }
 
 fn function_key(value: &str) -> Option<u32> {

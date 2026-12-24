@@ -550,8 +550,6 @@ extern "system" {
     ) -> i32;
     pub fn DestroyMenu(menu: HMENU) -> i32;
     pub fn GetDpiForWindow(hwnd: HWND) -> u32;
-    pub fn RegisterHotKey(hwnd: HWND, id: i32, modifiers: u32, key: u32) -> i32;
-    pub fn UnregisterHotKey(hwnd: HWND, id: i32) -> i32;
     pub fn SetWindowLongPtrW(hwnd: HWND, index: i32, value: isize) -> isize;
     pub fn GetWindowLongPtrW(hwnd: HWND, index: i32) -> isize;
     pub fn MonitorFromPoint(pt: POINT, flags: u32) -> isize;

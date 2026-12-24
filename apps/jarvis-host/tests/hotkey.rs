@@ -73,12 +73,12 @@ fn hotkey_conflicts_with_clipboard_and_screenshot_shortcuts() {
 }
 
 #[test]
-fn hotkey_conflicts_with_search_fallback() {
+fn hotkey_conflicts_with_every_other_shortcut() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("settings.json");
-    write_settings(&path, Some("Ctrl+Alt+Space"), None, None);
+    write_settings(&path, Some("Ctrl+Alt+Down"), None, None);
     let error = load_host_settings(Some(path)).err().unwrap();
-    assert!(error.contains("conflicts with Search"), "{error}");
+    assert!(error.contains("conflicts with Park this window"), "{error}");
 }
 
 #[test]
