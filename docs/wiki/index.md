@@ -37,6 +37,7 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 
 - [AGENTS.md](../../AGENTS.md): agent rules.
 - [ROADMAP.md](../../ROADMAP.md): phases and gates.
+- [docs/TASKS.md](../TASKS.md): every open task for agents, with a prompt for each.
 - [README.md](../../README.md), [CONTRIBUTING.md](../../CONTRIBUTING.md), [agent.md](../../agent.md).
 - [docs/ARCHITECTURE.md](../ARCHITECTURE.md), [docs/DESIGN.md](../DESIGN.md), [docs/THIRD_PARTY.md](../THIRD_PARTY.md).
 - [docs/RUST_CANDIDATES.md](../RUST_CANDIDATES.md), [docs/JARVIS-HANDOFF-v3.md](../JARVIS-HANDOFF-v3.md).
