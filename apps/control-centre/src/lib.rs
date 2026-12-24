@@ -2,8 +2,9 @@
 
 use network_diagnostics::{Adapter, AdapterKind, Connectivity};
 use settings::{
-    GamingSettingsProvider, MemoryPersistence, PerUserConfigBackend, Registry, SettingValue,
-    SettingsStore, ThemeSettingsProvider, GAMING_MODE, THEME_SETTING,
+    GamingSettingsProvider, MemoryPersistence, PerUserConfigBackend, PerformanceSettingsProvider,
+    Registry, SettingValue, SettingsStore, ThemeSettingsProvider, GAMING_MODE, PERFORMANCE_MODE,
+    THEME_SETTING,
 };
 use std::fs;
 use std::io;
@@ -22,6 +23,7 @@ fn store(path: &Path) -> Result<SettingsStore<PerUserConfigBackend, MemoryPersis
     registry
         .register_provider(&ThemeSettingsProvider)
         .and_then(|()| registry.register_provider(&GamingSettingsProvider))
+        .and_then(|()| registry.register_provider(&PerformanceSettingsProvider))
         .map_err(|error| error.to_string())?;
     SettingsStore::open(
         registry,
@@ -58,6 +60,15 @@ pub fn game_mode(path: &Path) -> Result<String, String> {
 
 pub fn set_game_mode(path: &Path, mode: &str) -> Result<(), String> {
     save(path, GAMING_MODE, mode)
+}
+
+/// The id of one of `settings::PERFORMANCE_MODES`.
+pub fn performance_mode(path: &Path) -> Result<String, String> {
+    read(path, PERFORMANCE_MODE, "normal")
+}
+
+pub fn set_performance_mode(path: &Path, mode: &str) -> Result<(), String> {
+    save(path, PERFORMANCE_MODE, mode)
 }
 
 /// The name of the Game mode button, and whether it is lit. `gaming` is what
@@ -165,6 +176,11 @@ mod tests {
         set_theme(&path, "dark").unwrap();
         assert_eq!(game_mode(&path).unwrap(), "auto");
         set_game_mode(&path, "on").unwrap();
+        assert_eq!(game_mode(&path).unwrap(), "on");
+        assert_eq!(performance_mode(&path).unwrap(), "normal");
+        set_performance_mode(&path, "minimal").unwrap();
+        assert_eq!(performance_mode(&path).unwrap(), "minimal");
+        assert!(set_performance_mode(&path, "turbo").is_err());
         assert_eq!(game_mode(&path).unwrap(), "on");
         assert_eq!(theme(&path).unwrap(), "dark");
     }

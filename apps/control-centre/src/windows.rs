@@ -9,12 +9,12 @@ use audio_core::{
     WindowsAudioBackend,
 };
 use control_centre_core::{
-    connection_text, game_label, game_mode, layouts, save_layout, set_game_mode, set_theme, theme,
-    THEMES,
+    connection_text, game_label, game_mode, layouts, performance_mode, save_layout, set_game_mode,
+    set_performance_mode, set_theme, theme, THEMES,
 };
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
 use design_tokens::ui::{colorref, Metrics};
-use settings::PerUserConfigBackend;
+use settings::{PerUserConfigBackend, PERFORMANCE_MODES};
 use std::cell::Cell;
 use std::mem::size_of;
 use std::path::PathBuf;
@@ -74,6 +74,7 @@ const IDC_SAVE: i32 = 513;
 const IDC_SOUND: i32 = 600;
 const IDC_NETWORK: i32 = 601;
 const IDC_SETTINGS: i32 = 602;
+const IDC_MODE: i32 = 610;
 
 /// The round buttons, in order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -93,6 +94,15 @@ const QUICK: [Quick; 6] = [
     Quick::Bluetooth,
     Quick::Game,
     Quick::Screenshot,
+];
+
+/// One for each of `PERFORMANCE_MODES`.
+const MODE_ICONS: [Icon; 5] = [
+    Icon::Normal,
+    Icon::Game,
+    Icon::Saver,
+    Icon::Feather,
+    Icon::Ai,
 ];
 
 struct MixerRow {
@@ -136,6 +146,13 @@ struct State {
     mixer: HWND,
     /// Says why there are no sliders.
     volume_note: HWND,
+    mode_title: HWND,
+    modes: Vec<HWND>,
+    /// What the chosen mode does.
+    mode_note: HWND,
+    /// The saved mode.
+    mode: String,
+    session_app: Option<PathBuf>,
     theme_title: HWND,
     themes: Vec<HWND>,
     theme: String,
@@ -154,7 +171,7 @@ struct State {
     /// Where `layout` put the parts that the window itself paints.
     dot: Cell<RECT>,
     sun: Cell<RECT>,
-    cards: Cell<[RECT; 3]>,
+    cards: Cell<[RECT; 4]>,
     icon_places: Cell<[RECT; MIXER_ROWS]>,
     field: Cell<RECT>,
     layouts: Vec<Workspace>,
@@ -244,6 +261,12 @@ impl State {
                 row
             })
             .collect();
+        let mode_title = label("Mode");
+        let modes = (0..)
+            .zip(PERFORMANCE_MODES)
+            .map(|(index, (_, text, _))| button(IDC_MODE + index, text))
+            .collect();
+        let mode_note = label("");
         let theme_title = label("Theme");
         let themes = (0..)
             .zip(THEMES)
@@ -306,6 +329,11 @@ impl State {
             device,
             mixer,
             volume_note,
+            mode_title,
+            modes,
+            mode_note,
+            mode: String::new(),
+            session_app: installed("session"),
             theme_title,
             themes,
             theme: String::new(),
@@ -335,7 +363,7 @@ impl State {
             small_font: null_mut(),
         });
         state.set_fonts();
-        state.read_game();
+        state.read_modes();
         state.refresh_theme();
         state.refresh_volume();
         state.refresh_main();
@@ -354,7 +382,12 @@ impl State {
         unsafe {
             ui::EnumChildWindows(self.hwnd, Some(set_child_font), self.font as isize);
         }
-        for heading in [self.volume_title, self.theme_title, self.layouts_title] {
+        for heading in [
+            self.volume_title,
+            self.mode_title,
+            self.theme_title,
+            self.layouts_title,
+        ] {
             win32::set_font(heading, self.heading_font);
         }
         for button in &self.quick {
@@ -550,7 +583,8 @@ impl State {
                 radio(Icon::Bluetooth, self.bluetooth, labels)
             }
             Quick::Game => {
-                let (label, lit) = game_label(&self.game, session_core::gaming());
+                let held = if self.holds_game() { "on" } else { &self.game };
+                let (label, lit) = game_label(held, session_core::gaming());
                 face(Icon::Game, label, lit)
             }
             Quick::Screenshot => face(Icon::Screenshot, "Screenshot", false),
@@ -587,20 +621,51 @@ impl State {
     }
 
     fn press_game(&mut self) {
-        if session_core::gaming().is_none() {
-            self.say("Start Session first");
-            return;
+        if self.game == "on" {
+            // Settings can hold it on too. Off here means off.
+            if let Err(error) = set_game_mode(&self.settings_file, "auto") {
+                self.say(&format!("Game mode was not saved: {error}"));
+            }
         }
-        let mode = if self.game == "on" { "auto" } else { "on" };
-        if let Err(error) = set_game_mode(&self.settings_file, mode) {
-            self.say(&format!("Game mode was not saved: {error}"));
-        }
-        self.read_game();
+        let on = self.holds_game();
+        self.choose_mode(if on { "normal" } else { "gaming" });
     }
 
-    fn read_game(&mut self) {
-        self.game = game_mode(&self.settings_file).unwrap_or_else(|_| "auto".into());
+    fn holds_game(&self) -> bool {
+        self.game == "on" || self.mode == "gaming"
+    }
+
+    /// Session does what the mode says, so it is started when it is not there.
+    fn choose_mode(&mut self, mode: &str) {
+        if let Err(error) = set_performance_mode(&self.settings_file, mode) {
+            self.say(&format!("The mode was not saved: {error}"));
+        } else if session_core::gaming().is_none() && mode != "normal" {
+            let app = self.session_app.as_ref();
+            if app.is_some_and(|exe| Command::new(exe).spawn().is_ok()) {
+                self.say("Starting Session, which runs the modes");
+            } else {
+                self.say("Modes need Session. Add it with Setup");
+            }
+        }
+        self.read_modes();
+    }
+
+    fn read_modes(&mut self) {
+        let file = &self.settings_file;
+        self.game = game_mode(file).unwrap_or_else(|_| "auto".into());
+        self.mode = performance_mode(file).unwrap_or_else(|_| "normal".into());
         self.refresh_quick();
+        let chosen = PERFORMANCE_MODES.iter().find(|mode| mode.0 == self.mode);
+        let idle = session_core::gaming().is_none() && self.mode != "normal";
+        let note = if idle {
+            "Not on yet: Session is not running. Click it to start."
+        } else {
+            chosen.map_or("", |mode| mode.2)
+        };
+        change_text(self.mode_note, note);
+        for tile in &self.modes {
+            unsafe { gdi::InvalidateRect(*tile, null(), 0) };
+        }
     }
 
     /// With LyfeOS Screenshot, or else Windows' own.
@@ -954,6 +1019,11 @@ impl State {
                 let app = app.map(|exe| exe.to_string_lossy());
                 self.open(app.as_deref().unwrap_or("ms-settings:"));
             }
+            IDC_MODE..IDC_MAIN_MUTE => {
+                if let Some((mode, ..)) = PERFORMANCE_MODES.get((id - IDC_MODE) as usize) {
+                    self.choose_mode(mode);
+                }
+            }
             IDC_MAIN_MUTE => self.mute_main(),
             IDC_QUICK.. => {
                 if let Some(quick) = QUICK.get((id - IDC_QUICK) as usize) {
@@ -1088,6 +1158,15 @@ impl State {
             y = padding + inside;
         }
 
+        place(self.mode_title, left, y, right - left, small);
+        y += small + gap;
+        let tile = scale(68);
+        row(&self.modes, left, right, y, tile);
+        y += tile + gap;
+        place(self.mode_note, left, y, right - left, small);
+        y += small;
+        let mode = card(&mut y, left);
+
         place(self.theme_title, left, y, right - left, small);
         y += small + gap;
         let tile = scale(84);
@@ -1127,7 +1206,7 @@ impl State {
             height,
         );
         y += line;
-        self.cards.set([sound, theme, card(&mut y, left)]);
+        self.cards.set([sound, mode, theme, card(&mut y, left)]);
 
         // The bottom line runs under both columns.
         y = y.max(end_of_first) - inside;
@@ -1157,6 +1236,9 @@ impl State {
         let hwnd = item.hwndItem;
         if let Some(index) = self.themes.iter().position(|tile| *tile == hwnd) {
             paint.theme_tile(item, index, THEMES[index].0 == self.theme);
+        } else if let Some(index) = self.modes.iter().position(|tile| *tile == hwnd) {
+            let active = PERFORMANCE_MODES[index].0 == self.mode;
+            paint.mode_tile(item, MODE_ICONS[index], active);
         } else if let Some(index) = self.tiles.iter().position(|tile| *tile == hwnd) {
             if let Some(layout) = self.layouts.get(self.page * TILES + index) {
                 paint.layout_tile(item, layout);
@@ -1473,7 +1555,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_SESSION => {
-            state.read_game();
+            state.read_modes();
             0
         }
         screens::WM_BRIGHTNESS => {
@@ -1556,6 +1638,7 @@ unsafe extern "system" fn window_proc(
             let muted = [
                 state.device,
                 state.volume_note,
+                state.mode_note,
                 state.layouts_note,
                 state.status,
             ];

@@ -281,6 +281,31 @@ impl Painter {
         draw_label(item, item.rcItem, color, gdi::DT_CENTER);
     }
 
+    /// The bookmark of the chosen tile. It hangs at the right, clear of the name
+    /// and picture. Returns where it starts.
+    fn shiori(&self, hdc: gdi::HDC, rect: RECT, behind: Rgb) -> i32 {
+        let right = rect.right - self.px(12);
+        let ribbon = RECT {
+            left: right - self.px(8),
+            top: rect.top,
+            right,
+            bottom: rect.top + self.px(16),
+        };
+        fill_rect(hdc, &ribbon, self.palette("rose"));
+        // The notch cut into a bookmark's end.
+        let half = self.px(4);
+        for row in 0..half {
+            let line = RECT {
+                left: ribbon.left + half - row - 1,
+                top: ribbon.bottom - half + row,
+                right: ribbon.right - half + row + 1,
+                bottom: ribbon.bottom - half + row + 1,
+            };
+            fill_rect(hdc, &line, behind);
+        }
+        ribbon.left
+    }
+
     /// A name above a picture. Returns where the picture goes and the colour
     /// behind it.
     fn tile(&self, item: &controls::DRAWITEMSTRUCT, active: bool) -> (RECT, Rgb) {
@@ -293,27 +318,7 @@ impl Painter {
             bottom: rect.top + self.px(30),
         };
         if active {
-            // The shiori hangs at the right, clear of the name and picture.
-            let right = rect.right - self.px(12);
-            let ribbon = RECT {
-                left: right - self.px(8),
-                top: rect.top,
-                right,
-                bottom: rect.top + self.px(16),
-            };
-            fill_rect(item.hDC, &ribbon, self.palette("rose"));
-            // The notch cut into a bookmark's end.
-            let half = self.px(4);
-            for row in 0..half {
-                let line = RECT {
-                    left: ribbon.left + half - row - 1,
-                    top: ribbon.bottom - half + row,
-                    right: ribbon.right - half + row + 1,
-                    bottom: ribbon.bottom - half + row + 1,
-                };
-                fill_rect(item.hDC, &line, face);
-            }
-            label.right = ribbon.left - self.px(4);
+            label.right = self.shiori(item.hDC, rect, face) - self.px(4);
         }
         let color = if active {
             self.theme.accent
@@ -324,6 +329,39 @@ impl Painter {
         let mut picture = inset(rect, self.px(8));
         picture.top = label.bottom;
         (picture, face)
+    }
+
+    /// A performance mode: its icon above its name.
+    pub fn mode_tile(&self, item: &controls::DRAWITEMSTRUCT, icon: Icon, active: bool) {
+        let face = self.face(item, false, active);
+        let rect = item.rcItem;
+        let color = if active {
+            self.theme.accent
+        } else {
+            self.theme.text
+        };
+        let label = RECT {
+            top: rect.bottom - self.px(28),
+            bottom: rect.bottom - self.px(4),
+            ..rect
+        };
+        let picture = RECT {
+            top: rect.top + self.px(4),
+            bottom: label.top,
+            ..rect
+        };
+        draw_icon(
+            item.hDC,
+            centered(picture, self.px(24)),
+            icon,
+            false,
+            color,
+            face,
+        );
+        draw_label(item, label, color, gdi::DT_CENTER);
+        if active {
+            self.shiori(item.hDC, rect, face);
+        }
     }
 
     /// A theme, shown as a small window in its real colours.

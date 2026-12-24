@@ -44,7 +44,7 @@ Ordinary windows of this program, kept at the bottom of the pile. "Show desktop"
 | Cat | Nothing until clicked |
 | Your own | One drawing a minute when something in it changed, or as This PC when it shows the PC's load |
 
-With [Session](../../docs/session/DESIGN.md) running, everything stops during a game, while the PC is locked and while it sleeps. Without Session, only This PC notices a window that covers it.
+With [Session](../../docs/session/DESIGN.md) running, everything stops during a game, while the PC is locked and while it sleeps. Without Session, only This PC notices a window that covers it. In the performance mode Minimal the widgets are away until you pick another mode, except while the Widgets window is open; in Saver, This PC reads every 15 seconds.
 
 ## Terms
 

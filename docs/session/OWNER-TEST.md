@@ -24,4 +24,13 @@ Also start Control Centre and JARVIS. Keep the PowerShell window from step 2.
 15. Without a game, press **Game mode** in Control Centre. Expect it to light up and say `Game on`. Press again. Expect `Game mode`.
 16. During a game, end `session.exe` in Task Manager. Expect the button in Control Centre to go dark, and nothing else to break.
 
+## Performance modes
+
+17. Start JARVIS with its model, switch on two widgets, and open **Control Centre**. In PowerShell run `powercfg /getactivescheme` and write the plan down.
+18. Press **Minimal**. Expect the widgets to go, Windows' menus to open without moving, and JARVIS's model (`llama-server.exe`) to leave Task Manager within half a minute. Write down the memory in use before and after.
+19. Press **Saver**. Expect the widgets back, and `powercfg /getactivescheme` to say Power saver.
+20. End `session.exe` in Task Manager, start Session again and press **Normal**. Expect the plan of step 17 and the animations back.
+21. Press **AI** and start a full-screen game. Expect `llama-server.exe` to stay. Run `powercfg /requests` in an administrator PowerShell. Expect `session.exe` under SYSTEM.
+22. Press **Saver**, then sign out and in without Session starting. Expect the plan of step 17.
+
 To undo: run `.\session.exe stop`, then remove Session in Setup. The other apps keep working.

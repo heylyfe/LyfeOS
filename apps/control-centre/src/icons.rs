@@ -14,6 +14,10 @@ pub enum Icon {
     Speaker,
     Sun,
     Arrow,
+    Normal,
+    Saver,
+    Feather,
+    Ai,
 }
 
 pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {
@@ -65,6 +69,31 @@ pub fn distance(icon: Icon, crossed: bool, x: f32, y: f32) -> f32 {
                 path(at, &[along(7.4), along(9.4)])
             })
             .fold(dot(at, (12.0, 12.0), 4.2).abs() - PEN, f32::min),
+        // An ensō: one brush stroke that does not quite close.
+        Icon::Normal => arc(at, (12.0, 12.0), 7.8, (-0.5, 0.87), 2.75),
+        Icon::Saver => (line(at, (7.4, 12.0), (14.6, 12.0), 5.6).abs() - PEN)
+            .min(path(at, &[(21.6, 10.4), (21.6, 13.6)]))
+            .min(path(at, &[(6.6, 10.2), (6.6, 13.8)])),
+        // A feather: the part that two circles share, and its quill.
+        Icon::Feather => {
+            let vane = dot(at, (18.5, 15.5), 11.6).max(dot(at, (8.5, 5.5), 11.6));
+            (vane.abs() - PEN).min(path(at, &[(14.6, 9.4), (3.8, 20.2)]))
+        }
+        // A star with four points.
+        Icon::Ai => path(
+            at,
+            &[
+                (12.0, 2.8),
+                (14.3, 9.7),
+                (21.2, 12.0),
+                (14.3, 14.3),
+                (12.0, 21.2),
+                (9.7, 14.3),
+                (2.8, 12.0),
+                (9.7, 9.7),
+                (12.0, 2.8),
+            ],
+        ),
         Icon::Speaker => {
             let box_part = line(at, (5.0, 10.8), (5.0, 13.2), 1.6);
             // A cone: between two slanted edges, from x = 5 to x = 11.
