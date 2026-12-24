@@ -242,7 +242,7 @@ fn a_model_is_picked_with_what_runs_it() {
         assert!(set.unwrap().is_success());
     };
     star(store, stars);
-    assert_eq!(models::favorites(store), [api.clone()]);
+    assert_eq!(models::favorites(store), std::slice::from_ref(&api));
     let stars = models::star(store, &api);
     star(store, stars);
     assert_eq!(models::favorites(store), []);

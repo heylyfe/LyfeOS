@@ -283,6 +283,25 @@ fn autosave_threshold_triggers_automatically() {
     assert_eq!(app.tab(id).unwrap().autosave_kind, AutosaveKind::Script);
 }
 
+/// The window's timer stops when this is false, so nothing may wait behind it.
+#[test]
+fn timed_work_ends_only_when_the_text_is_kept() {
+    let fs = Arc::new(FakeFs::new());
+    let mut app = test_app(&fs, "/data");
+    let id = app.new_tab();
+    assert!(!app.has_timed_work());
+    app.insert_text(id, "x").unwrap();
+    app.maybe_autosave(id).unwrap();
+    assert!(app.has_timed_work(), "the copy is not due yet");
+    app.set_clock(Some(100_000_000));
+    app.maybe_autosave(id).unwrap();
+    assert!(app.tab(id).unwrap().autosave_file.is_some());
+    assert!(!app.has_timed_work());
+    app.undo(id).unwrap();
+    app.maybe_autosave(id).unwrap();
+    assert!(!app.has_timed_work());
+}
+
 fn text_of(app: &mut notepad::editor::App, index: usize) -> String {
     let id = app.tabs()[index].id;
     app.tab_mut(id).unwrap().buffer.text().unwrap()

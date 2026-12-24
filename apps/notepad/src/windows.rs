@@ -76,6 +76,7 @@ const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_COMMAND: u32 = 0x0111;
 const WM_KEYDOWN: u32 = 0x0100;
 const WM_TIMER: u32 = 0x0113;
+const WM_PAINT: u32 = 0x000F;
 const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 const WM_CTLCOLORSTATIC: u32 = 0x0138;
@@ -123,6 +124,8 @@ const VK_OEM_COMMA: i32 = 0xBC;
 const DEFAULT_GUI_FONT: i32 = 17;
 const TIMER_ID: usize = 1;
 const TIMER_MS: u32 = 400;
+/// The blinking caret.
+const WM_SYSTIMER: u32 = 0x0118;
 const STATUS_HEIGHT: i32 = 24;
 
 #[repr(C)]
@@ -305,6 +308,7 @@ struct UiState {
     brush: HBRUSH,
     edit_brush: HBRUSH,
     edit_wrap: bool,
+    ticking: bool,
 }
 
 /// The thin Win32 front-end.
@@ -417,6 +421,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         brush: background,
         edit_brush: edit_background,
         edit_wrap,
+        ticking: false,
     });
     SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
     if let Some(state) = state_of(hwnd) {
@@ -426,7 +431,6 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         layout(hwnd, state);
     }
     DragAcceptFiles(hwnd, 1);
-    SetTimer(hwnd, TIMER_ID, TIMER_MS, std::ptr::null());
     refresh(hwnd);
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
@@ -443,6 +447,10 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         }
         if result == 0 {
             break;
+        }
+        // The caret may move without a word from the Edit control.
+        if !matches!(msg.message, WM_TIMER | WM_SYSTIMER | WM_PAINT) {
+            tick(hwnd);
         }
         if state_of(hwnd).is_some_and(|state| find::is_dialog_message(state, &msg)) {
             continue;
@@ -572,7 +580,16 @@ unsafe fn state_of(hwnd: HWND) -> Option<&'static mut UiState> {
     }
 }
 
+/// Runs the timer until there is nothing left to do, so that an open Notepad
+/// that nobody touches sleeps. An already running timer keeps its pace.
+unsafe fn tick(hwnd: HWND) {
+    if let Some(state) = state_of(hwnd).filter(|state| !state.ticking) {
+        state.ticking = SetTimer(hwnd, TIMER_ID, TIMER_MS, std::ptr::null()) != 0;
+    }
+}
+
 unsafe fn refresh(hwnd: HWND) {
+    tick(hwnd);
     let Some(state) = state_of(hwnd) else {
         return;
     };
@@ -905,7 +922,7 @@ unsafe extern "system" fn window_proc(
         WM_TIMER => {
             if wparam == TIMER_ID {
                 if let Some(state) = state_of(hwnd).filter(|state| !state.shown.typing_now()) {
-                    typing::sync(state);
+                    let synced = typing::sync(state);
                     let app = &mut *state.app;
                     if let Some(id) = app.active_tab_id() {
                         let _ = app.scan_step(id);
@@ -915,6 +932,10 @@ unsafe extern "system" fn window_proc(
                         let _ = app.maybe_autosave(id);
                     }
                     refresh(hwnd);
+                    if synced && !app.has_timed_work() {
+                        KillTimer(hwnd, TIMER_ID);
+                        state.ticking = false;
+                    }
                 }
             }
             0
@@ -924,6 +945,7 @@ unsafe extern "system" fn window_proc(
                 if lparam as HWND == state.edit {
                     if (wparam >> 16) == EN_CHANGE {
                         state.shown.changed();
+                        tick(hwnd);
                     }
                     return 0;
                 }

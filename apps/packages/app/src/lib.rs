@@ -254,11 +254,85 @@ pub fn uninstall_args(id: &str) -> Vec<String> {
     one_app("uninstall", id)
 }
 
+/// An app that WinGet has a newer version of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Update {
+    pub name: String,
+    /// WinGet cuts long ones and ends them with `…`.
+    pub id: String,
+    pub from: String,
+    pub to: String,
+}
+
+/// Asks WinGet which apps have a newer version. Changes nothing.
+pub fn read_updates(
+    runner: &mut impl CommandRunner,
+    stop: &CancellationToken,
+) -> Result<Vec<Update>, String> {
+    let args = ["upgrade", "--source", "winget", "--disable-interactivity"];
+    let control = CallControl::new(Duration::from_secs(120), stop.clone());
+    let output = runner
+        .run("winget", &args.map(str::to_string), Some(&control))
+        .map_err(|error| format!("WinGet could not look for updates: {error}"))?;
+    // "No installed package found" and "no applicable upgrade".
+    let nothing = [Some(0x8A15_0014_u32 as i32), Some(0x8A15_002B_u32 as i32)];
+    if output.success || nothing.contains(&output.code) {
+        Ok(updates(&output.stdout))
+    } else {
+        Err("WinGet could not look for updates. Try `winget upgrade` in Terminal.".into())
+    }
+}
+
+/// The titles of WinGet's table are in the language of Windows, but the columns
+/// always stand in the same order, so they are found by place.
+fn updates(output: &str) -> Vec<Update> {
+    let lines: Vec<Vec<char>> = output.lines().map(|l| plain(l).chars().collect()).collect();
+    let is_rule = |line: &Vec<char>| line.len() > 9 && line.iter().all(|c| *c == '-');
+    let Some(rule) = lines.iter().position(is_rule).filter(|rule| *rule > 0) else {
+        return Vec::new();
+    };
+    let titles = &lines[rule - 1];
+    let starts: Vec<usize> = (0..titles.len())
+        .filter(|&at| titles[at] != ' ' && (at == 0 || titles[at - 1] == ' '))
+        .collect();
+    if starts.len() < 4 {
+        return Vec::new();
+    }
+    let row = |line: &Vec<char>| {
+        let cell = |column: usize| {
+            let end = starts.get(column + 1).map_or(line.len(), |end| *end);
+            let text: String = line
+                .get(starts[column]..end.min(line.len()))?
+                .iter()
+                .collect();
+            let text = text.trim().to_string();
+            // A sentence below the table has spaces where an app has none.
+            (!text.is_empty() && (column == 0 || column == 2 || !text.contains(' ')))
+                .then_some(text)
+        };
+        Some(Update {
+            name: cell(0)?,
+            id: cell(1)?,
+            from: cell(2)?,
+            to: cell(3)?,
+        })
+    };
+    lines[rule + 1..].iter().map_while(row).collect()
+}
+
+/// Updates everything in WinGet's own window. WinGet leaves out apps that are
+/// pinned and apps whose version it does not know, and says so there.
+pub fn update_all_args() -> Vec<String> {
+    let args = ["upgrade", "--all", "--source", "winget", "--wait"];
+    args.map(str::to_string).into()
+}
+
 fn one_app(what: &str, id: &str) -> Vec<String> {
     let args = [what, "--id", id, "--exact", "--source", "winget", "--wait"];
     args.map(str::to_string).into()
 }
 
+pub mod icons;
 #[cfg(windows)]
 pub mod my_pc;
 #[cfg(windows)]

@@ -9,7 +9,7 @@ About 15 minutes, on the real PC.
 5. Press Get and close WinGet's window halfway. Expect: the page says that it is not on this PC.
 6. On the GitHub tab, open a project and press Download. Expect: the file is in Downloads. Open it. Expect: Windows' usual SmartScreen or Defender check.
 7. Paste a GitHub link in the search box and press Enter. Expect: that project's page.
-8. Press My PC. Expect: the window that saves and restores your apps, as before.
+8. Press My PC. Expect: the window that saves and restores your apps, as before. Each app has its own icon, or its first letter if it has none. If apps have updates, they stand first. Press Update all and then Yes. Expect: WinGet's window updates them, and they are gone from the top of the list after it.
 9. Turn off the internet and open Packages again. Expect: the list still works.
 10. Use only the keyboard: Tab, arrow keys, Enter, Esc. Then do it with Narrator on. Expect: it says each app's name.
 11. Switch Windows between light and dark. Expect: the window follows, scroll bar too.

@@ -3,7 +3,7 @@
 //! picture is copied to the screen in one go.
 
 use super::panel::Mark;
-use super::smooth::mix;
+use super::smooth::{inset, mix};
 use super::wide;
 use crate::ui::{colorref, Metrics, UiTheme};
 use crate::{pets, Rgb};
@@ -399,6 +399,9 @@ impl Canvas {
             right: center.0 + half,
             bottom: center.1 + half,
         };
+        if let Mark::Icon(icon) = mark {
+            return self.icon(icon.handle(), inset(rect, self.px(2)));
+        }
         if let Mark::Pet(pet) = mark {
             let side = self.px(2);
             let start = |middle: i32| middle - pets::SIZE as i32 * side / 2;
@@ -435,7 +438,7 @@ impl Canvas {
                 self.text(&text, rect, font, ink, CENTER);
             }
             // Drawn above, or by the row beside its title.
-            Mark::Pet(_) | Mark::Logo(_) => {}
+            Mark::Pet(_) | Mark::Logo(_) | Mark::Icon(_) => {}
             Mark::Check => lines(&[(-6.0, 0.0), (-2.0, 4.0), (6.0, -4.0)]),
             Mark::Plus => {
                 lines(&[(-6.0, 0.0), (6.0, 0.0)]);

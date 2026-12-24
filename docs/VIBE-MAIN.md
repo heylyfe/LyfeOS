@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #173 | Five upgrades (every app opened on GitHub's Windows, Update all with real icons, Move to a new Windows, network drivers on the stick, PC check-up) and a quieter Notepad | this branch | Yes (after Marie's yes). All checks pass, 25 app windows open on GitHub's Windows. Update all, Move and PC check-up were tried in Wine only; the stick with drivers and a real PC are not tested. |
 | #176 | Set up coding tools in one go, on the Code tab of Packages | this branch | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the page and the installing were tried in Wine only, with a stand-in for WinGet. |
 | #175 | Five performance modes: Normal, Gaming, Saver, Minimal and AI | this branch | Yes (after Marie's yes). Tried in Wine only, which has no power plans. Memory and power savings not measured. |
 | #170 | Choose an engine and a model, a DFlash2 switch, and a look for newer AI engines | this branch | Yes (after Marie's yes). Tried on Linux and in Wine only, with the real llama.cpp and LFM 3. No real Strata, Unsloth or CUDA engine used, DFlash2 not measured on the Radeon. |

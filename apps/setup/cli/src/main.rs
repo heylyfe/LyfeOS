@@ -186,6 +186,17 @@ fn ask_settings(plan: &Plan, option: &str) -> Option<bool> {
     Some(settings.arg(option).status().ok()?.success())
 }
 
+/// On a new Windows: Recovery looks for the person's things on the other drives,
+/// and opens its window only when they are there.
+fn offer_things(plan: &Plan) {
+    let recovery = plan.units.iter().find(|u| u.name == "recovery");
+    let folder = recovery.and_then(|u| u.entry.as_ref()?.parent());
+    if let Some(Ok(exe)) = folder.map(setup_launcher::resolve) {
+        // Without it the button in Recovery still does the same.
+        let _ = std::process::Command::new(exe).arg("offer").spawn();
+    }
+}
+
 /// Draws the progress bar. `false` cancels.
 fn show_progress(p: &setup::Progress) -> bool {
     let verb = match p.phase {
@@ -494,6 +505,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     self.lighter_windows(&plan, &prefs.language, args.fresh);
                 }
                 if args.fresh {
+                    offer_things(&plan);
                     self.start_with_windows(&cat, &plan)?;
                 }
                 self.offer_launch(&plan, args.launch);
