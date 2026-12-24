@@ -4,7 +4,9 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::wide;
-use session_core::{ask, run, watch, Ask, Config, Dwell, Event, Reply, Running, Stopped};
+use session_core::{
+    ask, run, watch, Ask, Config, Dwell, Event, Performance, Reply, Running, Stopped,
+};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -101,6 +103,7 @@ fn config(folder: &Path, pipe: &str) -> Config {
     Config {
         pipe: pipe.into(),
         settings_file: folder.join("Settings/config.json"),
+        undo_file: folder.join("Session/mode-undo.json"),
         install_root: folder.join("Programs"),
         own_folder: folder.to_path_buf(),
         dwell: Dwell::default(),
@@ -326,5 +329,32 @@ fn a_full_screen_game_and_the_switch_reach_every_app() {
     let gaming = std::iter::repeat_with(|| next(&events))
         .find(|event| matches!(event, Event::Gaming { .. }));
     assert_eq!(gaming, Some(Event::Gaming { on: true }));
+    test.stop();
+}
+
+/// "AI" and "Gaming" leave Windows' own settings alone, so this is safe on a
+/// PC that is in use.
+#[test]
+fn a_performance_mode_reaches_every_app() {
+    let test = Test::start("performance");
+    let events = test.events();
+    let hears = |wanted: Event| {
+        let mut news = std::iter::repeat_with(|| next(&events));
+        assert!(news.any(|event| event == wanted));
+    };
+    let ai = Event::Performance {
+        mode: Performance::Ai,
+    };
+    test.save(r#"{"performance.mode":{"type":"string","value":"ai"}}"#);
+    hears(ai.clone());
+    assert_eq!(next(&test.events()), ai);
+    let status = ask(&test.pipe, Ask::Status).unwrap();
+    let mode = Performance::Ai;
+    assert!(matches!(status, Reply::Status { performance, .. } if performance == mode));
+
+    test.save(r#"{"performance.mode":{"type":"string","value":"gaming"}}"#);
+    hears(Event::Gaming { on: true });
+    test.save("{}");
+    hears(Event::Gaming { on: false });
     test.stop();
 }

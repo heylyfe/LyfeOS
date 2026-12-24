@@ -4,11 +4,15 @@
 use crate::letter::{self, Letter};
 use crate::write::Outgoing;
 use crate::{Mail, Mailbox, Outcome, Problem};
+use session_core::Performance;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(5 * 60);
+/// The mode "Saver" looks every half hour: one time in six.
+const SAVER: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ask {
@@ -52,6 +56,12 @@ fn answer(mailbox: &mut dyn Mailbox, ask: &Ask) -> Outcome<News> {
         }
         Ask::Send(letter) => News::Sent(mailbox.send(letter)?),
     })
+}
+
+/// Whether to leave out this look. `looks` counts them for one account.
+pub fn skips(mode: Performance, looks: &AtomicU32) -> bool {
+    let look = looks.fetch_add(1, Ordering::Relaxed) + 1;
+    mode == Performance::Saver && look % SAVER != 0
 }
 
 /// Drop the sender to stop the thread. While `quiet` says so, there is only
@@ -119,6 +129,14 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
+
+    #[test]
+    fn saver_looks_one_time_in_six_and_the_others_every_time() {
+        let looks = AtomicU32::new(0);
+        let count = |mode| (0..12).filter(|_| !skips(mode, &looks)).count();
+        assert_eq!(count(Performance::Saver), 2);
+        assert_eq!(count(Performance::Normal), 12);
+    }
 
     struct Fake {
         works: bool,
