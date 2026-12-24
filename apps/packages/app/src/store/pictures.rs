@@ -73,6 +73,38 @@ const MORE: &[(&str, &str)] = &[
         "ppy.osu",
         "https://raw.githubusercontent.com/ppy/osu/master/assets/lazer.png",
     ),
+    (
+        "Git.Git",
+        "https://avatars.githubusercontent.com/u/18133?v=4&s=160",
+    ),
+    (
+        "Anthropic.ClaudeCode",
+        "https://avatars.githubusercontent.com/u/76263028?v=4&s=160",
+    ),
+    (
+        "OpenAI.Codex",
+        "https://avatars.githubusercontent.com/u/14957082?v=4&s=160",
+    ),
+    (
+        "MistralAI.MistralVibe",
+        "https://avatars.githubusercontent.com/u/132372032?v=4&s=160",
+    ),
+    (
+        "Microsoft.DotNet.SDK.10",
+        "https://avatars.githubusercontent.com/u/9141961?v=4&s=160",
+    ),
+    (
+        "Unity.UnityHub",
+        "https://avatars.githubusercontent.com/u/426196?v=4&s=160",
+    ),
+    (
+        "Anysphere.Cursor",
+        "https://avatars.githubusercontent.com/u/126759922?v=4&s=160",
+    ),
+    (
+        "GitHub.cli",
+        "https://avatars.githubusercontent.com/u/9919?v=4&s=160",
+    ),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
