@@ -2,7 +2,7 @@
 
 Use this runbook on the owner’s Windows 11 PC. It is intentionally copy/paste oriented. The benchmark is read-only with respect to package installation: it never runs a real install, upgrade, or uninstall. WinGet reads can still refresh WinGet’s own source cache, and the optional index step uses an owner-supplied extracted copy; those side effects are called out below.
 
-Do not run these commands on `main`, do not merge any PR, and do not run them against the JARVIS branches. Use the draft PR branch `vibe/packages-performance-deep-dive-c2378f` or the exact commit supplied with the PR.
+Do not run these commands on `main`, do not merge any PR, and do not run them against the JARVIS branches. Use `vibe/main`.
 
 ## 1. Record the environment and stop conditions
 
@@ -10,7 +10,7 @@ Open a **non-elevated** Windows PowerShell. COM activation and installer behavio
 
 ```powershell
 Set-Location C:\LyfeOS
-git checkout vibe/packages-performance-deep-dive-c2378f
+git checkout vibe/main
 git status --short
 git rev-parse HEAD
 $PSVersionTable.PSVersion

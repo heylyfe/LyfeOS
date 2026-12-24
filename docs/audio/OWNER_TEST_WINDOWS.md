@@ -16,7 +16,7 @@ Status: **not run by the agent**. The library and `audio-probe` example are comp
 Open a standard PowerShell terminal in the repository root. These commands detach at the fetched PR head and do not modify `main`:
 
 ```powershell
-git fetch origin vibe/audio-core-a34902
+git fetch origin vibe/main
 git switch --detach FETCH_HEAD
 cd apps/audio
 rustup target list --installed

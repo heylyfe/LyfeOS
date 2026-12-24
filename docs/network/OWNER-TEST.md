@@ -25,7 +25,7 @@ Status: **not yet run on a physical Windows PC**. Nothing in the Network window 
 From the repository root in PowerShell:
 
 ```powershell
-git fetch origin vibe/network-window-eaeeaa
+git fetch origin vibe/main
 git checkout -b network-window-owner-test FETCH_HEAD
 rustup show active-toolchain
 cargo fmt --manifest-path apps/network/Cargo.toml -- --check
@@ -124,7 +124,7 @@ Redacted notes/attachment: NOT RUN
 From the repository root in PowerShell:
 
 ```powershell
-git fetch origin vibe/network-history-9016cf
+git fetch origin vibe/main
 git checkout -b network-owner-test FETCH_HEAD
 rustup show active-toolchain
 ```

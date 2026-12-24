@@ -348,3 +348,9 @@ The commands in `crates/ai-cli` for known programs come from the [ACP registry](
 - [lymvista/DeskDive](https://github.com/lymvista/DeskDive), commit `4f8e3b269b7191dd29cfc991b785b59f01165dcf` (v0.4.2), MIT OR Apache-2.0, Copyright (c) 2026 DeskDive contributors, has a NOTICE.
 
 No code, art or text was copied, so there is no notice to carry. Whoever copies code from them later must keep their licence, copyright and NOTICE. Integrated as ideas in Echo rather than forked, because Echo already has the safety gate. What was taken: [VOICE-CONTROL.md](desktop-agent/VOICE-CONTROL.md#open-source-projects-like-it).
+
+## Index
+
+- Monitor: [Argus v0.9.1 integration audit](monitor/ARGUS_AUDIT.md) - Ray-lea/Argus, AGPL-3.0-or-later.
+- Monitor: [Argus tray and graph integration](monitor/TRAY_INTEGRATION.md) - native tray inventory and companion contingency.
+- Monitor: [Argus fork candidate](monitor/FORK_CANDIDATE.md) - modifications, AGPL obligations and validation.

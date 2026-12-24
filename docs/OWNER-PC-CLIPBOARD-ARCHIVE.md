@@ -17,8 +17,8 @@ cd D:\LyfeOS
 rustc --version
 git status --short
 git fetch origin
-git checkout vibe/polish-clipboard-archive-64f74d
-git pull --ff-only origin vibe/polish-clipboard-archive-64f74d
+git checkout vibe/main
+git pull --ff-only origin vibe/main
 ```
 
 Stop if `git status --short` showed changes that are not yours to lose. Do not

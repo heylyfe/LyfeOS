@@ -16,8 +16,8 @@ cd D:\LyfeOS
 rustc --version
 git status --short
 git fetch origin
-git checkout vibe/notepad-followups-5b1843
-git pull --ff-only origin vibe/notepad-followups-5b1843
+git checkout vibe/main
+git pull --ff-only origin vibe/main
 ```
 
 Stop if the status output contains changes you need to preserve. Do not reset or

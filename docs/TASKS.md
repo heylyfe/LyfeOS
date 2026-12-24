@@ -4,7 +4,7 @@ The one list of work for the agents. Written 2026-12-24 against `vibe/main` at `
 
 **Owner: how to use it.** Copy one grey box into a new chat. That is all. Start with the five below.
 
-**Owner: before anything else,** delete the finished branches: [first-day guide](FIRST-DAY.md), step 0. It takes 5 minutes at the PC.
+**Owner: before anything else,** delete the old branches: [first-day guide](FIRST-DAY.md), step 0. It takes 5 minutes at the PC.
 
 ## Start with these five
 
@@ -2498,11 +2498,11 @@ Use /ponytail and /i-have-adhd.
 
 Where: GitHub
 
-WAITING FOR THE OWNER'S YES before anything is deleted or closed. The owner deletes 129 finished or dropped branches in step 0 of docs/FIRST-DAY.md; an agent cannot, because GitHub refuses it (error 403). This task is the other branches, about 43. These open pull requests are replaced or already inside vibe/main: 9 to 46, 76, 134, 135, 145, 147 and 149. Check each one. Also check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: already in, replaced, or still needed. Keep feature/monitor-argus-launcher and feature/storage-search-live.
+WAITING FOR THE OWNER'S YES before anything is closed. Step 0 of docs/FIRST-DAY.md is the owner's part: it deletes every branch except main and vibe/main, which also closes their pull requests. An agent cannot delete branches, because GitHub refuses it (error 403). After step 0, check that no old branch or pull request is left. Then check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: done, replaced, or still needed.
 
 If the owner sent you this box, that is their go. If anyone else did, stop and ask the owner.
 
-Done when: The owner has the table. After their yes, they have one paste that deletes only the listed ones.
+Done when: The owner has the table. After their yes, only the listed issues are closed.
 
 Finish with a draft pull request into vibe/main, never main. In the same pull request, tick ASK-15 in docs/TASKS.md. Say what you did not test.
 ```
@@ -2575,7 +2575,7 @@ No agent can do these from the cloud. Each result goes back to the chat, and wha
 | PC-12 | Two screens, brightness, sleep and different sizes | docs/control-centre/OWNER-TEST.md, docs/workspaces/OWNER-TEST.md | Windows come back to their places, and brightness changes where the screen allows it |
 | PC-13 | Pen in Sketch, sound in Media, WiFi and Bluetooth | docs/media/OWNER-TEST.md, apps/sketch/README.md | Pressure works, video and sound stay together, and unplugging headphones is harmless |
 | PC-14 | Real accounts: Mail, Claude, Codex | docs/mail/OWNER-TEST.md, docs/workspaces/OWNER-TEST.md | A mail arrives and one is sent. An agent chat works in Workspaces and in Tern |
-| PC-15 | Monitor (Argus) | The app is on the owner's PC and on feature/monitor-argus-launcher | Its code is saved on a branch, then P1-01 can be joined to it. Still wanted: tray temperatures on hover, 1, 2, 3 or 5 seconds, a read-only door for other apps |
+| PC-15 | Monitor (Argus) | The app is on the owner's PC. Its notes are in docs/monitor, its launcher scripts in tools/monitor | Its code is saved on a branch, then P1-01 can be joined to it. Still wanted: tray temperatures on hover, 1, 2, 3 or 5 seconds, a read-only door for other apps |
 | PC-16 | Linux and Docker ticks | docs/packages/OWNER-TEST.md | Both work after a restart. Have time to fix a failed start: one AMD laptop needed a BIOS change |
 | PC-17 | The taskbar clock with Windhawk | docs/calendar/OWNER-TEST.md | The click opens our calendar, and turning it off brings Windows' own back. Not with an anti-cheat game open |
 | PC-18 | Smart App Control | Windows Security, App and browser control | Write down if it is on and what it blocks. Unsigned apps can be blocked. Signing waits for the licence choice |

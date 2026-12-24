@@ -1,6 +1,6 @@
 # Windows owner test checklist
 
-Applies to draft PR [#39](https://github.com/heylyfe/LyfeOS/pull/39), branch `vibe/automation-workers-d8da91`. Do not check out or update `main`.
+Written for PR [#39](https://github.com/heylyfe/LyfeOS/pull/39), now in `vibe/main`. Do not check out or update `main`.
 
 ## Safety and prerequisites
 
@@ -12,9 +12,9 @@ Applies to draft PR [#39](https://github.com/heylyfe/LyfeOS/pull/39), branch `vi
 
 ```powershell
 git status --short --branch
-git fetch origin vibe/automation-workers-d8da91
-git checkout vibe/automation-workers-d8da91
-git pull --ff-only origin vibe/automation-workers-d8da91
+git fetch origin vibe/main
+git checkout vibe/main
+git pull --ff-only origin vibe/main
 rustup default stable
 rustup component add clippy rustfmt
 rustc -vV
@@ -23,7 +23,7 @@ cd apps\automation
 
 Expected:
 
-- Git reports `vibe/automation-workers-d8da91`, not `main`, and no unexpected local changes.
+- Git reports `vibe/main`, not `main`, and no unexpected local changes.
 - `rustc -vV` reports `host: x86_64-pc-windows-msvc`.
 - No elevation prompt or Windows security setting change occurs.
 
@@ -94,7 +94,7 @@ Expected:
 
 - The second SHA-256 hash exactly matches the first.
 - The temporary file and environment variable are removed.
-- Git still reports only `vibe/automation-workers-d8da91` with no test-generated repository changes.
+- Git still reports only `vibe/main` with no test-generated repository changes.
 
 ## 5. Record the result
 

@@ -305,7 +305,7 @@ This research branch is based on `main` and does not contain the target applicat
 ```powershell
 $source = 'D:\LyfeOS\private\LyfeOS'
 $repo = 'D:\LyfeOS\build\storage-search-live-dc87098'
-git -C $source fetch origin main feature/storage-search-live
+git -C $source fetch origin main vibe/main
 git -C $source worktree add --detach $repo dc87098424b7d6dec372543bfd3df34c0000c868
 ```
 
