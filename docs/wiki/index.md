@@ -24,6 +24,7 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 - [Decision 0007: owner answers, 2026-12-22](decisions/0007-owner-answers-2026-12-22.md): phases, base colours, Search phase, upstream names, feed name.
 - [Decision 0008: app replacements](decisions/0008-app-replacements.md): what is built, integrated or skipped.
 - [Decision 0009: Session, the per-user system layer](decisions/0009-session.md): how the apps are connected, and why it is not a service.
+- [Decision 0010: LyfeOS as an OS is a changed Windows stick](decisions/0010-os-stick.md): what the stick changes and keeps.
 - [Architecture (proposed)](entities/architecture.md), [ASCII and startup](entities/ascii-and-startup.md), [storage and caps](entities/storage-and-caps.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
 - [Repo documents map](relationships/repo-docs-map.md): how the owner documents relate to each other.

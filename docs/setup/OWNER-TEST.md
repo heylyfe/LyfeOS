@@ -106,4 +106,16 @@ First make a restore point (Start, "Create a restore point"), and copy anything 
 11. Turn off **Store apps run in the background**, sign out and in, and look in Task Manager after ten minutes. Write down which Store apps still run, and whether WhatsApp or Phone Link still show messages.
 12. After the next big Windows update, open **Privacy**. Write down what Windows turned back on.
 
+## Part I: the LyfeOS stick (about 2 hours, mostly waiting)
+
+**This erases a drive.** Use a spare SSD, with every other drive unplugged. Do not use your everyday Windows drive for this.
+
+1. Run `scripts\build-release.ps1 -Version 0.1.0`, unzip `LyfeOS-0.1.0.zip` somewhere else and follow [USB.md](USB.md). Write down how long **Make LyfeOS stick** takes and both sizes it prints.
+2. Leave Secure Boot and the TPM on. Expect the PC to start from the stick, and Windows Setup to ask for the drive.
+3. After the sign-in expect the flower, the questions, then the installation with no other question and no permission prompt.
+4. Restart. Expect Session, Helper and Launcher to run, and Ctrl+Space to open Launcher.
+5. Look for Copilot, Widgets, Teams and Solitaire in Start. Expect none, also an hour later with internet.
+6. Do Part H steps 3 to 6. In Settings, System, **Activation** must say active, and Windows Security must be green.
+7. Settings, System, **Recovery**, **Restart now** must open the blue repair menu.
+
 Report back: the step number and the first error line for anything that failed.

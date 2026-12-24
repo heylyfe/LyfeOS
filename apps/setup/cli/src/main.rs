@@ -29,11 +29,16 @@ LyfeOS Setup
   setup list
 
   --yes          do not ask before changing anything
+  --fresh        install on a new PC made with the LyfeOS USB stick: the
+                 welcome questions, then everything (docs/setup/USB.md)
   --from <dir>   install media (default: the folder setup.exe is in)
   --plain        no animation on the welcome screen
 
 Your data and files you put in app folders are kept unless you use
 --remove-folder. Only turning off Windows tracking needs admin rights.";
+
+/// What `--fresh` starts with Windows. Settings > Apps can switch each one off.
+const FRESH_STARTUP: [&str; 3] = ["session", "helper", "launcher"];
 
 /// Set by Ctrl+C: an install in progress is rolled back cleanly.
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -55,6 +60,7 @@ struct Args {
     launch: bool,
     clean: bool,
     plain: bool,
+    fresh: bool,
     minutes: Option<u64>,
     from: Option<PathBuf>,
     /// Running from a %TEMP% copy so Setup can remove its own files.
@@ -76,6 +82,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             "--launch" => out.launch = true,
             "--clean" => out.clean = true,
             "--plain" => out.plain = true,
+            "--fresh" => out.fresh = true,
             "--temp-copy" => out.temp_copy = true,
             "--from" => out.from = Some(args.next().ok_or("--from needs a folder")?.into()),
             "--minutes" => {
@@ -426,6 +433,8 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     let installed = self.components().map_err(s)?;
                     if installed.is_empty() {
                         prefs = self.welcome();
+                        // The person chose LyfeOS when they made the stick.
+                        self.ui.yes |= args.fresh;
                     } else if !self.ui.yes {
                         // A newer pack: offer its updates first, on one screen.
                         self.update_all(&[], true)?;
@@ -482,7 +491,10 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                         self.ui.say(format!("Could not save your companion: {e}"));
                     }
                     self.flower_at_next_sign_in(&plan);
-                    self.lighter_windows(&plan, &prefs.language);
+                    self.lighter_windows(&plan, &prefs.language, args.fresh);
+                }
+                if args.fresh {
+                    self.start_with_windows(&cat, &plan)?;
                 }
                 self.offer_launch(&plan, args.launch);
                 Ok(true)
@@ -799,7 +811,7 @@ impl<H: Host, R: Releases> App<'_, H, R> {
     }
 
     /// After the first install only. Settings does the work and can undo it.
-    fn lighter_windows(&mut self, plan: &Plan, language: &str) {
+    fn lighter_windows(&mut self, plan: &Plan, language: &str, fresh: bool) {
         if !plan.units.iter().any(|u| u.name == "settings") {
             return;
         }
@@ -877,12 +889,33 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                 ),
             ),
         ] {
+            // A new PC has no other browser yet, and Edge must stay until then.
+            if fresh && option == "--no-edge" {
+                continue;
+            }
             self.ui.say(about);
             if self.ui.confirm(question, true) {
                 let worked = ask_settings(plan, option) == Some(true);
                 self.ui.say(if worked { done } else { failed });
             }
         }
+    }
+
+    /// On a new PC the parts that hold LyfeOS together start at each sign-in.
+    fn start_with_windows(&mut self, cat: &Catalogue, plan: &Plan) -> Result<(), String> {
+        for id in FRESH_STARTUP {
+            if !plan.units.iter().any(|u| u.name == id) {
+                continue;
+            }
+            let on = self
+                .setup
+                .plan_features(cat, id, &["startup"], &[])
+                .map_err(|e| e.to_string())?;
+            self.go(&on)?;
+        }
+        self.ui
+            .say("LyfeOS is ready. Restart once, and it starts with Windows from then on.");
+        Ok(())
     }
 
     fn offer_launch(&mut self, plan: &Plan, launch: bool) {
@@ -1159,11 +1192,21 @@ mod tests {
         );
         // A component called "list" after the command is an app, not a command.
         assert_eq!(p("install list").apps, ["list"]);
+        assert!(p("install --fresh").fresh && !p("install --fresh").yes);
         let a = p("try notepad --minutes 5");
         assert_eq!((a.command.as_str(), a.minutes), ("try", Some(5)));
         assert!(parse(["try", "--minutes", "0"].map(String::from)).is_err());
         assert!(parse(["--bogus".to_string()]).is_err());
         assert!(parse(["features".to_string()]).is_err());
+    }
+
+    #[test]
+    fn a_new_pc_starts_only_apps_that_can_start_with_windows() {
+        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for id in FRESH_STARTUP {
+            let text = std::fs::read_to_string(apps.join(id).join("setup-component.json"));
+            assert!(text.unwrap().contains(r#""id": "startup""#), "{id}");
+        }
     }
 
     #[test]
