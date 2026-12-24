@@ -6,6 +6,7 @@ use crate::takeover::{StartWatch, Watch};
 use crate::talk::DONE;
 use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
+use crate::waits::{self, Waits};
 use crate::{
     check_parsed, Checked, PlanContext, PlanDirective, Planner, PlannerCancellation, PlannerConfig,
 };
@@ -16,7 +17,7 @@ use freefall_client_core::protocol::{self, ev, Mode as ClientMode, NackScope};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_gate::Rules;
 use freefall_lines::elements::ElementStore;
-use freefall_lines::{Command, LineParser, Parsed};
+use freefall_lines::{parse_line, Command, LineParser, Parsed};
 use jarvis_pill::{EchoEvent, EchoMode};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -48,6 +49,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
 /// How long a plan waits for the person to let go of the talk key.
 const EARLY: Duration = Duration::from_secs(10);
+/// How long a task whose first step already ran waits for the rest.
+const AHEAD: Duration = Duration::from_secs(30);
+/// How long a task waits for something to show on the screen.
+const WAITS: Duration = Duration::from_secs(60 * 60);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 static NEXT_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -176,7 +181,8 @@ impl SessionHandle {
     }
 
     /// Makes the plan for a task that is probably about to come. It only runs
-    /// if `run_task` then gets the same words on the same screen.
+    /// if `run_task` then gets the same words on the same screen. When the words
+    /// begin with opening something and go on, that opens now.
     pub fn prepare(&self, text: &str) -> Result<Value, String> {
         self.ask(text, crate::Mode::Drive, Ask::Prepare)
     }
@@ -617,6 +623,10 @@ const OFFER: Duration = Duration::from_secs(20);
 
 struct Task {
     id: u64,
+    /// Its first step runs while the person still says the rest.
+    ahead: Option<Ahead>,
+    /// What it waits for before it starts, and leaves the mouse alone.
+    waits: Option<Waits>,
     /// Only in Drive, where Echo uses the person's own mouse.
     watch: Option<Watch>,
     /// Clicking Yes moves the mouse too: until then it does not count.
@@ -656,6 +666,12 @@ struct Task {
     needs_input: bool,
     records: Vec<RecordedStep>,
     macroable: bool,
+}
+
+struct Ahead {
+    /// The line for that step.
+    line: String,
+    heard: Instant,
 }
 
 /// The person took the mouse or talks. The task waits for the Continue button
@@ -701,6 +717,8 @@ struct Extra {
     history: Vec<String>,
     fixed: Option<String>,
     agent: Option<String>,
+    /// The line of a first step to run before the rest is said.
+    ahead: Option<String>,
 }
 
 impl<T: Transport> Session<T> {
@@ -832,6 +850,17 @@ impl<T: Transport> Session<T> {
             self.poll_pause()?;
             if self.early.as_ref().is_some_and(|e| e.at.elapsed() > EARLY) {
                 let _ = self.drop_early();
+            }
+            let ahead = self.task.as_ref().and_then(|task| task.ahead.as_ref());
+            if ahead.is_some_and(|ahead| ahead.heard.elapsed() > AHEAD) {
+                self.finish_task("done", None)?;
+            }
+            let waits = self.task.as_ref().and_then(|task| task.waits.as_ref());
+            if waits.is_some_and(|waits| waits.since.elapsed() > WAITS) {
+                let late =
+                    "I waited an hour and it did not happen. Ask again if you still want it.";
+                self.say(late)?;
+                self.finish_needs_input(late.into())?;
             }
             match self.transport.recv(POLL_INTERVAL) {
                 Ok(Some(Incoming::Text(text))) => {
@@ -1023,13 +1052,28 @@ impl<T: Transport> Session<T> {
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
         }
-        if self.task.as_ref().is_some_and(|task| task.paused.is_some()) {
+        if self
+            .task
+            .as_ref()
+            .is_some_and(|task| task.paused.is_some() || task.waits.is_some())
+        {
             self.finish_task("stopped", Some("a new task came".into()))?;
+        }
+        if self.task.as_ref().is_some_and(|task| task.ahead.is_some()) {
+            if self.say_rest(text)? {
+                return Ok(self.describe_task());
+            }
+            self.finish_task("done", None)?;
         }
         if self.task.is_some() {
             return Err("Echo is already running a task".into());
         }
         let plain = extra.agent.is_none() && extra.fixed.is_none() && extra.history.is_empty();
+        let awaited = waits::request(text).filter(|_| plain);
+        let waits = match &awaited {
+            Some((what, _)) => Some(Waits::new(what).ok_or(waits::CANNOT)?),
+            None => None,
+        };
         let screen = self.make_context(1, &[]);
         let early = self
             .early
@@ -1049,7 +1093,14 @@ impl<T: Transport> Session<T> {
             None if crate::undo::is_request(text) => self.undo_lines(),
             fixed => fixed,
         };
-        let watch = self.watch_mouse()?;
+        let fixed = match &awaited {
+            Some((what, then)) if then.is_empty() => Some(happened(what)),
+            _ => fixed,
+        };
+        let watch = match waits {
+            Some(_) => None,
+            None => self.watch_mouse()?,
+        };
         if early.is_none() {
             self.task_id += 1;
         }
@@ -1057,20 +1108,19 @@ impl<T: Transport> Session<T> {
         let own = if extra.agent.is_some() { "" } else { text };
         self.gate = LineGate::for_task(own, self.gate.app_focus.take());
         let id = early.unwrap_or(self.task_id);
-        let title = text
-            .lines()
-            .next()
-            .unwrap_or("")
-            .chars()
-            .take(80)
-            .collect::<String>();
+        let title = title(text);
         self.task = Some(Task {
             id,
+            ahead: extra.ahead.clone().map(|line| Ahead {
+                line,
+                heard: Instant::now(),
+            }),
             watch,
             watch_from: Instant::now(),
             paused: None,
-            text: text.to_string(),
+            text: awaited.map_or(text.to_string(), |(_, then)| then),
             fixed,
+            waits,
             agent: extra.agent.clone(),
             running: None,
             done: Vec::new(),
@@ -1096,12 +1146,24 @@ impl<T: Transport> Session<T> {
             records: Vec::new(),
             macroable: true,
         });
+        if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
+            self.send_task_update("paused", Some("watching the screen".into()))?;
+            self.set_label("Watching the screen", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Watching);
+            let watching = self.describe_task();
+            self.check_waits()?;
+            return Ok(watching);
+        }
         self.send_task_update("running", None)?;
         self.acting_label()?;
         let running = self.describe_task();
-        let begun = match extra.agent {
-            Some(name) => self.ask_for_agent(&name),
-            None => self.begin_planning(),
+        let begun = match (extra.agent, extra.ahead) {
+            (Some(name), _) => self.ask_for_agent(&name),
+            (_, Some(line)) => {
+                self.enqueue_line(&line);
+                self.drive_queue()
+            }
+            _ => self.begin_planning(),
         };
         if let Err(error) = begun {
             let _ = self.finish_needs_input(error.clone());
@@ -1115,12 +1177,43 @@ impl<T: Transport> Session<T> {
             json!({
                 "task_id": task.id,
                 "title": task.title,
-                "state": "running",
+                "state": if task.waits.is_some() { "paused" } else { "running" },
                 "notes": [],
                 "origin": "model",
                 "outcome": Value::Null,
             })
         })
+    }
+
+    /// Starts the task once what it waits for shows on the screen.
+    fn check_waits(&mut self) -> Result<(), String> {
+        let context = self.make_context(1, &[]);
+        let Some(waits) = self.task.as_mut().and_then(|task| task.waits.as_mut()) else {
+            return Ok(());
+        };
+        let Some(table) = &context.elements else {
+            return Ok(());
+        };
+        let window = window_id(context.frame_window.as_deref().unwrap_or_default()).join(":");
+        if !waits.look(&window, &crate::small::items(table, usize::MAX)) {
+            return Ok(());
+        }
+        let watch = match self.watch_mouse() {
+            Ok(watch) => watch,
+            Err(error) => {
+                self.say(&error)?;
+                return self.finish_needs_input(error);
+            }
+        };
+        if let Some(task) = self.task.as_mut() {
+            task.waits = None;
+            task.watch = watch;
+            task.watch_from = Instant::now();
+            task.started = Instant::now();
+        }
+        self.send_task_update("running", None)?;
+        self.acting_label()?;
+        self.begin_planning()
     }
 
     /// Nothing is planned or done before the person says yes on the screen.
@@ -1162,14 +1255,103 @@ impl<T: Transport> Session<T> {
         None
     }
 
-    /// Stops for as long as the person talks.
+    /// The line that opens what `step` names, if it may run without a question.
+    fn opening(&mut self, step: &str) -> Option<String> {
+        let context = self.make_context(1, &[]);
+        let directive = self.planner.as_mut()?.local_directive(step, &context);
+        let line = directive.ok()??.lines.lines().next()?.to_string();
+        let checked = crate::check_lines_with_context(&line, Some(&context));
+        let Some(Parsed::Command(command)) = parse_line(&line, None, None, 0, None, true) else {
+            return None;
+        };
+        (command.verb == "open"
+            && checked.len() == 1
+            && checked[0].verdict == "allow"
+            && LineGate::for_task(step, None)
+                .check(&command, None)
+                .is_none())
+        .then_some(line)
+    }
+
+    /// "Open Notepad and ...": opens it while the person says what comes next.
+    /// Only opening: that is clear without a model and does no harm if the
+    /// person changes their mind.
+    fn start_ahead(&mut self, text: &str) -> Result<bool, String> {
+        // In Background it may not leave its own app.
+        let step = crate::phrases::first_step(text).filter(|_| self.mode == ClientMode::Drive);
+        let Some((step, _)) = step else {
+            return Ok(false);
+        };
+        let Some(line) = self.opening(&step) else {
+            return Ok(false);
+        };
+        let extra = Extra {
+            ahead: Some(line),
+            ..Extra::default()
+        };
+        self.begin_task_with(&step, extra).map(|_| true)
+    }
+
+    /// The whole request is there: goes on after the step that already ran.
+    /// False when it begins with something else.
+    fn say_rest(&mut self, text: &str) -> Result<bool, String> {
+        let (step, rest) =
+            crate::phrases::first_step(text).unwrap_or_else(|| (text.into(), String::new()));
+        let line = self.opening(&step);
+        let Some(task) = self
+            .task
+            .as_mut()
+            .filter(|task| task.ahead.as_ref().map(|ahead| &ahead.line) == line.as_ref())
+        else {
+            return Ok(false);
+        };
+        task.ahead = None;
+        task.started = Instant::now();
+        task.title = title(text);
+        self.gate = LineGate::for_task(text, self.gate.app_focus.take());
+        if rest.is_empty() {
+            self.enqueue_line("done \"\"");
+            self.drive_queue()?;
+            return Ok(true);
+        }
+        // "Open Notepad, no wait, open Paint."
+        let rest = correction(&rest).unwrap_or(rest);
+        if crate::instant::is_command(&rest) {
+            task.text = rest;
+        } else {
+            task.text = text.into();
+            task.history
+                .push(format!("{DONE}{}", line.unwrap_or_default()));
+        }
+        self.look_again()?;
+        Ok(true)
+    }
+
+    /// Puts a line of our own in the queue.
+    fn enqueue_line(&mut self, line: &str) {
+        let parsed = parse_line(line, None, None, 0, None, true);
+        let rules = Rules::new(freefall_gate::Platform::Windows);
+        self.enqueue(
+            parsed.into_iter().collect(),
+            &rules,
+            &PlannedChunk::default(),
+        );
+    }
+
     /// Starts planning before the task exists. Null when that is not possible.
     fn prepare(&mut self, text: &str) -> Result<Value, String> {
         let text = text.trim();
+        if let Some(ahead) = self.task.as_mut().and_then(|task| task.ahead.as_mut()) {
+            ahead.heard = Instant::now();
+            return Ok(json!({ "started": true }));
+        }
         if self.task.is_some() || text.is_empty() || crate::undo::is_request(text) {
             return Ok(Value::Null);
         }
         self.drop_early()?;
+        if self.start_ahead(text)? {
+            return Ok(json!({ "started": true }));
+        }
         // A picture model cannot be stopped halfway, so a guess could delay the real task.
         if self.vision.is_some()
             || !self
@@ -1211,7 +1393,12 @@ impl<T: Transport> Session<T> {
         self.planner_stream = Some(planning.stream);
     }
 
+    /// Stops for as long as the person talks.
     fn hold(&mut self) -> Result<Value, String> {
+        // It does nothing yet, so it can go on watching.
+        if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
+            return Ok(json!({ "held": true }));
+        }
         self.pause(TALKING)?;
         if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
             pause.offer = Some(Instant::now() + LISTENING);
@@ -1225,6 +1412,9 @@ impl<T: Transport> Session<T> {
     fn change(&mut self, said: &str) -> Result<Value, String> {
         let said = said.trim();
         if said.is_empty() {
+            if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
+                return Ok(self.describe_task());
+            }
             let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
                 return Ok(Value::Null);
             };
@@ -1235,6 +1425,14 @@ impl<T: Transport> Session<T> {
         if let Some(rest) = correction(said).filter(|rest| crate::instant::is_command(rest)) {
             self.pause(TALKING)?;
             return self.begin_task(&rest);
+        }
+        if let Some(task) = self.task.as_mut().filter(|task| task.waits.is_some()) {
+            task.fixed = None;
+            task.text = match task.text.as_str() {
+                "" => correction(said).unwrap_or_else(|| said.into()),
+                text => format!("{text}{CHANGED}{said}"),
+            };
+            return Ok(self.describe_task());
         }
         self.pause(TALKING)?;
         if let Some(task) = self.task.as_mut() {
@@ -1339,13 +1537,14 @@ impl<T: Transport> Session<T> {
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
-        if task.paused.is_some() {
+        if task.paused.is_some() || task.waits.is_some() {
             return Ok(());
         }
         // Half a macro cannot be picked up: its next step may not fit the screen.
         if !matches!(self.mode, ClientMode::Drive | ClientMode::Background)
             || crate::speed::macro_request(&task.text).is_some()
             || task.fixed.is_some()
+            || task.ahead.is_some()
         {
             return self.finish_task("stopped", Some(why.into()));
         }
@@ -2085,7 +2284,11 @@ impl<T: Transport> Session<T> {
             true => task.changed,
             false => task.rested,
         };
-        if !task.waiting_frame || !newer || !(ready || Instant::now() >= task.look_by) {
+        if task.ahead.is_some()
+            || !task.waiting_frame
+            || !newer
+            || !(ready || Instant::now() >= task.look_by)
+        {
             return Ok(());
         }
         task.until_change = false;
@@ -2100,7 +2303,7 @@ impl<T: Transport> Session<T> {
                 self.send_error("bad_elements", error)?;
             }
         }
-        Ok(())
+        self.check_waits()
     }
 
     fn handle_binary(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -2428,6 +2631,17 @@ fn parse_event(text: &str) -> Result<ClientIncoming, String> {
 }
 
 /// The client says `handle:process:start:place`; a moved window is the same.
+/// All that a person who only wants to be told gets.
+fn happened(what: &str) -> String {
+    let said = format!("It happened: {what}.");
+    format!("done {}", freefall_lines::commands::quote(&said))
+}
+
+fn title(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("");
+    line.chars().take(80).collect()
+}
+
 fn window_id(stamp: &str) -> Vec<&str> {
     stamp.split(':').take(2).collect()
 }

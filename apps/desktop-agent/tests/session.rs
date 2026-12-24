@@ -692,10 +692,7 @@ fn the_same_step_without_any_effect_is_given_up() {
 fn waiting_ends_as_soon_as_the_screen_changes() {
     let (mut harness, contexts, _) = run_on_a_still_screen(&["wait 10000", "say \"It is there.\""]);
     harness.client().capture_once().unwrap();
-    harness
-        .client()
-        .send_text("tell me when it is there")
-        .unwrap();
+    harness.client().send_text("watch what happens").unwrap();
     let started = Instant::now();
     let look = |harness: &mut Harness| {
         while harness

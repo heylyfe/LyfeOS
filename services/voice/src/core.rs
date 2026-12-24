@@ -35,8 +35,11 @@ pub trait CoreAdapter: Send + Sync {
         false
     }
 
-    /// What was said up to a pause. It may go on, so this may only prepare.
-    fn draft(&self, _said: &Transcription) {}
+    /// What was said so far. It may go on, so this may only prepare, or do what
+    /// is already clear and harmless. True to hear more before the next pause.
+    fn draft(&self, _said: &Transcription) -> bool {
+        false
+    }
 }
 
 #[derive(Debug)]

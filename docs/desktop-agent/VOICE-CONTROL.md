@@ -35,7 +35,9 @@ The risky-word list is exact words in two languages. A dangerous button with an 
 7. Start a longer task and move the mouse right after you let go of the key, before anything happens on screen. Expected: it stops, and the pill asks "Want me to continue?". Press Continue: it goes on. Do it again without pressing: the question leaves after 20 seconds, and nothing more happens. Then select a file on the desktop and say "Echo, press delete". Expected: a question. Let it run out: the file stays. Start the longer task again and move the mouse while it acts. Repeat with Esc twice, and by holding the talk key and saying "stop".
 8. Try the three new ones in the section below: change a task, "undo that", and Background mode. Take a screenshot while the pill shows: the pill is not in it.
 9. Say "Echo, click" and the name of a button, and keep the key down. Expected: it clicks about half a second after your last word. Then say "Echo, open Notepad", wait a moment and add "and type hello" before you let go: a pause longer than half a second ends the request, a shorter one does not.
-10. Turn "Echo: do what I say" off again, then restart both programs.
+10. Hold the key and say, without stopping, "Echo, open Notepad and type hello from my voice". Expected: Notepad opens while you still talk, once, and the text comes after you let go.
+11. Say "Echo, when Finish shows up, click Finish" and go on using the PC. Expected: the pill says "watching for it" and your mouse stays yours. Open a window with a Finish button and keep it in front. Expected: Echo clicks it at once. Then say "Echo, tell me when the download is done", start a download and keep that window in front.
+12. Turn "Echo: do what I say" off again, then restart both programs.
 
 ## Change it, take it back, keep your mouse
 
@@ -75,11 +77,40 @@ codex mcp add lyfeos-echo -- "C:\path\to\desktop-agent.exe" mcp
    - **What it costs:** some extra work for the speech model at pauses. If you talk on just then, your request can wait for that one short reading to end.
    - Only for the local quick model. It never guesses with a cloud model, which costs money, with the bigger model, or with a picture model set up.
 
+8. **"Open Notepad and ..." opens it while you still talk.** Your words are read about twice a second while you speak. As soon as the next step begins ("and type", "then click"), Echo opens the first thing. The rest starts when you have finished, and never opens it a second time.
+   - **Only opening:** an installed app, a known folder or a website you named. That needs no model and does no harm if you change your mind. Typing, clicking, closing, deleting and anything that would ask you first wait until you have finished.
+   - "Open YouTube, no wait, open GitHub" opens both. A YouTube window you did not want stays open.
+   - **What it saves:** the time you take to say the rest, often a second or more. Not measured on the target PC.
+   - **What it costs:** at most a quarter of the time you talk goes into these readings, and they stop once Echo knows enough. With 200 cut-off pieces of real recordings, the words before the last one were right in 130 of 161 English and 264 of 306 French readings. A misheard name mostly means that nothing opens early.
+   - Only in Drive. Background stays in its own app.
+
 With hands-on control on, the known commands also work without saying "Echo" first.
 
 **What TerpPilot does** (read 2026-12-23; its speeds are its own, measured on one PC). Echo already has four of its tricks: short commands matched to names on screen without a model, names instead of pictures, each step running while the next is written, and a short step format. It also starts early, while you still speak. Echo now does that at each pause, see 7 above.
 
 **Tried and dropped:** letting the model read the screen when the talk key goes down, before it knows the task. With the real LFM 3 1.7B on a Linux CPU and 100 buttons on screen, the wait after the request fell from 5.8 s to 1.0 s. But it chose the right next step in 59 of 70 made-up cases, against 65 when it reads the task first. Four other wordings were no better. Worth another try with a stronger model, or if the Radeon turns out slow with full screens.
+
+**Is turning speech into text slow?** No. Measured 2026-12-24 with the real TinyASR worker on a 4-core Linux processor, 300 recordings of people (100 English and 100 French spoken commands, 50 English and 50 French book readings). Middle time for each command, and wrong words:
+
+| Setting | English commands | French commands | English books | French books |
+|---|---|---|---|---|
+| 2 threads, beam 4 (now) | 110 ms, 23.8 % | 167 ms, 9.2 % | 212 ms, 5.4 % | 730 ms, 9.8 % |
+| 2 threads, beam 2 | 110 ms, 22.1 % | 152 ms, 9.2 % | 211 ms, 5.5 % | 697 ms, 10.3 % |
+| 2 threads, beam 1 | 83 ms, 22.8 % | 135 ms, 9.5 % | 175 ms, 5.7 % | 598 ms, 10.0 % |
+| 4 threads, beam 4 | 110 ms, 23.8 % | 164 ms, 9.2 % | 217 ms, 5.4 % | 600 ms, 9.8 % |
+| 4 threads, beam 1 | 94 ms, 22.8 % | 135 ms, 9.5 % | 155 ms, 5.7 % | 429 ms, 10.0 % |
+
+The quickest setting saves about 0.03 s for a command, too little to notice, so nothing changed. One run each; differences below one percent are chance. The English commands are hard on purpose: many were recorded across a room. Correctness is the bigger gain to look for, with a stronger model. Recordings, for testing only and not in Git: [SLURP](https://huggingface.co/datasets/marcel-gohsen/slurp), [Speech-MASSIVE](https://huggingface.co/datasets/FBK-MT/Speech-MASSIVE), [LibriSpeech](https://huggingface.co/datasets/openslr/librispeech_asr), [Multilingual LibriSpeech](https://huggingface.co/datasets/facebook/multilingual_librispeech).
+
+## When something shows up, do something
+
+"Echo, when the download is done, open Downloads." "Tell me when Bob writes back." "Click Next when it appears." Also in French. Echo watches the names on the screen and starts the moment it happens. Until then your mouse is yours and the pill says "watching for it". The idea comes from MiniSkydive.
+
+- **What it can wait for:** a name that shows up, something that is done, finished or ready, an error, or a message from someone you name. If it cannot tell, it says so at once and asks for the word that will show. "When Finish shows up" always works.
+- **It only sees the window in front.** A download in a hidden window is noticed when you bring that window to the front.
+- **No model decides.** Fixed rules do (`apps/desktop-agent/src/waits.rs`), so watching costs almost nothing and sends nothing out. We tried the real LFM 3 1.7B first: 29 to 35 right of 48 made-up cases, and it often said "done" at 43 %. The rules were written with such cases in view and will still miss programs that use other words.
+- What it does then goes through the same safety gate, so risky steps still ask.
+- One at a time. A new task, "stop", Esc twice or a game ends it, and so does an hour without it happening. Restarting Echo does too.
 
 ## The live loop
 
@@ -264,6 +295,7 @@ Ideas only, no code copied. Facts are from each project's own page, not checked 
 | [Versailles](https://github.com/graseeel/Versailles) (seen 2026-12-23) | Apache-2.0 | Mac app, pre-alpha. Stops when you take the mouse, asks before deleting for good, and can ask before paying. We took these two ideas | Mac only, Swift |
 | [TerpPilot](https://github.com/OnlyTerp/TerpPilot) `a000186` | Apache-2.0 | Windows voice control. We took the ideas of changing a task midway, undoing a whole request, leaving the mouse alone and learned routines | Ideas fit into Echo, which already has the safety gate |
 | [DeskDive](https://github.com/lymvista/DeskDive) `4f8e3b2` (v0.4.2) | MIT or Apache-2.0 | Voice control that other AI programs can use too. We took keeping our bar out of the pictures, and the door for Claude Code and Codex. Its double Escape was already in Echo | The same |
+| [MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) (seen 2026-12-24) | Apache-2.0 | Voice agent that sees the screen; reports 865 ms with a cloud model. We took starting before the sentence ends, and acting when the screen changes | Python; its speed needs a cloud model |
 | [Echo](https://github.com/deegolol/echo) `e0195b6` | MIT | Already our base; its Windows client is Rust | In use |
 
 **What OpenDive taught us.** Taken: the choice of model above, and running commands from a cloud model while it still writes. Echo already had the rest of its core: one short command per line, stopping when you touch the mouse, and app and keyboard shortcuts instead of clicks. Not taken: it acts without asking (its only check is a sentence in the prompt), it can run shell commands, it listens all the time, and it signs in to plans with a command of its own. Also taken: its live loop, see [The live loop](#the-live-loop). Ours looks after each step or change, not four times a second while the model still writes.

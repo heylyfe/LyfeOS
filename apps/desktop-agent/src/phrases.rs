@@ -954,6 +954,62 @@ pub fn is_command(text: &str) -> bool {
     })
 }
 
+/// First words of a step, so "open Notepad and type hello" holds two and
+/// "open Command and Conquer" one.
+#[rustfmt::skip]
+const VERBS: &[&str] = &[
+    "open", "launch", "start", "close", "type", "write", "click", "press", "hit", "scroll", "go",
+    "search", "look", "find", "play", "pause", "select", "copy", "paste", "save", "turn", "set",
+    "make", "put", "create", "add", "send", "delete", "move", "minimize", "maximize", "show",
+    "tell", "say", "read", "switch", "ouvre", "lance", "démarre", "ferme", "tape", "écris",
+    "clique", "appuie", "va", "cherche", "trouve", "mets", "joue", "sélectionne", "copie",
+    "colle", "enregistre", "crée", "ajoute", "envoie", "supprime", "déplace", "montre", "dis",
+    "passe",
+];
+pub(crate) const NEXT: &[&str] = &["and", "then", "et", "puis", "ensuite"];
+
+pub(crate) fn bare(word: &str) -> String {
+    word.trim_matches([',', '.', '!', '?', '…']).to_lowercase()
+}
+
+pub(crate) fn is_verb(word: &str) -> bool {
+    VERBS.contains(&bare(word).as_str())
+}
+
+/// The first step of a request that goes on, and the rest: "open Notepad" and
+/// "type hello". Only when the next step has begun, so the first is complete.
+/// The rest is empty after "open Notepad and".
+pub(crate) fn first_step(text: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (2..words.len()).find_map(|at| {
+        let joined = NEXT.contains(&bare(words[at]).as_str());
+        if !joined && !words[at - 1].ends_with([',', '.']) {
+            return None;
+        }
+        let rest = &words[at..];
+        let skip = rest
+            .iter()
+            .take_while(|word| NEXT.contains(&bare(word).as_str()))
+            .count();
+        let rest = rest[skip..].join(" ");
+        let next = match rest.split(' ').next() {
+            Some("") | None => joined,
+            Some(word) => is_verb(word) || correction(&rest).is_some(),
+        };
+        next.then(|| {
+            let step = words[..at].join(" ");
+            (step.trim_end_matches([',', '.']).to_string(), rest)
+        })
+    })
+}
+
+/// True while a request may still turn out to begin with a step that can run
+/// before the person has finished: opening something.
+pub fn may_open_first(text: &str) -> bool {
+    let said = spoken(text);
+    OPEN.iter().any(|open| said.starts_with(open.trim())) && first_step(text).is_none()
+}
+
 /// Stands between a request and what the person said to change it.
 pub(crate) const CHANGED: &str = "\nThe person then said: ";
 
@@ -990,6 +1046,9 @@ const CHANGE_IT: &[&str] = &[
 /// The words after "no wait," when this changes the request before it. A
 /// question to JARVIS is no change.
 pub fn correction(text: &str) -> Option<String> {
+    if crate::waits::request(text).is_some() {
+        return None;
+    }
     let said = spoken(text);
     let mut rest = said.as_str();
     while let Some(after) = CHANGE.iter().find_map(|start| {
