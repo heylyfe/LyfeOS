@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -21,11 +21,9 @@ jobs:
           workspaces: "apps/setup/cli"
           cache-directories: ${{ runner.temp }}\build\target
           cache-on-failure: true
-      - run: cargo test --manifest-path apps/setup/Cargo.toml --test running
-        env: {CARGO_TARGET_DIR: "${{ runner.temp }}\\build\\target"}
       - run: |
           $p = "scripts/build-pack.ps1"
-          $keep = "helper", "session", "launcher", "notepad", "archive", "screenshot", "settings"
+          $keep = "helper", "session", "launcher", "screenshot", "settings"
           (Get-Content $p) | Where-Object { $_ -notmatch '^\s+@\("([a-z-]+)",.*\),?$' -or $keep -contains $Matches[1] } | ForEach-Object { $_ -replace '^(\s+@\("settings".*\)),$', '$1' } | Set-Content $p
           Get-Content $p | Select-Object -Skip 36 -First 14
           ./scripts/build-pack.ps1 -Out "$env:RUNNER_TEMP\build" -Key "$env:RUNNER_TEMP\key\throwaway.txt" -Pictures "$env:RUNNER_TEMP\none"

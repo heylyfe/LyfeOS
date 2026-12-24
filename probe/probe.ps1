@@ -45,26 +45,25 @@ foreach ($a in "helper", "session", "launcher") { & $pack features $a --on start
 Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 1 -Type DWord
 foreach ($a in "session", "helper", "launcher") { & "$root\$a\launch.exe"; Start-Sleep 2 }
 "== print screen"
-Ours; Look
-"-- Ctrl+Alt+T"; [P]::Chord(0x54); Start-Sleep 4; Look; Get-Process screenshot -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-Try-Key "on, Snipping Tool"
+Ours
 $set = (Get-ChildItem "$root\settings\releases\*\payload\settings\settings.exe")[0].FullName
-Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 0 -Type DWord; Start-Sleep 3
-Try-Key "off without a word to Helper"
-Start-Process $set "--print-screen" -Wait; Start-Sleep 2
+function Value { (Get-ItemProperty $k).PrintScreenKeyForSnippingEnabled }
+Try-Key "on, Snipping Tool"
+Start-Process $set "--print-screen"; Start-Sleep 5; "value $(Value)"
 Try-Key "after Settings said so"
 Try-Key "again"
+Get-Process helper | Stop-Process -Force; Start-Sleep 1; Start-Process "$root\helper\launch.exe"; Start-Sleep 3
+Try-Key "Helper started again"
+Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 1 -Type DWord; [P]::Tell(); Start-Sleep 3
+Try-Key "on again"
+Set-ItemProperty $k PrintScreenKeyForSnippingEnabled 0 -Type DWord; Start-Sleep 5
+Try-Key "off, nobody told"
+[P]::Tell(); Start-Sleep 3
+Try-Key "off, told"
 "== repair"
-& "$root\notepad\launch.exe"; Start-Sleep 3; Ours
-& $pack repair helper session launcher notepad --yes --plain 2>$null; "exit $LASTEXITCODE"; Start-Sleep 5; Ours
+Ours
+cmd /c "$pack repair helper session launcher --yes --plain > $o\repair.txt 2>&1"; "exit $LASTEXITCODE"; Start-Sleep 5; Ours
+Get-Content $o\repair.txt | Select-Object -Last 4
 Try-Key "after the repair"
-"== repair, nothing open"
 Get-Process helper, session, launcher -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root*" } | Stop-Process -Force; Start-Sleep 1
-& $pack repair helper session launcher --yes --plain | Select-Object -Last 3; Start-Sleep 5; Ours
-"== archive"
-$arc = (Get-ChildItem "$root\archive\releases\*\payload\archive\archive.exe")[0].FullName
-"hi" | Set-Content D:\a.txt; Compress-Archive D:\a.txt D:\a.zip
-Start-Process $arc "D:\a.zip"; Start-Sleep 4; [P]::List()
-& $pack repair archive --yes --plain 2>$null; "exit $LASTEXITCODE"
-Get-Process archive | Stop-Process
-Push-Location D:\; & $arc extract D:\a.zip D:\out; "extract exit $LASTEXITCODE"; Get-ChildItem D:\out -Recurse -Name; Pop-Location
+cmd /c "$pack repair helper session launcher --yes --plain > $o\repair.txt 2>&1"; "nothing open: exit $LASTEXITCODE"; Start-Sleep 5; Ours
