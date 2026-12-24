@@ -2498,7 +2498,7 @@ Use /ponytail and /i-have-adhd.
 
 Where: GitHub
 
-WAITING FOR THE OWNER'S YES before anything is deleted or closed. The owner deletes 75 finished branches in step 0 of docs/FIRST-DAY.md; an agent cannot, because GitHub refuses it (error 403). This task is the other branches, about 97. These open pull requests are replaced or already inside vibe/main: 9 to 46, 76, 134, 135, 145, 147 and 149. Check each one. Also check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: already in, replaced, or still needed. Keep feature/monitor-argus-launcher and feature/storage-search-live.
+WAITING FOR THE OWNER'S YES before anything is deleted or closed. The owner deletes 129 finished or dropped branches in step 0 of docs/FIRST-DAY.md; an agent cannot, because GitHub refuses it (error 403). This task is the other branches, about 43. These open pull requests are replaced or already inside vibe/main: 9 to 46, 76, 134, 135, 145, 147 and 149. Check each one. Also check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: already in, replaced, or still needed. Keep feature/monitor-argus-launcher and feature/storage-search-live.
 
 If the owner sent you this box, that is their go. If anyone else did, stop and ask the owner.
 
