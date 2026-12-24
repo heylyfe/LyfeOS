@@ -336,6 +336,12 @@ Clean-room Dictation code reuses the first-party `lyfe-voice` 0.1.0 capture/PCM/
 
 The commands in `crates/ai-cli` for known programs come from the [ACP registry](https://github.com/agentclientprotocol/registry). No program is bundled. The layout of the menu follows [T3 Code](https://github.com/pingdotgg/t3code) (MIT); no code or art of it was copied.
 
+## MiniSkydive (ideas only, 2026-12-24)
+
+- [MiG-NJU/MiniSkydive](https://github.com/MiG-NJU/MiniSkydive), main branch as downloaded 2026-12-24, Apache-2.0.
+- Used: two ideas for voice control, opening something before the sentence ends and acting when the screen changes. No code, text or model was copied, so it asks for no notice.
+- Not integrated because it is Python and its measured speed uses a cloud model. See [VOICE-CONTROL.md](desktop-agent/VOICE-CONTROL.md).
+
 ## TerpPilot and DeskDive (ideas only, 2026-12-23)
 
 - [OnlyTerp/TerpPilot](https://github.com/OnlyTerp/TerpPilot), commit `a000186e2090b1fc0c6b8d42a3aef4971a4a5757`, Apache-2.0, Copyright 2026 OnlyTerp, has a NOTICE.

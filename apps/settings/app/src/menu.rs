@@ -164,6 +164,7 @@ fn about(source: &Source) -> String {
         "strata" => "Runs big models from its own list on your graphics card.".into(),
         "llama.cpp" => "Runs any model file that ends in .gguf, such as LFM 3.".into(),
         "unsloth" => "Runs the models you have in Unsloth.".into(),
+        "magnitude" => "Runs most model files that end in .gguf, such as Gemma 4.".into(),
         "radiance" => "It only runs on Linux for now.".into(),
         "other" if source.address.is_empty() => "An engine on this PC.".into(),
         "other" => format!("Your own engine, at {}.", source.address),

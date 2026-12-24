@@ -792,6 +792,7 @@ dependencies = [
  "settings",
  "tempfile",
  "ureq",
+ "weather",
  "windows 0.101.0",
 ]
 
@@ -1870,6 +1871,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "weather"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

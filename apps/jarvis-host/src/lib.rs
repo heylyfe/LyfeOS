@@ -9,9 +9,12 @@ mod hotkey;
 mod media_control;
 mod model_keeper;
 mod notes;
+mod pc_control;
 mod quick_answers;
 mod resource;
 mod supervision;
+mod timers;
+mod weather;
 
 pub use apps::{VoiceApp, VoiceAppDefinition, VoiceAppRoot, VoiceAppTable, VOICE_APP_DEFINITIONS};
 pub use config::{load_host_settings, HostSettings};

@@ -14,6 +14,7 @@ fn usual(engine: &str) -> (&'static str, &'static str) {
         "llama.cpp" => ("http://127.0.0.1:8080", "LLAMA_API_KEY"),
         "strata" => ("http://127.0.0.1:8080", "STRATA_API_KEY"),
         "unsloth" => ("http://127.0.0.1:8888", "UNSLOTH_STUDIO_AUTH_TOKEN"),
+        "magnitude" => ("http://127.0.0.1:10100", "MAGNITUDE_API_KEY"),
         "radiance" => ("http://127.0.0.1:8000", "RADIANCE_API_KEY"),
         _ => ("", "ECHO_ENGINE_KEY"),
     }
@@ -47,12 +48,16 @@ pub fn models(source: &Source) -> Result<Vec<Model>, Answer> {
         "" => usual.to_owned(),
         typed => address(typed).map_err(Answer::Failed)?,
     };
+    let path = match &*source.engine {
+        "magnitude" => "/inference/v1/models",
+        _ => "/v1/models",
+    };
     let mut request = ureq::AgentBuilder::new()
         .redirects(0)
         .timeout_connect(Duration::from_secs(1))
         .timeout(Duration::from_secs(5))
         .build()
-        .get(&format!("{base}/v1/models"));
+        .get(&format!("{base}{path}"));
     if let Some(key) = std::env::var(key).ok().filter(|key| !key.is_empty()) {
         request = request.set("Authorization", &format!("Bearer {key}"));
     }
@@ -84,11 +89,14 @@ pub fn models(source: &Source) -> Result<Vec<Model>, Answer> {
     if other && source.address.is_empty() {
         return Err(Answer::Off);
     }
-    let ids = list.iter().filter_map(|model| model["id"].as_str());
-    Ok(ids
-        .map(|id| Model {
+    let models = list
+        .iter()
+        .filter_map(|model| Some((model["id"].as_str()?, model["name"].as_str())));
+    Ok(models
+        .map(|(id, name)| Model {
             id: id.into(),
-            name: file_name(id),
+            // Magnitude's ids end in letters and numbers that say nothing.
+            name: name.map_or_else(|| file_name(id), Into::into),
             default: false,
         })
         .collect())
@@ -130,6 +138,29 @@ mod tests {
         let names: Vec<_> = found.iter().map(|model| &*model.name).collect();
         assert_eq!(names, ["lfm3", "Big-FP8"]);
         assert_eq!(found[1].id, "org/Big-FP8");
+    }
+
+    #[test]
+    fn magnitude_answers_at_its_own_path_and_names_its_models() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let asked = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = [0; 4096];
+            let size = stream.read(&mut head).unwrap();
+            let body = r#"{"data":[{"id":"local:gemma-q4:ac05","name":"Gemma 4 12B"}]}"#;
+            let length = body.len();
+            let answer = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n{body}");
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8_lossy(&head[..size]).into_owned()
+        });
+        let found = ask("magnitude", address).unwrap();
+        assert!(asked
+            .join()
+            .unwrap()
+            .starts_with("GET /inference/v1/models "));
+        assert_eq!(found[0].id, "local:gemma-q4:ac05");
+        assert_eq!(found[0].name, "Gemma 4 12B");
     }
 
     #[test]

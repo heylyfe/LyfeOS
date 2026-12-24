@@ -105,7 +105,7 @@ impl DeterministicRouter {
                 arguments: json!({}),
             });
         }
-        if let Some(metric) = monitor_metric(&lower) {
+        if let Some(metric) = monitor_metric(command) {
             return RouteDecision::Tool(ToolCall {
                 tool: "monitor".to_string(),
                 arguments: json!({ "metric": metric }),
@@ -317,13 +317,14 @@ fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 
 fn monitor_metric(lower: &str) -> Option<MonitorMetric> {
     match lower {
-        "monitor cpu" | "cpu usage" | "utilisation cpu" | "utilisation du cpu" => {
+        "monitor cpu" | "cpu usage" | "what's my cpu usage" | "how busy is my pc" | "utilisation cpu" | "utilisation du cpu" => {
             Some(MonitorMetric::Cpu)
         }
-        "monitor memory" | "memory usage" | "utilisation mémoire" | "utilisation memoire" => {
+        "monitor memory" | "memory usage" | "ram usage" | "what's my memory usage"
+        | "how much memory am i using" | "utilisation mémoire" | "utilisation memoire" => {
             Some(MonitorMetric::Memory)
         }
-        "monitor gpu" | "gpu usage" | "utilisation gpu" | "utilisation du gpu" => {
+        "monitor gpu" | "gpu usage" | "what's my gpu usage" | "utilisation gpu" | "utilisation du gpu" => {
             Some(MonitorMetric::Gpu)
         }
         _ => None,

@@ -96,6 +96,31 @@ fn stream(planner: &mut dyn Planner, task: &str) -> Result<Vec<String>, String> 
 }
 
 #[test]
+fn a_bigger_model_in_magnitude_gets_its_own_path_and_the_short_instructions() {
+    let (url, requests) = engine("press f5\n");
+    let mut config = local(Engine::LlamaCpp, "http://127.0.0.1:1".into());
+    config.big = Some(BigModel {
+        engine: Engine::Magnitude,
+        url,
+        model: "local:gemma-q4:ac05".into(),
+    });
+    stream(
+        config.build().unwrap().as_mut(),
+        "open Notepad, then write my list",
+    )
+    .unwrap();
+    let request = next(&requests);
+    assert_eq!(request.path, "/inference/v1/chat/completions");
+    assert_eq!(
+        request.body["chat_template_kwargs"]["enable_thinking"],
+        false
+    );
+    assert!(request.body.get("grammar").is_none());
+    let instructions = request.body["messages"][0]["content"].as_str().unwrap();
+    assert!(instructions.contains("one command at a time"));
+}
+
+#[test]
 fn llama_cpp_gets_the_grammar_and_the_words_and_other_engines_do_not_get_the_grammar() {
     let (url, requests) = engine("press f5\n");
     let mut config = local(Engine::LlamaCpp, url.clone());
