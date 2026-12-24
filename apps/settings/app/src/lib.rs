@@ -196,6 +196,7 @@ pub fn choice_name(key: &str, option: &str) -> String {
         (settings::night::DARK_WHEN, "off") => "By hand",
         (settings::night::DARK_WHEN, "sunset") => "At sunset",
         (settings::night::DARK_WHEN, "hours") => "At set hours",
+        (settings::PERFORMANCE_MODE, "ai") => "AI",
         (_, "auto") => "By itself",
         (settings::ECHO_ENGINE | settings::ECHO_BIG_ENGINE, "llama.cpp") => "llama.cpp",
         (_, "cli") => "Another CLI",

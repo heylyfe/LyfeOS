@@ -155,6 +155,7 @@ pub const PLACES: &[Place] = &[
             card(
                 "Screen and power",
                 &[
+                    Set("performance.mode"),
                     Set("windows.power.screen"),
                     Set("windows.power.sleep"),
                     Links(&[

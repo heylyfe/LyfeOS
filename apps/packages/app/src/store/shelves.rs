@@ -151,6 +151,27 @@ const FOR: &[(&str, &str)] = &[
     ("Rustlang.Rustup", "Tools for Rust"),
     ("Docker.DockerDesktop", "Run things in containers"),
     ("OpenJS.NodeJS.LTS", "Run JavaScript"),
+    (
+        "Microsoft.VisualStudio.BuildTools",
+        "For C++, and Rust needs it",
+    ),
+    ("Microsoft.DotNet.SDK.10", "C# for apps and games"),
+    ("GoLang.Go", "Small, fast servers"),
+    (
+        "EclipseAdoptium.Temurin.25.JDK",
+        "For Java and Minecraft mods",
+    ),
+    ("Anthropic.ClaudeCode", "Claude in your terminal"),
+    ("OpenAI.Codex", "ChatGPT in your terminal"),
+    ("MistralAI.MistralVibe", "Mistral in your terminal"),
+    ("Unity.UnityHub", "Games in 2D and 3D"),
+    ("Google.AndroidStudio", "Make Android apps"),
+    ("Anysphere.Cursor", "An editor built around AI"),
+    ("GitHub.cli", "GitHub in your terminal"),
+    (
+        "DBBrowserForSQLite.DBBrowserForSQLite",
+        "Look inside databases",
+    ),
 ];
 
 pub fn words(id: &str) -> Option<&'static str> {

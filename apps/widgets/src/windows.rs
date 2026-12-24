@@ -10,7 +10,7 @@ use daily_core::calendar::Calendar;
 use design_tokens::ui::motion::reduced_motion;
 use design_tokens::ui::win32::{self, wide, AppClass, IconKind};
 use design_tokens::ui::{art, UiTheme};
-use session_core::Event;
+use session_core::{performance, Event, Performance};
 use std::cell::RefCell;
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -498,13 +498,17 @@ impl App {
     }
 
     fn is_quiet(&self) -> bool {
-        self.away || session_core::gaming() == Some(true)
+        self.away || session_core::gaming() == Some(true) || is_put_away()
     }
 
     /// Once a minute, just after the clock changes.
     fn minute(&mut self) {
         let wait = 60_050 - u32::from(local_time_ms()).min(60_000);
         unsafe { ui::SetTimer(self.host, MINUTE, wait, None) };
+        if is_put_away() {
+            // Hides them; a clock that stands still would be wrong.
+            self.draw_all();
+        }
         if self.is_quiet() {
             return;
         }
@@ -599,7 +603,11 @@ impl App {
         } else if self.counters.is_none() {
             self.counters = read_counters();
             [self.parts[1], self.parts[2]] = memory_and_disk();
-            unsafe { ui::SetTimer(self.host, PC, PC_EVERY, None) };
+            let slower = match performance() {
+                Performance::Saver => 5,
+                _ => 1,
+            };
+            unsafe { ui::SetTimer(self.host, PC, PC_EVERY * slower, None) };
             self.draw_pc();
         }
     }
@@ -680,8 +688,13 @@ impl App {
         let Some(index) = self.widgets.iter().position(|widget| widget.kind == kind) else {
             return;
         };
-        let face = self.face(kind);
         let hwnd = self.widgets[index].hwnd;
+        if is_put_away() {
+            self.widgets[index].shown = None;
+            unsafe { ui::ShowWindow(hwnd, ui::SW_HIDE) };
+            return;
+        }
+        let face = self.face(kind);
         let others: Vec<Area> = self
             .widgets
             .iter()
@@ -814,6 +827,11 @@ impl App {
     fn is_done(&self) -> bool {
         self.widgets.is_empty() && !picker::is_open()
     }
+}
+
+/// The mode "Minimal" has no widgets, except while someone picks one.
+fn is_put_away() -> bool {
+    performance() == Performance::Minimal && !picker::is_open()
 }
 
 fn local_time_ms() -> u16 {
@@ -1054,9 +1072,11 @@ fn open_picker() {
     if let Err(error) = picker::open() {
         win32::show_error(null_mut(), &error);
     }
+    with(App::everything);
 }
 
 pub fn stop_if_done() {
+    with(App::everything);
     if with(|app| app.is_done()) == Some(true) {
         unsafe { ui::PostQuitMessage(0) };
     }
@@ -1080,7 +1100,8 @@ unsafe extern "system" fn host_proc(
                 match wparam {
                     AWAY => app.away = true,
                     BACK => app.away = false,
-                    _ => {}
+                    // Perhaps another mode, which measures at another pace.
+                    _ => app.counters = None,
                 }
                 app.everything();
             });

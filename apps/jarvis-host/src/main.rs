@@ -574,7 +574,11 @@ fn live_activity(allowlist: Option<&Path>) -> Result<impl ActivityPoll, String> 
     })?;
     let own = ResourceEngineActivity::new(PolicyConfig::default(), sensors)?;
     session_core::listen(|_| {});
-    Ok(WithSession::new(own, session_core::gaming))
+    Ok(WithSession::new(
+        own,
+        session_core::gaming,
+        session_core::performance,
+    ))
 }
 
 #[cfg(not(windows))]

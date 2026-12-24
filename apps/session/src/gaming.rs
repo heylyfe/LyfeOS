@@ -46,6 +46,8 @@ impl Mode {
 pub struct Gaming {
     dwell: Dwell,
     mode: Mode,
+    /// The performance mode "Gaming" is on, which goes before `mode`.
+    held: bool,
     seen: bool,
     /// Since when a look says the opposite of `seen`.
     other: Option<Instant>,
@@ -56,6 +58,7 @@ impl Gaming {
         Self {
             dwell,
             mode: Mode::Auto,
+            held: false,
             seen: false,
             other: None,
         }
@@ -63,6 +66,10 @@ impl Gaming {
 
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+    }
+
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
     }
 
     /// Tell what is in front now. Returns how long until it has to look again
@@ -89,6 +96,7 @@ impl Gaming {
 
     pub fn is_on(&self) -> bool {
         match self.mode {
+            _ if self.held => true,
             Mode::Auto => self.seen,
             Mode::On => true,
             Mode::Off => false,
@@ -179,6 +187,11 @@ mod tests {
         gaming.look(true, start);
         gaming.look(true, after(start, 5));
         gaming.set_mode(Mode::Off);
+        assert!(!gaming.is_on());
+        // The performance mode is the newer and stronger word.
+        gaming.hold(true);
+        assert!(gaming.is_on());
+        gaming.hold(false);
         assert!(!gaming.is_on());
         // The game was still being watched.
         gaming.set_mode(Mode::Auto);

@@ -3,6 +3,7 @@
 use super::grid::{rect, Spot, MARGIN};
 use super::pictures::Key;
 use super::{maker, Entry, Page, State, What, BACK, FILE, GET, GITHUB, MOST_FILES, PAGE_TOP, TAB};
+use crate::store::coding;
 use crate::store::github;
 use crate::store::github::Release;
 use crate::store::index::App;
@@ -129,6 +130,10 @@ impl State {
         let hot = if self.hot == Some(spot) { 0.06 } else { 0.0 };
         let fill = mix(theme.surface, theme.text, hot);
         paint.boxed(area, radius, self.px(1), fill, theme.border);
+        let tool = match entry {
+            Entry::App(index) if self.coding => coding::find(&self.catalog.apps[index].id),
+            _ => None,
+        };
         let (icon, side) = (self.px(CARD_ICON), self.px(16));
         let place = rect(area.left + side, area.top + side, icon, icon);
         let (name, below, here) = match entry {
@@ -136,7 +141,8 @@ impl State {
                 let app = &self.catalog.apps[index];
                 let words = shelves::words(&app.id).map(str::to_string);
                 let below = words.unwrap_or_else(|| maker(&app.id).replace('-', " "));
-                (app.name.as_str(), below, self.is_here(&app.id))
+                let name = tool.map_or(app.name.as_str(), |tool| tool.name);
+                (name, below, self.is_here(&app.id))
             }
             Entry::Repo(index) => {
                 let repo = &self.repos[index];
@@ -150,10 +156,11 @@ impl State {
                 };
                 (repo.name(), below, false)
             }
+            Entry::Coding => return,
         };
         self.draw_icon(paint, place, self.icon_address(entry), name);
         let left = place.right + self.px(14);
-        let right = area.right - self.px(if here { 48 } else { 16 });
+        let right = area.right - self.px(if here || tool.is_some() { 48 } else { 16 });
         let line = |top: i32| rect(left, area.top + self.px(top), right - left, self.px(20));
         paint.text(name, line(22), self.font(Font::Bold), theme.text, LEFT);
         let small = self.font(Font::Small);
@@ -164,17 +171,24 @@ impl State {
                 (area.top + area.bottom) as f32 / 2.0,
             );
             self.draw_check(paint, center);
+        } else if let Some(tool) = tool {
+            self.draw_tick(paint, area, self.is_ticked(tool.id));
         }
     }
 
-    fn draw_check(&self, paint: &mut Canvas, (x, y): (f32, f32)) {
+    fn draw_check(&self, paint: &mut Canvas, center: (f32, f32)) {
         let one = self.px(1) as f32;
         let (back, front) = if self.theme.name == "high-contrast" {
             (self.theme.text, self.theme.background)
         } else {
             (palette("mint"), palette("ink"))
         };
-        paint.dot((x, y), 11.0 * one, back);
+        paint.dot(center, 11.0 * one, back);
+        self.draw_mark(paint, center, front);
+    }
+
+    pub fn draw_mark(&self, paint: &mut Canvas, (x, y): (f32, f32), front: Rgb) {
+        let one = self.px(1) as f32;
         let low = (x - one, y + 3.5 * one);
         paint.stroke((x - 4.5 * one, y), low, 1.8 * one, front);
         paint.stroke(low, (x + 5.0 * one, y - 3.5 * one), 1.8 * one, front);
@@ -271,9 +285,11 @@ impl State {
     }
 
     fn draw_hero(&self, paint: &mut Canvas, ring: bool) {
-        let (Some(area), Some((pick, app))) = (self.grid.hero, self.hero()) else {
+        let Some(area) = self.grid.hero else {
             return;
         };
+        let app = self.hero();
+        let color = app.map_or(self.tab_color(), |(pick, _)| pick.color);
         let up = moved(area, -self.scroll);
         if up.bottom <= 0 {
             return;
@@ -283,7 +299,7 @@ impl State {
         if ring && self.current == Some(Spot::Hero) {
             self.ring(paint, up, self.px(radius));
         }
-        let ink = paint.pastel(up, radius, pick.color);
+        let ink = paint.pastel(up, radius, color);
         let picture = self.hero_picture(up);
         let screen = self.hero_screen();
         let screen = screen.and_then(|key| Some((self.pictures.get(&key)?.as_ref()?, key)));
@@ -292,13 +308,25 @@ impl State {
         }
         let left = up.left + self.px(30);
         let room = picture.left - left - self.px(24);
-        let icon = self.px(HERO_ICON);
-        let place = rect(left, up.top + self.px(28), icon, icon);
-        self.draw_icon(paint, place, self.app_icon(&app.id), &app.name);
-        let name = rect(left, up.top + self.px(108), room, self.px(48));
-        self.draw_name(paint, &app.name, name, ink);
-        let words = rect(left, up.top + self.px(162), room, self.px(44));
-        paint.lines(pick.words, words, self.font(Font::Body), ink);
+        let line = |top: i32, height: i32| rect(left, up.top + self.px(top), room, self.px(height));
+        let action = if let Some((pick, app)) = app {
+            let icon = self.px(HERO_ICON);
+            let place = rect(left, up.top + self.px(28), icon, icon);
+            self.draw_icon(paint, place, self.app_icon(&app.id), &app.name);
+            self.draw_name(paint, &app.name, line(108, 48), ink);
+            paint.lines(pick.words, line(162, 44), self.font(Font::Body), ink);
+            "Have a look"
+        } else {
+            for (id, tile) in self.face_places(picture) {
+                paint.round(tile, self.px(18), theme.surface);
+                let name = coding::find(id).map_or("", |tool| tool.name);
+                self.draw_icon(paint, inset(tile, self.px(16)), self.app_icon(id), name);
+            }
+            self.draw_name(paint, "Set up coding in one go", line(56, 48), ink);
+            let words = "An editor, languages and AI helpers. Tick what you want.";
+            paint.lines(words, line(116, 44), self.font(Font::Body), ink);
+            "Choose tools"
+        };
         let button = rect(left, up.top + self.px(210), self.px(124), self.px(38));
         let (fill, text) = if theme.name == "high-contrast" {
             (theme.accent_fill, theme.accent_text)
@@ -312,7 +340,7 @@ impl State {
         };
         paint.round(button, self.px(12), mix(fill, text, hot));
         let bold = self.font(Font::Bold);
-        paint.text("Have a look", button, bold, text, CENTER);
+        paint.text(action, button, bold, text, CENTER);
     }
 
     // The pages. Their tops are in the window, not on the shelves.
