@@ -1,3 +1,4 @@
+param($v)
 Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Threading; using System.Windows.Forms;
 public class F : Form { public int Got; public bool Reg; protected override void WndProc(ref Message m){ if(m.Msg==0x312) Got++; base.WndProc(ref m);} 
@@ -27,22 +28,21 @@ function Value($v) { Set-ItemProperty $k PrintScreenKeyForSnippingEnabled $v -Ty
 function Clip { Get-Process ScreenClippingHost, SnippingTool -ErrorAction SilentlyContinue }
 function Kill-Clip { [K]::Esc(); [K]::Pump(500); Clip | Stop-Process -Force; [K]::Pump(500) }
 function Go($name) { $f.Got = 0; $front = [K]::Front(); [K]::Down(); "{0}: got {1}, clip: {2}, front before: {3}" -f $name, $f.Got, ((Clip).Name -join " "), $front; Kill-Clip }
+"variant $v"
 $f = New-Object F; $f.Text = "Probe"; $null = $f.Handle
-Start-Process notepad; Start-Sleep 2
-$n = (Get-Process notepad)[0].MainWindowHandle
-function Front { [K]::SetForegroundWindow($n) | Out-Null; [K]::Pump(500) }
-foreach ($start in "absent", 1) {
-  "== taken while $start, held while it turns off"
-  if ($start -eq "absent") { Remove-ItemProperty $k PrintScreenKeyForSnippingEnabled -ErrorAction SilentlyContinue } else { Value 1 }
-  [K]::Pump(1500); Front; "take $($f.Take(0x4000))"
-  if ($start -eq 1) { Go "before"; Front }
-  Value 0; [K]::Pump(1500); Go "held"; Front; Go "held again"; Front
-  $f.Drop(); "retake $($f.Take(0x4000))"; Go "retaken"; Front; Go "retaken again"; Front
-  Value 1; [K]::Pump(1500); Go "on again"; Front
-  Value 0; [K]::Pump(1500); $f.Drop(); "retake first $($f.Take(0x4000))"; Go "retaken before the first press"; Front
-  $f.Drop()
+if ($v -like "*notepad*") { Start-Process notepad; Start-Sleep 3 }
+function Retake { $f.Drop(); "retake $($f.Take(0x4000))" }
+if ($v -like "null*") {
+  Value 0; [K]::Pump(1500)
+  foreach ($i in 1..3) { "null take $([K]::Take()) got $([K]::Press()) clip: $((Clip).Name)"; Kill-Clip; [K]::Drop() }
+  Retake; Go "form after null"
+  exit
 }
-"== nothing in front"
-Value 1; [K]::Pump(1000); "take $($f.Take(0x4000))"; Stop-Process -Name notepad -Force; [K]::Pump(1000); Go "on"
-Value 0; [K]::Pump(3000); Go "off, held"; $f.Drop(); $null = $f.Take(0x4000); Go "off, retaken"
-$p = Start-Process notepad -PassThru; [K]::Pump(3000); Go "off, notepad opened"
+if ($v -like "one*") { Value 1 }
+Retake; Go "first, on or absent"
+Value 0; [K]::Pump(5000); Go "0, held"
+foreach ($i in 1..3) { Retake; Go "0, retaken $i" }
+[K]::Pump(8000); Retake; Go "0, retaken later"
+[K]::Pump(1000); Value 0; Retake; Go "0 written again"
+Value 1; [K]::Pump(1500); Value 0; [K]::Pump(1500); Retake; Go "1 then 0"
+$f.Drop(); Stop-Process -Name explorer -Force; Start-Sleep 5; Retake; Go "after explorer"; Go "again"

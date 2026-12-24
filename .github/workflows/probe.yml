@@ -6,10 +6,11 @@ permissions:
   contents: read
 jobs:
   probe:
+    strategy: {fail-fast: false, matrix: {v: [one, absent, one-notepad, absent-notepad, null, null-notepad]}}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
       - shell: powershell
-        run: ./probe/probe.ps1
+        run: ./probe/probe.ps1 ${{ matrix.v }}
