@@ -16,6 +16,10 @@ public static class P {
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
   public static void Chord(byte vk){ foreach(byte k in new byte[]{0x11,0x12,vk}) keybd_event(k,0,0,IntPtr.Zero); foreach(byte k in new byte[]{vk,0x12,0x11}) keybd_event(k,0,2,IntPtr.Zero); }
   public static void CtrlA(){ keybd_event(0x11,0,0,IntPtr.Zero); Key(0x41); keybd_event(0x11,0,2,IntPtr.Zero); System.Threading.Thread.Sleep(100);}
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint f,int x,int y,int d,IntPtr e);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr w,int h);
+  public static void Click(IntPtr w,int x,int y){ R r; GetWindowRect(w,out r); SetCursorPos(r.L+x,r.T+y); System.Threading.Thread.Sleep(100); mouse_event(2,0,0,0,IntPtr.Zero); mouse_event(4,0,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(300);}
   public static void Key(byte vk) { keybd_event(vk,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(60); keybd_event(vk,0,2,IntPtr.Zero); System.Threading.Thread.Sleep(120);}
   public static string List() { var o=new StringBuilder(); EnumWindows((w,d)=>{ R r; uint id; if(IsWindowVisible(w)&&GetWindowRect(w,out r)&&r.Ri>r.L&&r.B>r.T){ GetWindowThreadProcessId(w,out id); var c=new StringBuilder(200); GetClassName(w,c,200); var t=new StringBuilder(200); GetWindowText(w,t,200); string n="?"; try{n=System.Diagnostics.Process.GetProcessById((int)id).ProcessName;}catch{} o.AppendLine((w==GetForegroundWindow()?"* ":"  ")+n+" | "+c+" | "+t+" | "+(r.Ri-r.L)+"x"+(r.B-r.T)); } return true;},IntPtr.Zero); return o.ToString(); }
   public static IntPtr Win(int pid){ IntPtr b=IntPtr.Zero; EnumWindows((w,d)=>{uint id; GetWindowThreadProcessId(w,out id); R r; if(id==pid&&IsWindowVisible(w)&&GetWindowRect(w,out r)&&r.Ri-r.L>100) b=w; return true;},IntPtr.Zero); return b; }
@@ -35,21 +39,11 @@ New-Item -Force "HKCU:\Software\Classes\AppUserModelId\LyfeOS.Notifications" | N
 function Open($exe) { $p = Start-Process $exe -PassThru; $null = $p.Handle; Start-Sleep 3; $w = [P]::Win($p.Id); [P]::SetForegroundWindow($w) | Out-Null; Start-Sleep 1; @{ P = $p; W = $w } }
 function End($a) { Stop-Process -Id $a.P.Id -Force -ErrorAction SilentlyContinue }
 
-"== clock"
-$a = Open "$rel\clock.exe"; [P]::Press($a.W, "Start"); Start-Sleep 3; [P]::Shot($a.W, "$o\clock.png"); End $a
 
-"== media, closed as soon as its window is there"
-foreach ($exe in "D:\old\debug\media.exe", "$rel\media.exe") {
-  $codes = foreach ($wait in 0,0,30,60,100,150,200,250,300,400,600) {
-    $p = Start-Process $exe -PassThru; $null = $p.Handle
-    $t = [Diagnostics.Stopwatch]::StartNew(); $w = [IntPtr]::Zero
-    while ($w -eq [IntPtr]::Zero -and $t.Elapsed.TotalSeconds -lt 8) { $w = [P]::Win($p.Id) }
-    Start-Sleep -Milliseconds $wait
-    [P]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-    if ($p.WaitForExit(5000)) { "{0}ms:{1:X}" -f $wait, $p.ExitCode } else { "${wait}ms:stays"; $p.Kill() }
-  }
-  "$exe  $($codes -join '  ')"
-}
+"== settings"
+$a = Open "$rel\settings.exe"; [P]::Click($a.W, 140, 71)
+foreach ($k in 0x41,0x42,0x43) { [P]::Key($k) }; [P]::Shot($a.W, "$o\settings-abc.png")
+[P]::CtrlA(); [P]::Key(0x58); Start-Sleep 1; [P]::Shot($a.W, "$o\settings-x.png"); End $a
 
 "== automation"
 $calc = Open "$rel\calculator.exe"
@@ -59,33 +53,23 @@ $auto = Open "$rel\automation.exe"
 [P]::SetForegroundWindow($calc.W) | Out-Null; Start-Sleep 1
 foreach ($k in 0x37,0x38,0x6B,0x35) { [P]::Key($k) }
 Start-Sleep 1; [P]::Chord(0x78); Start-Sleep 3
-[P]::Shot($auto.W, "$o\automation-recorded.png"); [P]::Shot($calc.W, "$o\automation-calc1.png")
+[P]::Click($auto.W, 735, 520); [P]::CtrlA(); [P]::Key(0x33); [P]::Key(0x09); Start-Sleep 1
+[P]::Shot($auto.W, "$o\automation-3.png")
 [P]::SetForegroundWindow($calc.W) | Out-Null; Start-Sleep 1
-[P]::Chord(0x79); Start-Sleep 7
-[P]::Shot($auto.W, "$o\automation-played.png"); [P]::Shot($calc.W, "$o\automation-calc2.png")
+[P]::Chord(0x79); Start-Sleep 15
+[P]::ShowWindow($auto.W, 9) | Out-Null; Start-Sleep 1
+[P]::Shot($auto.W, "$o\automation-done.png"); [P]::Shot($calc.W, "$o\automation-calc.png"); End $auto; End $calc
 
-"== workspaces"
-& "$rel\examples\probe-ws.exe"
-End $auto; End $calc
-
-"== pictures"
-foreach ($n in "archive", "recovery", "settings", "preview", "clipboard") {
-  $a = Open "$rel\$n.exe"; if ($a.W -ne [IntPtr]::Zero) { [P]::Shot($a.W, "$o\$n.png") } else { "$n no window" }
-  if ($n -eq "settings") {
-    foreach ($k in 0x41,0x42,0x43) { [P]::Key($k) }; [P]::CtrlA(); [P]::Key(0x58); Start-Sleep 1; [P]::Shot($a.W, "$o\settings-ctrl-a.png")
-  }
-  End $a
-}
+"== archive"
+$d = "D:\A folder with a rather long name for this\Another folder with a long name\Holiday photos from the summer"
+New-Item -ItemType Directory -Force $d | Out-Null; "hi" | Set-Content "$d\a.txt"; Compress-Archive "$d\a.txt" "$d\pictures.zip"
+$p = Start-Process "$rel\archive.exe" "`"$d\pictures.zip`"" -PassThru; Start-Sleep 5; [P]::Shot([P]::Win($p.Id), "$o\archive-open.png"); $p.Kill()
 
 "== control centre"
-$a = Open "$rel\control-centre.exe"; [P]::Shot($a.W, "$o\cc-before.png")
+$c = "$env:LOCALAPPDATA\LyfeOS\Settings\config.json"
+New-Item -ItemType Directory -Force (Split-Path $c) | Out-Null
+if (Test-Path $c) { Get-Content $c }
+[IO.File]::WriteAllText($c, '{"version":2,"values":{"performance.mode":{"type":"string","value":"gaming"}}}')
+$a = Open "$rel\control-centre.exe"; Start-Sleep 25; [P]::Shot($a.W, "$o\cc-before.png")
 $s = Start-Process "$rel\session.exe" -PassThru; Start-Sleep 4; [P]::Shot($a.W, "$o\cc-after.png"); "session alive $(-not $s.HasExited)"
 Stop-Process -Id $s.Id -ErrorAction SilentlyContinue; End $a
-
-"== print screen"
-$k = "HKCU:\Control Panel\Keyboard"
-"before: $((Get-ItemProperty $k).PrintScreenKeyForSnippingEnabled)"
-$p = Start-Process "$rel\settings.exe" "--print-screen" -PassThru -Wait; "exit $($p.ExitCode)"
-"after: $((Get-ItemProperty $k).PrintScreenKeyForSnippingEnabled)"
-$s = Start-Process "$rel\screenshot.exe" -PassThru; Start-Sleep 3
-[P]::Key(0x2C); Start-Sleep 3; [P]::List(); [P]::Key(0x1B); Stop-Process -Id $s.Id -ErrorAction SilentlyContinue
