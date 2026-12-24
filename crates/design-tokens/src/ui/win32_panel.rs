@@ -57,6 +57,48 @@ pub enum Mark {
     Pet(Arc<Pet>),
     /// The app's logo, right of the title instead of on a badge.
     Logo(IconKind),
+    /// Another program's own icon, without a badge behind it.
+    Icon(Arc<AppIcon>),
+}
+
+/// An icon that is freed when nothing shows it any more.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AppIcon(isize);
+
+impl AppIcon {
+    /// Number `index` of the icons in a program or `.ico` file, `side` pixels large.
+    pub fn from_file(file: &str, index: i32, side: i32) -> Option<Self> {
+        // Windows takes at most 260 letters here.
+        let name = wide(file);
+        let mut path = [0; 260];
+        path.get_mut(..name.len())?.copy_from_slice(&name);
+        let (mut icon, path) = (null_mut(), path.as_ptr());
+        unsafe {
+            ui::PrivateExtractIconsW(path, index, side, side, &mut icon, null_mut(), 1, 0);
+        }
+        (!icon.is_null()).then_some(Self(icon as isize))
+    }
+
+    /// A square of `0xAARRGGBB`, colours multiplied by A.
+    pub fn from_pixels(pixels: &[u32], side: u32) -> Option<Self> {
+        let straight = |pixel: &u32| {
+            let [b, g, r, a] = pixel.to_le_bytes();
+            let full = |c: u8| (u32::from(c) * 255 / u32::from(a.max(1))).min(255) as u8;
+            [full(b), full(g), full(r), a]
+        };
+        let icon = icon_of(side as i32, |_| pixels.iter().flat_map(straight).collect());
+        (!icon.is_null()).then_some(Self(icon as isize))
+    }
+
+    pub(super) fn handle(&self) -> ui::HICON {
+        self.0 as ui::HICON
+    }
+}
+
+impl Drop for AppIcon {
+    fn drop(&mut self) {
+        unsafe { ui::DestroyIcon(self.handle()) };
+    }
 }
 
 /// What stands at the right of a row.
@@ -297,6 +339,18 @@ impl View {
             gdi::InvalidateRect(self.list, null(), 1);
         }
         self.arrange();
+    }
+
+    /// The same rows with other marks. Nothing moves or flickers.
+    pub fn set_marks(&self, items: Vec<Item>) {
+        self.items.replace(items);
+        unsafe { gdi::InvalidateRect(self.list, null(), 0) };
+    }
+
+    /// `value` in pixels of this window's screen.
+    pub fn px(&self, value: i32) -> i32 {
+        let dpi = unsafe { hidpi::GetDpiForWindow(self.hwnd) }.max(96);
+        Metrics::scale(value, dpi)
     }
 
     pub fn selected(&self) -> Option<usize> {
@@ -942,7 +996,10 @@ impl State {
             _ => None,
         };
         if let Some((color, mark)) = row.badge.as_ref().filter(|_| logo.is_none()) {
-            canvas.badge((left + px(18), middle), color, mark, fonts.tiny);
+            // One letter stands for an icon.
+            let letter = matches!(mark, Mark::Text(text) if text.chars().count() == 1);
+            let font = if letter { fonts.body } else { fonts.tiny };
+            canvas.badge((left + px(18), middle), color, mark, font);
             left += px(50);
         }
         let mut right = width - px(16);

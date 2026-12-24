@@ -229,7 +229,7 @@ fn copy_tree(
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
+pub(crate) fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
     // An app can save the file while it is being copied, so allow a second go.
     for _ in 0..2 {
         fs::copy(from, to)?;
@@ -242,7 +242,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
     ))
 }
 
-fn same(left: &Path, right: &Path) -> io::Result<bool> {
+pub(crate) fn same(left: &Path, right: &Path) -> io::Result<bool> {
     let (mut left, mut right) = (File::open(left)?, File::open(right)?);
     let mut pair = [vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]];
     loop {

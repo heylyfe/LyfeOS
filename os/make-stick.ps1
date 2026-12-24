@@ -12,6 +12,8 @@ param(
     [string]$Pack = "$PSScriptRoot\pack",
     # Needs 25 GB for a while. Everything in it is removed at the end.
     [string]$Work = "$env:SystemDrive\LyfeOS-work",
+    # For a stick that is only for other PCs.
+    [switch]$NoDrivers,
     [switch]$Yes
 )
 $ErrorActionPreference = "Stop"
@@ -88,8 +90,19 @@ $Work = Join-Path (Resolve-Path $Work).Path "image"   # a folder of our own, so 
 $mount = "$Work\mount"
 if (([IO.DriveInfo]$Work.Substring(0, 1)).AvailableFreeSpace -lt 25GB) { throw "$Work needs 25 GB free. Pick another drive with -Work." }
 
+# A new Windows may not know this PC's network card, and without internet its
+# setup stops at the sign-in. Only drivers of real cards (not of a VPN), and
+# only those Windows did not bring itself. On another PC they do nothing.
+$drivers = @()
+if (-not $NoDrivers -and $env:PROCESSOR_ARCHITECTURE -eq "AMD64") {
+    $drivers = @(Get-CimInstance Win32_PnPSignedDriver -Filter "DeviceClass = 'NET'" |
+        Where-Object { $_.DeviceID -match "^(PCI|USB)\\" -and $_.InfName -match "^oem\d+\.inf$" } |
+        Sort-Object InfName -Unique)
+}
+
 Write-Host "`n  Stick    $root $($drive.VolumeLabel)"
 Write-Host "  Windows  $($image.ImageName) $($image.Version)"
+if ($drivers) { Write-Host "  Network  $($drivers.DeviceName -join ', ') of this PC" }
 Write-Host "  The Windows on this stick becomes LyfeOS. Other files on it stay.`n"
 if (-not $Yes -and (Read-Host "Go ahead? [y/N]") -notmatch "^[yo]") { Write-Host "Nothing was changed."; return }
 
@@ -145,6 +158,16 @@ try {
     Copy-Item $Pack $inside -Recurse
     # Downloaded files are marked, and Windows would ask about each at the first sign-in.
     Get-ChildItem $inside -Recurse -File | Unblock-File
+
+    foreach ($driver in $drivers) {
+        Step "Adding the driver of $($driver.DeviceName)"
+        $folder = "$Work\drivers\$($driver.InfName)"
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        # Windows' own copy, signature included. Windows refuses unsigned ones here.
+        & pnputil.exe /export-driver $driver.InfName $folder | Out-Null
+        try { Add-WindowsDriver -Path $mount -Driver $folder -Recurse | Out-Null }
+        catch { Write-Warning "It did not go in, so the new Windows may need it by hand: $($_.Exception.Message)" }
+    }
 
     Step "Closing it"
     Dismount-WindowsImage -Path $mount -Save | Out-Null

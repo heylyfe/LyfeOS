@@ -49,7 +49,7 @@ const WS_BORDER: u32 = 0x0080_0000;
 const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
 const WS_EX_CONTROLPARENT: u32 = 0x0001_0000;
 const ES_AUTOHSCROLL: u32 = 0x0080;
-const ES_READONLY: u32 = 0x0800;
+const SS_CENTERIMAGE: u32 = 0x0200;
 const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
 const CBS_DROPDOWNLIST: u32 = 0x0000_0003;
 const SW_HIDE: i32 = 0;
@@ -345,9 +345,9 @@ unsafe fn initialize(state: &mut SettingsState) {
     for (index, text) in ["keyword", "string", "comment"].into_iter().enumerate() {
         let preview = create_control(
             state,
-            "Edit",
+            "Static",
             text,
-            WS_CHILD | WS_TABSTOP | ES_READONLY | WS_BORDER,
+            WS_CHILD | SS_CENTERIMAGE | WS_BORDER,
             28 + (index as i32) * 164,
             104,
             152,

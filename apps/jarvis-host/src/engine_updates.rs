@@ -86,7 +86,8 @@ fn tell(
     match shown() {
         Ok(Outcome::Shown | Outcome::Silent(_)) => {
             let folder = told.parent().map_or(Ok(()), std::fs::create_dir_all);
-            if let Err(error) = folder.and_then(|()| std::fs::write(told, "")) {
+            // Windows keeps the old date of an empty file that is written empty again.
+            if let Err(error) = folder.and_then(|()| std::fs::write(told, "told")) {
                 eprintln!("jarvis-host: cannot remember the message: {error}");
             }
         }
@@ -295,14 +296,18 @@ mod tests {
         let told = folder.path().join("jarvis/told");
         let here = || Box::new(FixedPresence(SystemPresence::Available));
         tell("news", &told, FakeBackend::default(), here());
-        let file = std::fs::File::open(&told).expect("it was told");
+        let date = |date| {
+            // Windows sets a date only through a file open for writing.
+            let file = std::fs::File::options().write(true).open(&told);
+            file.expect("it was told").set_modified(date).unwrap();
+        };
         let first = SystemTime::now() - Duration::from_secs(3600);
-        file.set_modified(first).unwrap();
+        date(first);
         let time = || std::fs::metadata(&told).unwrap().modified().unwrap();
         let hour_old = time();
         tell("news", &told, FakeBackend::default(), here());
         assert_eq!(time(), hour_old, "again after an hour");
-        file.set_modified(first - BETWEEN).unwrap();
+        date(first - BETWEEN);
         tell("news", &told, FakeBackend::default(), here());
         assert!(time() > hour_old, "not after a week");
     }

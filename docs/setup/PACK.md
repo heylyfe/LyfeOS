@@ -98,3 +98,7 @@ When one file matters more than one folder:
 - Same picker, same review, same journal and rollback.
 
 Not built yet because the folder pack already gives one obvious thing to double-click, and v2 only pays off once Authenticode signing exists.
+
+## Does every app open?
+
+`scripts/open-apps.ps1` opens every installed app, takes a picture of its window, and writes a table: time until the window shows, memory, and how often the app wakes up when nobody touches it. GitHub runs it on a fresh Windows for each pull request that changes an app (`.github/workflows/open-apps.yml`, free for a public repository). The pictures are in the run, under **Artifacts**. That Windows is a server version without a graphics card, so a real PC is still the last test.

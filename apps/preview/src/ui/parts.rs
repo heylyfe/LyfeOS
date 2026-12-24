@@ -172,7 +172,7 @@ pub fn sheet(ui: &mut Ui, colors: ThemeColors, add: impl FnOnce(&mut Ui)) {
 
 pub fn note(ui: &mut Ui, text: &str, colors: ThemeColors) {
     let text = RichText::new(text).size(14.0).color(colors.text_muted);
-    ui.add(egui::Label::new(text).selectable(true).wrap());
+    ui.add(egui::Label::new(text).wrap());
 }
 
 /// A small pastel square that says what kind of file it is.

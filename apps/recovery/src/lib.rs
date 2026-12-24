@@ -16,6 +16,7 @@ mod scan;
 mod sources;
 
 pub mod snapshot;
+pub mod things;
 
 pub mod adapters;
 

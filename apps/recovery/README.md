@@ -8,6 +8,16 @@
 - A restore copies everything first, then swaps the folders, all or none. Close the other LyfeOS apps before it, because an open app can write its own state back.
 - Nothing is deleted for you: remove old snapshots in that folder.
 
+## Move to a new Windows
+
+The button **Move to a new Windows** (or `recovery.exe move`) is for before Windows or LyfeOS is installed again.
+
+- **Copy to a drive** makes one folder, `LyfeOS things <date>`, on another drive: a snapshot as above, the list of your apps from Packages, and Desktop, Documents, Pictures, Music and Videos. Each has a switch, Downloads starts off, and **Add a folder** takes any other. It refuses the drive Windows is on, and a drive without room.
+- Plain files, so any PC can read them, and anyone who has the drive. Each copy is read back and compared. A file that cannot be copied does not stop the rest: it is named in `Not copied.txt` and in the window.
+- Not in it: the apps themselves, what other apps keep (passwords, game saves outside those folders), and files that only OneDrive has. Those come back when you sign in.
+- **Put back** never overwrites a file in your folders: a different one goes beside it as `name (old PC)`. LyfeOS's own notes and settings are swapped, after a snapshot. Folders you added go to `Documents\From my old PC`. Then Packages opens with the list of apps.
+- After a first installation from the LyfeOS stick, Setup starts `recovery.exe offer`. It looks for such a folder on the other drives, and opens only when there is one.
+
 The rest of this page is about the repair and rollback library, which has no window yet.
 
 

@@ -148,6 +148,15 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 - Never on the list: Store, App Installer, Xbox and Gaming Services, WebView2, OneDrive, Sticky Notes.
 - **Edge** (Marie asked on 2026-12-23): LyfeOS opens Windows' list of installed apps, where the person presses Uninstall. Microsoft offers that button [in the European Economic Area](https://blogs.windows.com/windows-insider/2025/06/02/updates-to-windows-for-the-digital-markets-act/). Its uninstaller [refuses every other caller](https://learn.microsoft.com/en-us/answers/questions/2136213/edge-uninstallation-fails-through-command-line-but). WinUtil, Win11Debloat and ReviOS get past that with a fake file or a disguised program; LyfeOS does not. It refuses while Edge is the only browser. WebView2, which other apps need, stays.
 
+### PC check-up
+
+One page that only reads, each time it opens (`checkup.rs`):
+
+- Memory: the speed now against the speed it is sold for. Both come from the BIOS tables (`GetSystemFirmwareTable`, no administrator). With EXPO or XMP off many BIOSes name only the slow standard speed, so the number in the part number, such as `F5-6000J3038F16G`, counts too. A name without such a number gives no warning.
+- Each screen: its refresh rate against the highest at the same size, with a button to Windows' own page.
+
+LyfeOS never changes the BIOS and does not set the refresh rate.
+
 ### What opens at sign-in
 
 `apps/settings/app/src/startup.rs` names the six places: this user's and everyone's `Run` keys (also the 32-bit one), both Startup folders, and Store apps. Switching one off writes what Task Manager writes (`StartupApproved`, or `State` of a Store app's task) and nothing is removed. Microsoft does not document those values, so each is read back.
