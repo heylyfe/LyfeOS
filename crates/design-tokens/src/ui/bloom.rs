@@ -20,7 +20,7 @@ const BUD: f32 = 2.6; // ...grows into a closed bud
 const OPEN: f32 = 4.8; // ...opens
 const HOLD: f32 = 6.4; // ...turns, fully open
 const GONE: f32 = 8.3; // ...blown away to the right
-const DARK: f32 = 8.6; // black
+pub(super) const DARK: f32 = 8.6; // black
 const LETTER: f32 = 0.28; // big letters appear one after another...
 const SHINE: f32 = 10.3; // ...a gold light runs across them
 pub const STAY: f32 = 11.6; // the title rests
@@ -101,17 +101,17 @@ impl Frame {
     }
 }
 
-fn smooth(a: f32, b: f32, x: f32) -> f32 {
+pub(super) fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
+pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 /// Small deterministic noise in 0..1.
-fn hash(i: u32) -> f32 {
+pub(super) fn hash(i: u32) -> f32 {
     let mut x = i.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
     x ^= x >> 15;
     x = x.wrapping_mul(0x2C1B_3C6D);
@@ -134,7 +134,7 @@ fn rose_colour(l: f32) -> [u8; 3] {
     [0, 1, 2].map(|c| lerp(a.1[c], b.1[c], t) as u8)
 }
 
-fn scale(rgb: [u8; 3], k: f32) -> [u8; 3] {
+pub(super) fn scale(rgb: [u8; 3], k: f32) -> [u8; 3] {
     rgb.map(|c| (c as f32 * k.clamp(0.0, 1.0)) as u8)
 }
 
@@ -550,18 +550,29 @@ fn write_text(frame: &mut Frame, row: usize, text: &str, rgb: [u8; 3]) {
     }
 }
 
-const TITLE_RGB: [u8; 3] = [255, 222, 236];
-const SUB_RGB: [u8; 3] = [196, 120, 156];
-const GOLD: [u8; 3] = [214, 164, 74];
-const GOLD_LIGHT: [u8; 3] = [255, 236, 186];
+/// The title's colours around its gold letters: the small lines and the
+/// shadow.
+pub(super) struct Tint {
+    pub line: [u8; 3],
+    pub sub: [u8; 3],
+    pub shadow: [u8; 3],
+}
 
-fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+pub(super) const ROSE: Tint = Tint {
+    line: [255, 222, 236],
+    sub: [196, 120, 156],
+    shadow: [52, 12, 30],
+};
+const GOLD: [u8; 3] = [214, 164, 74];
+pub(super) const GOLD_LIGHT: [u8; 3] = [255, 236, 186];
+
+pub(super) fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     [0, 1, 2].map(|i| lerp(a[i] as f32, b[i] as f32, t.clamp(0.0, 1.0)) as u8)
 }
 
 /// The title at `row`, `t` seconds into the startup. The big letters fade
 /// in one by one, settle into gold, and a band of light runs across them.
-fn title(frame: &mut Frame, row: usize, t: f32) {
+fn title(frame: &mut Frame, row: usize, t: f32, tint: &Tint) {
     let width = BIG.len() * 12 - 2;
     let left = frame.w.saturating_sub(width) / 2;
     let shine = (t - SHINE) / 1.0; // 0..1 while the light crosses
@@ -571,7 +582,7 @@ fn title(frame: &mut Frame, row: usize, t: f32) {
         if fade <= 0.0 {
             continue;
         }
-        // A deep rose shadow first, one row down and one cell right.
+        // A deep shadow first, one row down and one cell right.
         for (r, line) in letter.iter().enumerate() {
             for (c, px) in line.bytes().enumerate() {
                 if px == b'#' {
@@ -581,7 +592,7 @@ fn title(frame: &mut Frame, row: usize, t: f32) {
                             *cell = Cell {
                                 ch: ' ',
                                 rgb: [0; 3],
-                                bg: scale([52, 12, 30], fade),
+                                bg: scale(tint.shadow, fade),
                             };
                         }
                     }
@@ -613,20 +624,20 @@ fn title(frame: &mut Frame, row: usize, t: f32) {
         }
     }
     let small = smooth(DARK + 1.4, DARK + 2.2, t);
-    write_text(frame, row, TITLE_LINES[0], scale(TITLE_RGB, small));
+    write_text(frame, row, TITLE_LINES[0], scale(tint.line, small));
     write_text(
         frame,
         row + 3 + BIG_H,
         TITLE_LINES[2],
-        scale(SUB_RGB, small),
+        scale(tint.sub, small),
     );
 }
 
 /// The title alone, finished, as `TITLE_H` rows `w` wide: what stays on
 /// the page after the startup, and all that reduced motion shows of it.
-pub fn title_frame(w: usize) -> Frame {
+pub(super) fn title_frame(w: usize, tint: &Tint) -> Frame {
     let mut frame = Frame::new(w.max(MIN.0), TITLE_H);
-    title(&mut frame, 0, END);
+    title(&mut frame, 0, END, tint);
     frame
 }
 
@@ -667,9 +678,14 @@ pub fn at(canvas: &Frame, t: f32) -> Frame {
         );
         return frame;
     }
-    let mut frame = blank;
+    title_at(blank, t, &ROSE)
+}
+
+/// Every startup's last part, on an empty canvas: the title comes, rests and
+/// slides up.
+pub(super) fn title_at(mut frame: Frame, t: f32, tint: &Tint) -> Frame {
     let row = title_row(&frame, t);
-    title(&mut frame, row, t);
+    title(&mut frame, row, t, tint);
     frame
 }
 
@@ -752,7 +768,7 @@ mod tests {
         // Big letters: the first ones show before the last, all by the end.
         let lit = |t| ink(&at(&c, t));
         assert!(lit(DARK + 0.6) > 0 && lit(DARK + 0.6) < lit(SHINE));
-        let end = render(&title_frame(c.w), false);
+        let end = render(&title_frame(c.w, &ROSE), false);
         assert_eq!(end.lines().count(), TITLE_H);
         assert!(end.lines().nth(8).unwrap().contains("##########"), "{end}");
         assert!(end.lines().last().unwrap().contains("Bienvenue"));

@@ -1,9 +1,12 @@
 use super::ProviderError;
 use crate::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use crate::{SettingRule, SettingSchema, SettingValue, SettingsProvider};
+use design_tokens::ui::startup::Startup;
 use design_tokens::{Rgb, TokenError, TokenSet};
 use std::str::FromStr;
 
+/// The picture that plays at the first sign-in: `bloom`, `dream` or `cat`.
+pub const STARTUP_SETTING: &str = "appearance.startup";
 pub const THEME_SETTING: &str = "appearance.theme";
 pub const REDUCED_MOTION_SETTING: &str = "accessibility.reduced_motion";
 
@@ -109,6 +112,14 @@ impl SettingsProvider for ThemeSettingsProvider {
                 },
             )
             .expect("dark hours are valid"),
+            SettingSchema::new(
+                STARTUP_SETTING,
+                SettingValue::from(Startup::default().id()),
+                SettingRule::Choice {
+                    options: Startup::ALL.map(|one| one.id().to_owned()).into(),
+                },
+            )
+            .expect("startups are valid choices"),
             minutes(DARK_FROM, 20 * 60),
             minutes(DARK_UNTIL, 7 * 60),
         ]

@@ -10,7 +10,8 @@ use std::process::ExitCode;
 const HELP: &str = "Settings of LyfeOS and Windows.
 
 settings                      open the window
-settings --flower             play the startup flower, then choose a wallpaper
+settings --play               play the startup picture
+settings --flower             play it, then choose a wallpaper
 settings --at-next-sign-in    play it once, the next time you sign in
 settings --no-tracking        turn tracking and adverts in Windows off
 settings --no-extras          remove Copilot, Widgets and other extras of Windows
@@ -39,8 +40,9 @@ fn run(args: &[&str]) -> Result<(), String> {
     use backgrounds_core::flower;
     match args {
         [] => windows::run(false),
+        ["--play"] => flower::play(chosen_startup()),
         ["--flower"] => {
-            flower::play()?;
+            flower::play(chosen_startup())?;
             windows::run(true)
         }
         ["--at-next-sign-in"] => flower::at_next_sign_in(),
@@ -83,6 +85,17 @@ fn quiet_apps() -> Result<(), String> {
     } else {
         Err("Windows kept it as it was".into())
     }
+}
+
+/// Bloom when the settings cannot be read: a picture is no reason to fail.
+#[cfg(windows)]
+fn chosen_startup() -> design_tokens::ui::startup::Startup {
+    let value = store()
+        .ok()
+        .and_then(|mut store| store.get(settings::STARTUP_SETTING).ok());
+    let id = value.as_ref().and_then(|value| value.as_str());
+    id.and_then(design_tokens::ui::startup::Startup::from_id)
+        .unwrap_or_default()
 }
 
 #[cfg(windows)]

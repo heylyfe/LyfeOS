@@ -24,3 +24,18 @@ PNGs on black (view box 440 x 352; `size` in the script has the cat's own), run 
 where rose has a letter, cut the same empty border off all of them, and join
 the frames with a line `~`. The playing order is in `src/ui/art.rs`. The test
 `ascii_art_fits_its_space_or_stays_out` checks the result.
+
+## Dream and Cat, the startups
+
+`src/ui/startup.rs` plays them. Our own drawings again, in `startup.js`: a
+moon, two banks of clouds, and a cat in 18 poses.
+
+| File | Holds |
+|---|---|
+| `startup.js` | the drawings, as code |
+| `startup-build.js` | draws them, gets the letters from Grainrad (same settings and terms as above) and each letter's colour from the drawing |
+| `startup-cat.txt`, `startup-moon.txt`, `startup-clouds.txt` | the result: a line of colours, then per frame its rows of letters and its rows of colours |
+
+The phase of the moon, the stars, the light on the cat and its whiskers are
+worked out while it plays. To make them again: `node startup-build.js`, with
+Playwright's Chromium and internet.

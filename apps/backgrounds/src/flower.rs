@@ -1,4 +1,4 @@
-//! The Bloom startup on the whole screen: once, after the first sign-in.
+//! The chosen startup on the whole screen: once, after the first sign-in.
 //! It runs on the desktop, after Windows let the user in. It never touches
 //! the sign-in itself, asks nothing, and any key or click ends it.
 #![allow(unsafe_code)]
@@ -8,6 +8,7 @@ use crate::paint::Canvas;
 use crate::rose::{self, Glyphs};
 use design_tokens::ui::bloom::{self, Frame};
 use design_tokens::ui::motion::reduced_motion;
+use design_tokens::ui::startup::Startup;
 use design_tokens::ui::win32::{self, wide, AppClass, IconKind};
 use std::mem::{size_of, zeroed};
 use std::path::Path;
@@ -22,12 +23,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 const CLASS: &str = "LyfeOS.Backgrounds.Flower";
 /// After the title rested, the desktop shows through.
 const FADE: f32 = 0.8;
-/// How long the still rose stays when animations are off in Windows.
+/// How long the still picture stays when animations are off in Windows.
 const STILL: f32 = 4.0;
 /// The most letters the startup is made for.
 const MOST: (usize, usize) = (240, 64);
 
 struct State {
+    startup: Startup,
     start: Instant,
     glyphs: Glyphs,
     grid: Frame,
@@ -38,10 +40,11 @@ struct State {
 }
 
 impl State {
-    fn new(width: usize, height: usize) -> Self {
+    fn new(startup: Startup, width: usize, height: usize) -> Self {
         let glyphs = glyphs::make((height / 60).max(width.div_ceil(MOST.0) * 2).max(8));
         let full = glyphs.grid(width, height);
         Self {
+            startup,
             start: Instant::now(),
             grid: Frame::new(full.w.min(MOST.0), full.h.min(MOST.1)),
             glyphs,
@@ -62,9 +65,9 @@ impl State {
         }
         self.drawn = Some(number);
         let frame = if self.still {
-            bloom::still(&self.grid)
+            self.startup.still(&self.grid)
         } else {
-            bloom::at(&self.grid, time)
+            self.startup.at(&self.grid, time)
         };
         self.canvas.pixels.fill(0);
         let (x, y) = (self.canvas.width / 2, self.canvas.height / 2);
@@ -79,7 +82,7 @@ impl State {
         true
     }
 
-    /// How much of the flower still covers the desktop, 1 to 0.
+    /// How much of the picture still covers the desktop, 1 to 0.
     fn cover(&self) -> f32 {
         let time = self.start.elapsed().as_secs_f32();
         if self.still {
@@ -90,11 +93,11 @@ impl State {
 }
 
 /// Plays it on the main screen and returns when it is over.
-pub fn play() -> Result<(), String> {
+pub fn play(startup: Startup) -> Result<(), String> {
     // This also tells Windows that sizes here are real pixels.
     let class = AppClass::register(CLASS, IconKind::LyfeOs, Some(window_proc))?;
     let (width, height) = main_screen();
-    let mut state = State::new(width, height);
+    let mut state = State::new(startup, width, height);
     state.step();
     state.start = Instant::now();
     let state = Box::into_raw(Box::new(state));
@@ -117,7 +120,7 @@ pub fn play() -> Result<(), String> {
         );
         if hwnd.is_null() {
             drop(Box::from_raw(state));
-            return Err("could not open the flower's window".into());
+            return Err("could not open the startup's window".into());
         }
         ui::SetWindowTextW(hwnd, title.as_ptr());
         ui::SetLayeredWindowAttributes(hwnd, 0, 255, ui::LWA_ALPHA);
@@ -213,7 +216,7 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// Asks Windows to start the flower once. Windows itself removes the entry
+/// Asks Windows to play the startup once. Windows itself removes the entry
 /// before it runs it, so it can never play at every sign-in.
 pub fn at_next_sign_in() -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;

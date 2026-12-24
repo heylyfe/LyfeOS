@@ -1,6 +1,6 @@
 # Backgrounds
 
-The library behind **Wallpaper and look** in Settings: pictures for the desktop and the lock screen, and the Bloom rose at the first sign-in.
+The library behind **Wallpaper and look** in Settings: pictures for the desktop and the lock screen, and the startup picture at the first sign-in.
 
 Pick a picture, then **Use on desktop** or **Use on lock screen**. **Put mine back** returns what you had. It changes only your own user account, needs no admin rights, and nothing runs in the background.
 
@@ -8,11 +8,11 @@ Pick a picture, then **Use on desktop** or **Use on lock screen**. **Put mine ba
 
 The photos are not in Git. Settings shows the `.jpg` and `.png` files in the `pictures` folder beside its exe, by name. A file called `Lake gate, Chulho Choi.jpg` shows as "Lake gate, photo by Chulho Choi". `scripts/build-pack.ps1` copies them from `D:\LyfeOS\pictures`. Sources and licences: [docs/THIRD_PARTY.md](../../docs/THIRD_PARTY.md).
 
-Bloom, the last one, is drawn by the app at the size of your screen: the open rose, a little low so the lock screen's clock stays clear.
+The last three, Bloom (a rose), Dream (a moon over clouds) and Cat, are drawn by the app at the size of your screen, a little low so the lock screen's clock stays clear.
 
-## The flower
+## The startup picture
 
-`settings --at-next-sign-in` plays the startup rose once, on the whole main screen, after the next normal Windows sign-in. Setup asks for it after the first install. It takes 12 seconds, at 24 pictures a second. Any key, any click or another window ends it at once. If Windows does not give it the keyboard, a click, Esc, Space or Enter still do. With Windows' animations off, the open rose shows for 4 seconds.
+`settings --at-next-sign-in` plays Bloom, Dream or Cat, whichever `appearance.startup` names, once, on the whole main screen, after the next normal Windows sign-in. Setup asks for it after the first install. It takes 12 seconds, at 24 pictures a second. Any key, any click or another window ends it at once. If Windows does not give it the keyboard, a click, Esc, Space or Enter still do. With Windows' animations off, one still picture shows for 4 seconds. `settings --play` plays it now.
 
 It uses a `RunOnce` value for this user. Windows deletes that value before it runs the program, so it cannot play at every sign-in. It is not part of the sign-in and asks for nothing.
 

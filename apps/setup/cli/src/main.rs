@@ -6,7 +6,7 @@
 mod companion;
 mod welcome;
 
-use settings::PerUserConfigBackend;
+use settings::{PerUserConfigBackend, JARVIS_PILL_COMPANION, STARTUP_SETTING};
 use setup::{
     human_size, Catalogue, Finding, Host, Phase, Plan, Releases, Report, Setup, SetupError,
     UpdateRow, CORE,
@@ -485,12 +485,17 @@ impl<H: Host, R: Releases> App<'_, H, R> {
                     if let Err(e) = welcome::save(&self.prefs_path(), &prefs) {
                         self.ui.say(format!("Could not save your choices: {e}"));
                     }
-                    let kept = PerUserConfigBackend::default_path()
-                        .and_then(|path| companion::keep(&path, &prefs.companion));
-                    if let Err(e) = kept {
-                        self.ui.say(format!("Could not save your companion: {e}"));
+                    for (setting, id) in [
+                        (JARVIS_PILL_COMPANION, &prefs.companion),
+                        (STARTUP_SETTING, &prefs.startup),
+                    ] {
+                        let kept = PerUserConfigBackend::default_path()
+                            .and_then(|path| companion::keep(&path, setting, id));
+                        if let Err(e) = kept {
+                            self.ui.say(format!("Could not save your choice: {e}"));
+                        }
                     }
-                    self.flower_at_next_sign_in(&plan);
+                    self.startup_at_next_sign_in(&plan);
                     self.lighter_windows(&plan, &prefs.language, args.fresh);
                 }
                 if args.fresh {
@@ -801,12 +806,12 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         Err("trying apps needs Windows".into())
     }
 
-    /// After the first install only: the welcome rose once more, on the whole
+    /// After the first install only: the picture just chosen, once, on the whole
     /// screen, when the user signs in to Windows again.
-    fn flower_at_next_sign_in(&mut self, plan: &Plan) {
+    fn startup_at_next_sign_in(&mut self, plan: &Plan) {
         if ask_settings(plan, "--at-next-sign-in") == Some(true) {
             self.ui
-                .say("The flower plays once more at your next sign-in. Any key skips it.");
+                .say("Your startup picture plays once at your next sign-in. Any key skips it.");
         }
     }
 
