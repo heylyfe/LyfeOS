@@ -15,6 +15,7 @@ pub mod bloom;
 mod components;
 pub mod logo;
 pub mod motion;
+pub mod startup;
 
 pub use components::*;
 

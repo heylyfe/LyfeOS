@@ -2,7 +2,7 @@
 //! that is being tried.
 
 use super::paint::KEPT;
-use backgrounds_core::{bloom, photo, pictures, wallpaper, Picture};
+use backgrounds_core::{draw, photo, pictures, wallpaper, Picture, Source};
 use std::path::PathBuf;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
@@ -34,7 +34,7 @@ impl Pictures {
         }
         let me = std::env::current_exe().unwrap_or_default();
         let list = pictures(&me.with_file_name("pictures"));
-        let files: Vec<_> = list.iter().map(|picture| picture.file.clone()).collect();
+        let sources: Vec<_> = list.iter().map(|picture| picture.source.clone()).collect();
         self.all = list
             .into_iter()
             .map(|picture| Shown {
@@ -48,8 +48,8 @@ impl Pictures {
                 return;
             };
             read_now(window);
-            for (index, file) in files.into_iter().enumerate() {
-                if !read_one(window, index, file) {
+            for (index, source) in sources.into_iter().enumerate() {
+                if !read_one(window, index, source) {
                     return;
                 }
             }
@@ -72,7 +72,7 @@ impl Pictures {
         let picture = Picture {
             name: name.into_owned(),
             by: None,
-            file: Some(file.clone()),
+            source: Source::File(file.clone()),
         };
         self.all.push(Shown {
             picture,
@@ -83,7 +83,7 @@ impl Pictures {
         let window = window as isize;
         std::thread::spawn(move || {
             if let Ok(_com) = wallpaper::Com32::start() {
-                read_one(window, index, Some(file));
+                read_one(window, index, Source::File(file));
             }
         });
     }
@@ -132,13 +132,13 @@ fn read_now(window: isize) {
 }
 
 /// `false` when the window is gone.
-fn read_one(window: isize, index: usize, file: Option<PathBuf>) -> bool {
+fn read_one(window: isize, index: usize, source: Source) -> bool {
     let (width, height) = (KEPT.0 as usize, KEPT.1 as usize);
-    let pixels = match file {
-        Some(file) => photo::read(&file, width as u32, height as u32).ok(),
-        None => {
+    let pixels = match source {
+        Source::File(file) => photo::read(&file, width as u32, height as u32).ok(),
+        Source::Startup(one) => {
             let mut pixels = vec![0; width * height];
-            bloom(width, height).copy_to(&mut pixels);
+            draw(one, width, height).copy_to(&mut pixels);
             Some(pixels)
         }
     };

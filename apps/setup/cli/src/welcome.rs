@@ -1,5 +1,5 @@
-//! The first screen: an ASCII rose that blooms, then three calm questions
-//! (language, theme, code colours). Answers are saved once, per user, in
+//! The first screen: an ASCII rose that blooms, then four calm questions
+//! (language, theme, code colours, startup picture). Answers are saved once, per user, in
 //! Setup's own `data` folder, which uninstall keeps unless asked.
 
 use design_tokens::pets;
@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use design_tokens::ui::bloom;
+use design_tokens::ui::startup::Startup;
 
 const FRAME_TIME: Duration = Duration::from_micros(1_000_000 / bloom::FPS as u64);
 
@@ -32,7 +33,7 @@ pub fn bloom(out: &mut dyn Write, look: Look, skip: &mut dyn FnMut() -> bool) {
         let canvas = bloom::Frame::fit(look.size.0, look.size.1);
         let _ = write!(out, "{}", bloom::render(&bloom::still(&canvas), look.ansi));
         if look.ansi {
-            let title = bloom::render(&bloom::title_frame(canvas.w), true);
+            let title = bloom::render(&Startup::Bloom.title_frame(canvas.w), true);
             let _ = writeln!(out, "\n{title}");
         } else {
             // Plain consoles (and screen readers) get the words, not the
@@ -87,6 +88,8 @@ pub struct Prefs {
     /// `theme` (match the theme's syntax colours), `high-contrast` or `plain`.
     pub code_colours: String,
     pub reduced_motion: bool,
+    /// The picture at the first sign-in, a `Startup`'s id.
+    pub startup: String,
     /// A pet's id, or `none`. Asked after the others, see `companion.rs`.
     pub companion: String,
 }
@@ -97,8 +100,8 @@ const LANGS: [(&str, &str); 2] = [("en", "English"), ("fr", "Français")];
 const THEMES: [&str; 4] = ["system", "light", "dark", "high-contrast"];
 const CODE: [&str; 3] = ["theme", "high-contrast", "plain"];
 
-/// The two later questions and their choices, per language.
-fn words(lang: &str) -> [&'static str; 9] {
+/// The later questions and their choices, per language.
+fn words(lang: &str) -> [&'static str; 13] {
     if lang == "fr" {
         [
             "Thème ?",
@@ -110,6 +113,10 @@ fn words(lang: &str) -> [&'static str; 9] {
             "Comme le thème",
             "Contraste élevé",
             "Sans couleur",
+            "Quelle image à votre première connexion ?",
+            "Bloom, une rose qui s'ouvre",
+            "Dream, une lune au-dessus des nuages",
+            "Cat, un chat roux",
         ]
     } else {
         [
@@ -122,6 +129,10 @@ fn words(lang: &str) -> [&'static str; 9] {
             "Match the theme",
             "High contrast",
             "Plain text",
+            "Which picture greets you at your first sign-in?",
+            "Bloom, a rose that opens",
+            "Dream, a moon over the clouds",
+            "Cat, a ginger cat",
         ]
     }
 }
@@ -135,7 +146,7 @@ pub fn choice(answer: Option<String>, n: usize) -> usize {
         .map_or(0, |i| i - 1)
 }
 
-/// Asks the three questions. `ask` shows its text and returns the answer.
+/// Asks the four questions. `ask` shows its text and returns the answer.
 pub fn questions(
     say: &mut dyn FnMut(&str),
     ask: &mut dyn FnMut(&str) -> Option<String>,
@@ -159,6 +170,12 @@ pub fn questions(
         say(&format!("  {}. {label}", i + 1));
     }
     let code = CODE[choice(ask("(Enter = 1)"), CODE.len())];
+
+    say(&format!("\n{}", w[9]));
+    for (i, label) in w[10..].iter().enumerate() {
+        say(&format!("  {}. {label}", i + 1));
+    }
+    let startup = Startup::ALL[choice(ask("(Enter = 1)"), Startup::ALL.len())];
     say("");
 
     Prefs {
@@ -167,6 +184,7 @@ pub fn questions(
         theme: theme.into(),
         code_colours: code.into(),
         reduced_motion,
+        startup: startup.id().into(),
         companion: pets::DEFAULT.into(),
     }
 }
@@ -235,7 +253,7 @@ mod tests {
 
     #[test]
     fn questions_default_to_the_first_choice_and_speak_french() {
-        let mut answers = ["2", "", "9"].map(|s| Some(s.to_owned())).into_iter();
+        let mut answers = ["2", "", "9", "3"].map(|s| Some(s.to_owned())).into_iter();
         let mut said = Vec::new();
         let prefs = questions(
             &mut |s| said.push(s.to_owned()),
@@ -250,10 +268,11 @@ mod tests {
             ),
             ("fr", "system", "theme")
         );
+        assert_eq!(prefs.startup, "cat");
         assert!(said.iter().any(|s| s.contains("Thème")));
         // Closed input still finishes with defaults.
         let prefs = questions(&mut |_| {}, &mut |_| None, false);
-        assert_eq!(prefs.language, "en");
+        assert_eq!((&*prefs.language, &*prefs.startup), ("en", "bloom"));
     }
 
     #[test]

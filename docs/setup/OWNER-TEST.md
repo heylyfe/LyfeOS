@@ -67,14 +67,15 @@ Needs two packs from `scripts\build-pack.ps1`, the second with a higher `-Versio
 4. When it ends, expect both apps to close and your note to be in `Documents\LyfeOS trial`. Answer `n` to "Install what you tried?". `%TEMP%\LyfeOS-try` must be gone.
 5. Run it again and close the terminal window with its X while the apps are open. Expect the apps to close. If the folder is still there, run `.\setup.exe list` and expect it to be removed.
 
-## Part F: the flower at the first sign-in (about 5 minutes)
+## Part F: the startup picture at the first sign-in (about 8 minutes)
 
-Before the pack is built, the photos must be in `D:\LyfeOS\pictures`.
+Before the pack is built, the photos must be in `D:\LyfeOS\pictures`, with `startup-cat.txt` from `startup-dream-cat` in the project files beside them.
 
-1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Settings with the rest. Expect the line "The flower plays once more at your next sign-in. Any key skips it."
-2. Sign out and sign in again. After the normal Windows sign-in, expect the rose on the whole main screen for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
-3. Sign out and in once more. Expect no flower.
+1. Do Part C steps 1 and 2 with a pack from `scripts\build-pack.ps1`, and install Settings with the rest. At the question about your first sign-in pick 3, Cat. Expect the line "Your startup picture plays once at your next sign-in. Any key skips it."
+2. Sign out and sign in again. After the normal Windows sign-in, expect light over grass, the kitten, LyfeOS in tall letters and the stars, on the whole main screen (two green eyes and a ginger cat mean `startup-cat.txt` was not in the pack) for about 12 seconds, then the desktop, then the Settings window at Wallpaper and look. Note how long it takes to appear and whether it stutters.
+3. Sign out and in once more. Expect no picture.
 4. Run `& "$env:LOCALAPPDATA\Programs\LyfeOS\settings\launch.exe" --flower` and press a key at once. Expect the window right away.
+   Then in Settings, Wallpaper and look, **Startup**, pick each of Bloom, Dream and Cat and press **Play**. Compare Dream and Cat with `startup-dream-cat` in the project files, press Space during one and click during another: both must end at once and not start again.
 5. In Settings, open **Wallpaper and look**, pick a picture and press **Use on desktop** and **Use on lock screen**, then Win+L to look. Press **Put mine back** and look again. Expect your own pictures. If your lock screen was Windows Spotlight, expect its last picture, and turn Spotlight on again in Settings > Personalisation > Lock screen.
 6. With two monitors that have different pictures, repeat step 5. Expect each to get its own picture back.
 
@@ -118,7 +119,7 @@ First make a restore point (Start, "Create a restore point"), and copy anything 
 
 1. Run `scripts\build-release.ps1 -Version 0.1.0`, unzip `LyfeOS-0.1.0.zip` somewhere else and follow [USB.md](USB.md). Expect a **Network** line with this PC's card, unless Windows brought its driver itself. Write down how long **Make LyfeOS stick** takes and both sizes it prints.
 2. Leave Secure Boot and the TPM on. Expect the PC to start from the stick, and Windows Setup to ask for the drive.
-3. After the sign-in expect the flower, the questions, then the installation with no other question and no permission prompt.
+3. After the sign-in expect the rose, the questions, then the installation with no other question and no permission prompt.
 4. Restart. Expect Session, Helper and Launcher to run, and Ctrl+Space to open Launcher.
 5. Look for Copilot, Widgets, Teams and Solitaire in Start. Expect none, also an hour later with internet.
 6. Do Part H steps 3 to 6. In Settings, System, **Activation** must say active, and Windows Security must be green.

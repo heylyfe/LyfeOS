@@ -8,7 +8,7 @@ param(
     [string]$Version = "0.1.0",
     [string]$Out = "D:\LyfeOS\build",
     [string]$Key = "D:\LyfeOS\keys\release-key.txt",
-    # The photos for Settings. They are never in Git (apps/backgrounds/README.md).
+    # The photos for Settings, and startup-cat.txt if Cat is your own. They are never in Git (apps/backgrounds/README.md).
     [string]$Pictures = "D:\LyfeOS\pictures"
 )
 $ErrorActionPreference = "Stop"
@@ -99,9 +99,9 @@ foreach ($app in $apps) {
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
     # Agents start the first at each event; the second shows the cards.
     if ($id -eq "workspaces") { Copy-Item (Join-Path $release "workspaces-hook.exe"), (Join-Path $release "workspaces-cards.exe") $dir }
-    if ($id -eq "settings" -and (Test-Path (Join-Path $Pictures "*.jpg"))) {
+    if ($id -eq "settings" -and (Test-Path $Pictures)) {
         New-Item -ItemType Directory -Force (Join-Path $dir "pictures") | Out-Null
-        Copy-Item (Join-Path $Pictures "*.jpg") (Join-Path $dir "pictures")
+        Copy-Item (Join-Path $Pictures "*") (Join-Path $dir "pictures") -Include "*.jpg", "startup-cat.txt"
     }
     if ($id -eq "automation") {
         # Routines run each step in a second program.

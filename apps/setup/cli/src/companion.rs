@@ -3,7 +3,7 @@
 
 use design_tokens::pets::{self, Pet, SIZE};
 use design_tokens::Rgb;
-use settings::{BackendError, PerUserConfigBackend, SettingsBackend, JARVIS_PILL_COMPANION};
+use settings::{BackendError, PerUserConfigBackend, SettingsBackend};
 use std::path::Path;
 use std::time::Duration;
 
@@ -106,11 +106,12 @@ fn picture(pets: &[&Pet], moving: bool) -> String {
     out
 }
 
-/// Tells Settings, where the pill reads it. A choice made there earlier stays.
-pub fn keep(config: &Path, id: &str) -> Result<(), BackendError> {
+/// Tells Settings the companion or the startup picture. A choice made there
+/// earlier stays.
+pub fn keep(config: &Path, setting: &str, id: &str) -> Result<(), BackendError> {
     let mut settings = PerUserConfigBackend::new(config);
-    if settings.read(JARVIS_PILL_COMPANION)?.is_none() {
-        settings.write(JARVIS_PILL_COMPANION, &id.into(), false)?;
+    if settings.read(setting)?.is_none() {
+        settings.write(setting, &id.into(), false)?;
     }
     Ok(())
 }
@@ -118,6 +119,7 @@ pub fn keep(config: &Path, id: &str) -> Result<(), BackendError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use settings::JARVIS_PILL_COMPANION;
 
     fn asked(answer: Option<&str>, look: Look) -> (String, String) {
         let mut text = String::new();
@@ -175,8 +177,8 @@ mod tests {
     fn settings_gets_the_choice_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Settings").join("config.json");
-        keep(&path, "frog").unwrap();
-        keep(&path, "fox").unwrap();
+        keep(&path, JARVIS_PILL_COMPANION, "frog").unwrap();
+        keep(&path, JARVIS_PILL_COMPANION, "fox").unwrap();
         let mut settings = PerUserConfigBackend::new(&path);
         let kept = settings.read(JARVIS_PILL_COMPANION).unwrap();
         assert_eq!(kept, Some("frog".into()));

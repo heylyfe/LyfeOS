@@ -61,6 +61,8 @@ pub enum Act {
     Tile(usize),
     Startup(Startup),
     Pet(String),
+    /// The startup picture, on the whole screen.
+    Play,
     NoTracking,
     /// One of `tracking::SENDERS`.
     Sender(usize),
@@ -314,6 +316,11 @@ impl Builder<'_> {
                 Row::Block(Block::Changed) => self.changes(4),
                 Row::Block(Block::Pictures) => self.pictures(),
                 Row::Block(Block::Tiles) => self.tiles(),
+                Row::Block(Block::Play) => {
+                    let play = self.button(Act::Play, "Play", Look::Soft);
+                    let hint = "On the whole screen. Any key or click ends it";
+                    self.row("See it now", hint, line, vec![play]);
+                }
                 Row::Block(Block::Startup) => self.startup(),
                 Row::Block(Block::Pets) => self.pets(),
                 Row::Block(Block::NoTracking) => self.no_tracking(),

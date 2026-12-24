@@ -34,6 +34,7 @@ use settings_app::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -737,6 +738,13 @@ impl State {
                 self.remake();
             }
             Act::Pet(id) => self.pet(&id),
+            Act::Play => {
+                // Its own program: it covers the screen and ends by itself.
+                let me = std::env::current_exe();
+                if let Err(error) = me.and_then(|me| Command::new(me).arg("--play").spawn()) {
+                    self.say(format!("It did not start: {error}"), Vec::new());
+                }
+            }
             Act::NoTracking => {
                 let on = system::senders_on();
                 let only_mine = on.is_empty();

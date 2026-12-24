@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #177 | Startup pictures Dream and Cat beside the rose, and a cat of your own from a file kept out of Git | this branch | Yes (after Marie's yes). Tried in Wine only; the first sign-in and Setup's new question were not tried on real Windows. |
 | #173 | Five upgrades (every app opened on GitHub's Windows, Update all with real icons, Move to a new Windows, network drivers on the stick, PC check-up) and a quieter Notepad | this branch | Yes (after Marie's yes). All checks pass, 25 app windows open on GitHub's Windows. Update all, Move and PC check-up were tried in Wine only; the stick with drivers and a real PC are not tested. |
 | #176 | Set up coding tools in one go, on the Code tab of Packages | this branch | Yes (after Marie's yes). Tests pass on GitHub's Windows machines; the page and the installing were tried in Wine only, with a stand-in for WinGet. |
 | #175 | Five performance modes: Normal, Gaming, Saver, Minimal and AI | this branch | Yes (after Marie's yes). Tried in Wine only, which has no power plans. Memory and power savings not measured. |

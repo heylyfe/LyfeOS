@@ -42,7 +42,7 @@ pub use screenshot::{
 };
 pub use theme::{
     effective_reduced_motion, theme_background, ReducedMotionSettingsProvider, ResolvedTheme,
-    ThemePreference, ThemeSettingsProvider, REDUCED_MOTION_SETTING, THEME_SETTING,
+    ThemePreference, ThemeSettingsProvider, REDUCED_MOTION_SETTING, STARTUP_SETTING, THEME_SETTING,
 };
 pub use updater::{
     UpdaterSettingsProvider, UPDATES_AUTOMATIC, UPDATES_CHANNEL, UPDATES_PINNED_VERSION,

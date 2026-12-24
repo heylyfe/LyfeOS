@@ -30,6 +30,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        settings::STARTUP_SETTING,
+        "Startup picture",
+        "welcome animation bloom rose dream moon cat ascii accueil chat lune",
+        Unit::None,
+    ),
+    (
         "appearance.theme",
         "Theme of LyfeOS apps",
         "dark light mode colour color contrast sombre clair",

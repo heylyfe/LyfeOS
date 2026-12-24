@@ -23,6 +23,8 @@ pub enum Block {
     Pictures,
     /// Light, dark, or dark at sunset.
     Tiles,
+    /// Shows the startup picture that is chosen.
+    Play,
     Startup,
     Pets,
     /// Turns every advert and all tracking in Windows off.
@@ -101,6 +103,7 @@ pub const PLACES: &[Place] = &[
                     Links(&["personalization-colors", "themes", "fonts", "lockscreen"]),
                 ],
             ),
+            card("Startup", &[Set("appearance.startup"), Part(B::Play)]),
         ],
     ),
     place(
