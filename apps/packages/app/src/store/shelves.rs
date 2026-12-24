@@ -150,6 +150,7 @@ const FOR: &[(&str, &str)] = &[
     ("GodotEngine.GodotEngine", "Make your own games"),
     ("Rustlang.Rustup", "Tools for Rust"),
     ("Docker.DockerDesktop", "Run things in containers"),
+    ("Microsoft.WSL", "Linux inside Windows"),
     ("OpenJS.NodeJS.LTS", "Run JavaScript"),
     (
         "Microsoft.VisualStudio.BuildTools",

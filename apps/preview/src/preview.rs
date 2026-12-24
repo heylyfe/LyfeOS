@@ -39,7 +39,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Ok(Box::new(app))
         }),
-    )?;
+    )
+    .inspect_err(|_error| {
+        #[cfg(windows)]
+        design_tokens::ui::win32::show_no_window("Preview", &_error.to_string());
+    })?;
     Ok(())
 }
 

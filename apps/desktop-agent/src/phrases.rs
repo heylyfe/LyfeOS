@@ -339,6 +339,22 @@ const PHRASES: &[(&str, &[&str])] = &[
     ("press shift+f10", &[
         "right click menu", "open the right click menu", "context menu", "menu contextuel",
     ]),
+    ("press win+alt+k", &[
+        "mute my mic", "mute my microphone", "unmute my mic", "unmute my microphone",
+        "coupe mon micro", "remets mon micro",
+    ]),
+    ("press ctrl+alt+t", &[
+        "copy the text on my screen", "copy text from the screen",
+        "copie le texte à l'écran",
+    ]),
+    ("press ctrl+shift+a", &["search tabs", "search my tabs", "find a tab", "cherche un onglet"]),
+    ("press ctrl+down", &["next paragraph", "paragraphe suivant"]),
+    ("press ctrl+up", &["previous paragraph", "paragraphe précédent"]),
+    ("press ctrl+shift+down", &["select the next paragraph", "sélectionne le paragraphe suivant"]),
+    ("press shift+down", &["select the next line", "sélectionne la ligne suivante"]),
+    ("press win+ctrl+f4", &[
+        "close this desktop", "close the desktop", "close this virtual desktop", "ferme ce bureau",
+    ]),
     ("press up", &["arrow up", "up arrow", "move up", "go up", "flèche du haut", "monte"]),
     ("press down", &["arrow down", "down arrow", "move down", "go down", "flèche du bas"]),
     ("press left", &["arrow left", "left arrow", "move left", "go left", "flèche de gauche"]),
@@ -431,6 +447,20 @@ const SETTINGS: &[(&str, &[&str])] = &[
         "windows security", "windows defender", "antivirus", "sécurité windows",
     ]),
     ("recovery", &["recovery", "récupération"]),
+    ("display-advanced", &["refresh rate", "advanced display", "fréquence d'écran"]),
+    ("sound-devices", &["sound devices", "audio devices", "périphériques audio"]),
+    ("network-proxy", &["proxy"]),
+    ("activation", &["activation"]),
+    ("backup", &["backup", "windows backup", "sauvegarde"]),
+    ("developers", &["developer", "developer mode", "développeur"]),
+    ("otherusers", &["other users", "family", "autres utilisateurs", "famille"]),
+    ("emailandaccounts", &["email accounts", "comptes de messagerie"]),
+    ("autoplay", &["autoplay", "lecture automatique"]),
+    ("optionalfeatures", &["optional features", "fonctionnalités facultatives"]),
+    ("windowsupdate-history", &["update history", "historique des mises à jour"]),
+    ("easeofaccess-keyboard", &["sticky keys", "on-screen keyboard", "touches rémanentes"]),
+    ("easeofaccess-closedcaptioning", &["captions", "subtitles", "sous-titres"]),
+    ("easeofaccess-audio", &["mono audio", "audio mono"]),
     ("troubleshoot", &["troubleshoot", "troubleshooting", "dépannage"]),
 ];
 const SCROLL_DOWN: &[&str] = &[
@@ -619,6 +649,51 @@ const ENGINES: &[(&[&str], &str)] = &[
     (&["netflix"], "https://www.netflix.com/search?q="),
     (&["twitch"], "https://www.twitch.tv/search?term="),
     (&["spotify"], "https://open.spotify.com/search/"),
+    (&["steam"], "https://store.steampowered.com/search/?term="),
+    (&["ebay"], "https://www.ebay.com/sch/i.html?_nkw="),
+    (&["pinterest"], "https://www.pinterest.com/search/pins/?q="),
+    (&["soundcloud"], "https://soundcloud.com/search?q="),
+    (
+        &["stack overflow", "stackoverflow"],
+        "https://stackoverflow.com/search?q=",
+    ),
+    (&["vinted"], "https://www.vinted.fr/catalog?search_text="),
+    (
+        &["leboncoin", "le bon coin"],
+        "https://www.leboncoin.fr/recherche?text=",
+    ),
+];
+/// Google's code for a language, by its English and French name.
+const LANGUAGES: &[(&str, &[&str])] = &[
+    ("fr", &["french", "français"]),
+    ("en", &["english", "anglais"]),
+    ("es", &["spanish", "espagnol"]),
+    ("de", &["german", "allemand"]),
+    ("it", &["italian", "italien"]),
+    ("pt", &["portuguese", "portugais"]),
+    ("ja", &["japanese", "japonais"]),
+    ("ko", &["korean", "coréen"]),
+    ("zh-CN", &["chinese", "chinois"]),
+    ("ar", &["arabic", "arabe"]),
+    ("ru", &["russian", "russe"]),
+    ("nl", &["dutch", "néerlandais"]),
+];
+const TRANSLATE: &[&str] = &[
+    "translate ",
+    "how do you say ",
+    "how do i say ",
+    "traduis ",
+    "comment dit-on ",
+    "comment on dit ",
+];
+const DIRECTIONS: &[&str] = &[
+    "directions to ",
+    "get directions to ",
+    "give me directions to ",
+    "how do i get to ",
+    "itinéraire vers ",
+    "itinéraire pour ",
+    "comment aller à ",
 ];
 const SEARCH: &[&str] = &[
     "search for ",
@@ -665,7 +740,7 @@ pub(crate) fn phrase_lines(said: &str, context: &PlanContext) -> Option<String> 
     let (what, count) = repeated(said);
     let line = phrase_line(what, context)?;
     // Closing asks each time, so it is never one of many.
-    if count > 1 && ["press ctrl+w", "press alt+f4"].contains(&line.as_str()) {
+    if count > 1 && ["press ctrl+w", "press alt+f4", "press win+ctrl+f4"].contains(&line.as_str()) {
         return None;
     }
     Some(vec![line; count].join("\n"))
@@ -760,6 +835,11 @@ pub(crate) fn typed_text(task: &str) -> Option<String> {
 pub(crate) fn spoken_link(said: &str) -> Option<String> {
     settings_page(said)
         .or_else(|| web_search(said))
+        .or_else(|| translation(said))
+        .or_else(|| {
+            let place = after(said, DIRECTIONS)?;
+            link_with("https://www.google.com/maps/dir/?api=1&destination=", place)
+        })
         .or_else(|| spoken_address(said))
 }
 
@@ -820,6 +900,21 @@ fn web_search(said: &str) -> Option<String> {
         let looked_up = || Some((engine("google")?, after(said, &["look up "])?));
         ends.or_else(starts).or_else(looked_up)?
     };
+    link_with(address, what)
+}
+
+/// "translate good night into French" on Google Translate.
+fn translation(said: &str) -> Option<String> {
+    let (what, name) = [" to ", " into ", " in ", " en "]
+        .iter()
+        .filter_map(|join| after(said, TRANSLATE)?.rsplit_once(join))
+        .find(|(_, name)| LANGUAGES.iter().any(|(_, names)| names.contains(name)))?;
+    let (code, _) = LANGUAGES.iter().find(|(_, names)| names.contains(&name))?;
+    let address = format!("https://translate.google.com/?sl=auto&op=translate&tl={code}&text=");
+    link_with(&address, what)
+}
+
+fn link_with(address: &str, what: &str) -> Option<String> {
     let mut link = address.to_string();
     for byte in what.trim().bytes() {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
@@ -959,7 +1054,7 @@ mod tests {
     fn every_phrase_is_one_valid_line_and_only_closing_asks() {
         let mut seen = std::collections::HashSet::new();
         for (line, phrases) in PHRASES {
-            let asks = ["press ctrl+w", "press alt+f4"].contains(line);
+            let asks = ["press ctrl+w", "press alt+f4", "press win+ctrl+f4"].contains(line);
             let expected = if asks { "confirm" } else { "allow" };
             for phrase in *phrases {
                 assert_eq!(verdict(phrase, line), expected, "{line}");
@@ -1116,6 +1211,22 @@ mod tests {
                 "ms-settings:display".into(),
             ),
             ("go to example dot com", "example.com".into()),
+            (
+                "translate good night into french",
+                "https://translate.google.com/?sl=auto&op=translate&tl=fr&text=good%20night".into(),
+            ),
+            (
+                "comment dit-on chat en japonais",
+                "https://translate.google.com/?sl=auto&op=translate&tl=ja&text=chat".into(),
+            ),
+            (
+                "directions to gare de lyon",
+                "https://www.google.com/maps/dir/?api=1&destination=gare%20de%20lyon".into(),
+            ),
+            (
+                "search steam for hades",
+                "https://store.steampowered.com/search/?term=hades".into(),
+            ),
         ] {
             assert_eq!(spoken_link(said).as_ref(), Some(&link), "{said}");
             let line = format!("open \"{link}\"");
@@ -1127,6 +1238,8 @@ mod tests {
             "find my internet bills",
             "open spotify",
             "open echo settings",
+            "translate this page",
+            "translate the menu to plain words",
         ] {
             assert_eq!(spoken_link(said), None, "{said}");
         }

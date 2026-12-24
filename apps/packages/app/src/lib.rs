@@ -333,6 +333,7 @@ fn one_app(what: &str, id: &str) -> Vec<String> {
 }
 
 pub mod icons;
+pub mod linux;
 #[cfg(windows)]
 pub mod my_pc;
 #[cfg(windows)]

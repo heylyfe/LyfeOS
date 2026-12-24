@@ -4,8 +4,8 @@
 
 use super::panel::Mark;
 use super::smooth::{inset, mix};
-use super::wide;
-use crate::ui::{colorref, Metrics, UiTheme};
+use super::{wide, with_backslashes};
+use crate::ui::{colorref, fonts, Metrics, UiTheme};
 use crate::{pets, Rgb};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -169,9 +169,28 @@ impl Canvas {
         self.stroke(center, center, radius * 2.0, color);
     }
 
+    /// `text` for GDI, without the yen signs of our own font.
+    fn letters_of(&self, text: &str, font: gdi::HFONT) -> Vec<u16> {
+        if !text.contains('\\') {
+            return wide(text);
+        }
+        let mut face = [0u16; 32];
+        let length = unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::GetTextFaceW(self.hdc, face.len() as i32, face.as_mut_ptr())
+        };
+        // The length counts the closing zero.
+        let face = String::from_utf16_lossy(&face[..(length - 1).max(0) as usize]);
+        if face == fonts::UI {
+            wide(&with_backslashes(text))
+        } else {
+            wide(text)
+        }
+    }
+
     /// One line of text, cut with dots when it does not fit.
     pub fn text(&mut self, text: &str, mut rect: RECT, font: gdi::HFONT, color: Rgb, align: u32) {
-        let text = wide(text);
+        let text = self.letters_of(text, font);
         let how = gdi::DT_VCENTER | gdi::DT_SINGLELINE | gdi::DT_NOPREFIX | gdi::DT_END_ELLIPSIS;
         unsafe {
             gdi::SelectObject(self.hdc, font);
@@ -212,7 +231,7 @@ impl Canvas {
 
     /// Text on as many lines as fit.
     pub fn lines(&mut self, text: &str, mut rect: RECT, font: gdi::HFONT, color: Rgb) {
-        let text = wide(text);
+        let text = self.letters_of(text, font);
         // DT_EDITCONTROL leaves out a last line that would be cut in half.
         let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_END_ELLIPSIS;
         unsafe {
@@ -222,10 +241,27 @@ impl Canvas {
         }
     }
 
+    /// How high [`Canvas::lines`] needs to be to show all of `text`.
+    pub fn lines_height(&self, text: &str, width: i32, font: gdi::HFONT) -> i32 {
+        let text = wide(text);
+        let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_CALCRECT;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: width,
+            bottom: 0,
+        };
+        unsafe {
+            gdi::SelectObject(self.hdc, font);
+            gdi::DrawTextW(self.hdc, text.as_ptr(), -1, &mut rect, how);
+        }
+        rect.bottom
+    }
+
     /// Text on as many lines as it takes, in the middle of `rect`. When it is
     /// too long it starts at the top, like [`Canvas::lines`].
     pub fn lines_centered(&mut self, text: &str, rect: RECT, font: gdi::HFONT, color: Rgb) {
-        let text = wide(text);
+        let text = self.letters_of(text, font);
         let how = gdi::DT_WORDBREAK | gdi::DT_NOPREFIX | gdi::DT_EDITCONTROL | gdi::DT_CENTER;
         let (mut size, mut place) = (rect, rect);
         unsafe {
@@ -245,7 +281,7 @@ impl Canvas {
     }
 
     pub fn text_width(&self, text: &str, font: gdi::HFONT) -> i32 {
-        let text = wide(text);
+        let text = self.letters_of(text, font);
         unsafe {
             gdi::SelectObject(self.hdc, font);
             let mut size = zeroed();

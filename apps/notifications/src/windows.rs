@@ -24,16 +24,24 @@ pub const DEFAULT_AUMID: &str = "LyfeOS.Notifications";
 /// Seconds between 1601-01-01 (Windows epoch) and 1970-01-01.
 const EPOCH_DIFF_SECS: i64 = 11_644_473_600;
 
+/// Makes its notifier anew each time: one made before the thread became an STA
+/// (opening a window with drag and drop or a dialog does that) cannot schedule
+/// afterwards, "No such interface supported".
 pub struct ToastBackend {
     aumid: HSTRING,
-    notifier: ToastNotifier,
 }
 
 impl ToastBackend {
     pub fn new(aumid: &str) -> Result<Self, DeliveryError> {
-        let aumid = HSTRING::from(aumid);
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&aumid).map_err(err)?;
-        Ok(Self { aumid, notifier })
+        let backend = Self {
+            aumid: HSTRING::from(aumid),
+        };
+        backend.notifier()?;
+        Ok(backend)
+    }
+
+    fn notifier(&self) -> Result<ToastNotifier, DeliveryError> {
+        ToastNotificationManager::CreateToastNotifierWithId(&self.aumid).map_err(err)
     }
 }
 
@@ -59,7 +67,7 @@ impl DeliveryBackend for ToastBackend {
             .map_err(err)?;
             toast.SetExpirationTime(&value).map_err(err)?;
         }
-        self.notifier.Show(&toast).map_err(err)
+        self.notifier()?.Show(&toast).map_err(err)
     }
 
     fn withdraw(&mut self, id: u64, source: &Source) -> Result<(), DeliveryError> {
@@ -76,14 +84,12 @@ impl DeliveryBackend for ToastBackend {
 
     fn replace_schedule(&mut self, group: &str, items: &[Scheduled]) -> Result<(), DeliveryError> {
         let group = HSTRING::from(group);
-        let pending = self
-            .notifier
-            .GetScheduledToastNotifications()
-            .map_err(err)?;
+        let notifier = self.notifier()?;
+        let pending = notifier.GetScheduledToastNotifications().map_err(err)?;
         for index in 0..pending.Size().map_err(err)? {
             let toast = pending.GetAt(index).map_err(err)?;
             if toast.Group().map_err(err)? == group {
-                self.notifier.RemoveFromSchedule(&toast).map_err(err)?;
+                notifier.RemoveFromSchedule(&toast).map_err(err)?;
             }
         }
         for (index, item) in items.iter().enumerate() {
@@ -107,7 +113,7 @@ impl DeliveryBackend for ToastBackend {
                 .SetTag(&HSTRING::from(format!("s{index}")))
                 .map_err(err)?;
             toast.SetGroup(&group).map_err(err)?;
-            self.notifier.AddToSchedule(&toast).map_err(err)?;
+            notifier.AddToSchedule(&toast).map_err(err)?;
         }
         Ok(())
     }
