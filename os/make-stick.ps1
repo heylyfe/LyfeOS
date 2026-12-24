@@ -34,14 +34,21 @@ $extras = @(
     "Microsoft.Windows.DevHome"
 )
 $policies = @(
-    @("Pc", "DataCollection", "AllowTelemetry", 0),
-    @("Pc", "DataCollection", "LimitDiagnosticLogCollection", 1),
-    @("Pc", "DataCollection", "LimitDumpCollection", 1),
-    @("Pc", "DataCollection", "DoNotShowFeedbackNotifications", 1),
-    @("Person", "Explorer", "DisableSearchBoxSuggestions", 1),
-    @("Pc", "Windows Search", "EnableDynamicContentInWSB", 0),
-    @("Pc", "System", "EnableActivityFeed", 0),
-    @("Pc", "DeliveryOptimization", "DODownloadMode", 0)
+    @("Pc", "Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0),
+    @("Pc", "Policies\Microsoft\Windows\DataCollection", "LimitDiagnosticLogCollection", 1),
+    @("Pc", "Policies\Microsoft\Windows\DataCollection", "LimitDumpCollection", 1),
+    @("Pc", "Policies\Microsoft\Windows\DataCollection", "DoNotShowFeedbackNotifications", 1),
+    @("Person", "Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", 1),
+    @("Pc", "Policies\Microsoft\Windows\Windows Search", "EnableDynamicContentInWSB", 0),
+    @("Pc", "Policies\Microsoft\Windows\System", "EnableActivityFeed", 0),
+    @("Pc", "Policies\Microsoft\Windows\DeliveryOptimization", "DODownloadMode", 0),
+    @("Pc", "Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 1),
+    @("Pc", "Policies\Microsoft\Windows\WindowsAI", "DisableClickToDo", 1),
+    @("Pc", "Microsoft\Windows\CurrentVersion\Policies\Paint", "DisableCocreator", 1),
+    @("Pc", "Microsoft\Windows\CurrentVersion\Policies\Paint", "DisableImageCreator", 1),
+    @("Pc", "Microsoft\Windows\CurrentVersion\Policies\Paint", "DisableGenerativeFill", 1),
+    @("Pc", "Microsoft\Windows\CurrentVersion\Policies\Explorer", "AllowOnlineTips", 0),
+    @("Pc", "Policies\Microsoft\Windows NT\Terminal Services", "fAllowToGetHelp", 0)
 )
 $services = @("DiagTrack")
 
@@ -140,7 +147,7 @@ try {
     Invoke-Reg load HKLM\LYFE_PERSON "$mount\Users\Default\NTUSER.DAT"
     foreach ($policy in $policies) {
         $hive = if ($policy[0] -eq "Pc") { "LYFE_PC" } else { "LYFE_PERSON\Software" }
-        Set-Value "$hive\Policies\Microsoft\Windows\$($policy[1])" $policy[2] $policy[3]
+        Set-Value "$hive\$($policy[1])" $policy[2] $policy[3]
     }
     foreach ($service in $services) {
         $key = "LYFE_SYSTEM\ControlSet001\Services\$service"

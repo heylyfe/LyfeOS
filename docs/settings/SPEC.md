@@ -130,10 +130,10 @@ Where Microsoft documents the names, they were checked against its [Windows 11 s
 
 ### Tracking
 
-`apps/settings/app/src/tracking.rs` holds the four things that only an administrator can stop, for the whole PC: usage data, web results in the Start menu, activity history, and sharing updates with other PCs. Marie asked for these to be off by default on 2026-12-23.
+`apps/settings/app/src/tracking.rs` holds the things that only an administrator can stop, for the whole PC. Usage data, web results in the Start menu, activity history, and sharing updates with other PCs are there since 2026-12-23, when Marie asked for them to be off by default. Recall and Click to Do, AI in Paint, online tips in Windows Settings, and Remote Assistance joined on 2026-12-24 ([why these](TWEAKS.md)). With Recall off, Windows deletes the pictures it saved.
 
-- Only documented policies under `Software\Policies\Microsoft\Windows`, and one service, `DiagTrack` (Connected User Experiences and Telemetry). Home and Pro read `AllowTelemetry` 0 as 1, so the service is what stops the rest. Microsoft lists it as [OK to disable](https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services) for Windows IoT Enterprise, a guide for fixed-purpose devices.
-- Settings starts a second copy of itself through the Windows permission prompt. That copy takes the four known names only, makes the change and ends. Nothing stays behind with rights.
+- Only documented policies (under `Software\Policies`, or `Policies` of `CurrentVersion` for Paint and the tips), and one service, `DiagTrack` (Connected User Experiences and Telemetry). Home and Pro read `AllowTelemetry` 0 as 1, so the service is what stops the rest. Microsoft lists it as [OK to disable](https://learn.microsoft.com/en-us/windows/iot/iot-enterprise/optimize/services) for Windows IoT Enterprise, a guide for fixed-purpose devices.
+- Settings starts a second copy of itself through the Windows permission prompt. That copy takes the known names only, makes the change and ends. Nothing stays behind with rights.
 - On again means the policy values are deleted and the service starts with Windows, as in a new Windows.
 - Afterwards the values are read back, and the service manager is asked. What Windows kept is reported.
 - Left alone: crash reports (`WerSvc`), Defender, Windows Update, the hosts file, Secure Boot and TPM.
@@ -173,7 +173,25 @@ One page that only reads, each time it opens (`checkup.rs`):
 - Memory: the speed now against the speed it is sold for. Both come from the BIOS tables (`GetSystemFirmwareTable`, no administrator). With EXPO or XMP off many BIOSes name only the slow standard speed, so the number in the part number, such as `F5-6000J3038F16G`, counts too. A name without such a number gives no warning.
 - Each screen: its refresh rate against the highest at the same size, with a button to Windows' own page.
 
+- The graphics card: whether it plans its own work (HAGS, asked with `D3DKMTQueryAdapterInfo`), and the version and age of a Radeon driver. LyfeOS does not ask AMD for the newest one; a driver older than 90 days gets a hint, and a button opens AMD's page.
+- Crashes of the last 30 days, from Windows' own System log: blue screens (`WER-SystemErrorReporting` 1001), hardware errors (`WHEA-Logger`, without its information lines) and sudden stops (`Kernel-Power` 41). Nothing leaves the PC.
+
 LyfeOS never changes the BIOS and does not set the refresh rate.
+
+### Tweaks
+
+Their own page since Marie asked for it on 2026-12-24. [All 90 tweaks we looked at](TWEAKS.md), and why most are not here. Each is a switch that goes back the same way, and those of this user also have an Undo.
+
+**Did a change help my game?** (`measure.rs`, `frames.rs`) is the before and after test. A second copy of Settings, started through the Windows permission prompt, waits up to 5 minutes for a game on the whole screen, lets it run for 10 seconds, and then listens for a minute to when it hands over a picture. A sound marks the beginning and the end.
+
+- It listens with Event Tracing for Windows, to the DXGI, Direct3D 9 and graphics kernel providers, as [PresentMon](https://github.com/GameTechDev/PresentMon) (MIT) does. The event numbers were looked up there; no code was taken. Nothing is loaded into the game.
+- It writes no file as administrator: the answer is the number the copy ends with. Settings keeps the last two in `measure.json`.
+- "The slowest moments" is the rate of the slowest hundredth of the pictures. A difference under 5% counts as none.
+- Limits: frames made up by the driver (AFMF) are not seen, and a game whose window belongs to another process than its pictures is not measured.
+
+**If something misbehaves** has switches that are no speed-up but can cure a fault. Two are in the power plan of this user. Two are for the whole PC and ask for permission (`whole_pc.rs`): fast startup (`HiberbootEnabled`), and Energy Efficient Ethernet of cable cards (`*EEE`, [Microsoft's name for it](https://learn.microsoft.com/en-us/windows-hardware/drivers/network/standardized-inf-keywords-for-power-management)). On again puts back what the card's maker chose.
+
+**Power mode of Windows** uses `PowerSetUserConfiguredACPowerMode`, which Windows 10 does not have; there the row says so. **Less delay for games in a window** changes one name in `DirectXUserGlobalSettings` and keeps the others. Microsoft does not document that text.
 
 ### What opens at sign-in
 

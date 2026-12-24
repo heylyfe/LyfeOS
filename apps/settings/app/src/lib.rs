@@ -6,6 +6,7 @@ pub mod clock;
 mod companion;
 pub mod extras;
 pub mod local;
+pub mod measure;
 pub mod menu;
 pub mod models;
 mod names;
@@ -14,6 +15,7 @@ mod places;
 pub mod prefs;
 pub mod startup;
 pub mod tracking;
+pub mod whole_pc;
 
 pub use companion::{adopt, choices, pet_name};
 pub use names::{describe, Named, Unit};
