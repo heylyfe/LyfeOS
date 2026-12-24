@@ -153,7 +153,7 @@ fn main() -> ExitCode {
             };
             let paused = session_handle.clone();
             let indicator =
-                indicator::start(indicator_events, indicator_config, move || paused.go_on());
+                indicator::start(indicator_events, indicator_config, move |button| paused.press(button));
             let control_handle = session_handle.clone();
             std::thread::spawn(move || {
                 if let Err(error) = session::serve_with_handle(

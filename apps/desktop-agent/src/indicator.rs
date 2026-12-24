@@ -1,4 +1,4 @@
-use jarvis_pill::{EchoConfig, EchoEvent, EchoFrame, EchoModel, EchoRenderer};
+use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoModel, EchoRenderer, SEND};
 use notifications_core::{ActivityPoll, PolicyState, SystemPresence, SystemPresenceSource};
 use settings::PerUserConfigBackend;
 use std::fmt::Display;
@@ -20,6 +20,9 @@ use resource_engine::PolicyConfig;
 #[cfg(windows)]
 use resource_engine_bench::sensors::{SensorOptions, WindowsSensorSource};
 
+/// A card counts from this long after it came.
+const SETTLES: Duration = Duration::from_millis(500);
+
 pub fn load_config(path: Option<&Path>) -> Result<EchoConfig, String> {
     let path = match path {
         Some(path) => path.to_path_buf(),
@@ -37,7 +40,7 @@ pub fn run_with<R, A, P>(
     mut activity: A,
     presence: P,
     config: EchoConfig,
-    go_on: impl Fn(),
+    press: impl Fn(EchoButton),
 ) -> Result<(), String>
 where
     R: EchoRenderer,
@@ -51,6 +54,7 @@ where
     let mut last_activity = None;
     let mut last_presence = None;
     let mut last_frame: Option<EchoFrame> = None;
+    let mut card: Option<(u64, Instant)> = None;
     loop {
         match stop.try_recv() {
             Ok(()) | Err(TryRecvError::Disconnected) => break,
@@ -88,8 +92,16 @@ where
                 return Err(format!("Echo indicator message pump failed: {error}"));
             }
         };
-        if renderer.pressed() {
-            go_on();
+        if let Some(button) = renderer.pressed() {
+            match card {
+                None => press(EchoButton::GoOn),
+                // A click that was meant for what the card came over.
+                Some((_, since)) if since.elapsed() < SETTLES => {}
+                Some((card, _)) => press(EchoButton::Send {
+                    card,
+                    yes: button == SEND,
+                }),
+            }
         }
         if next_frame != last_frame || (refresh && next_frame.is_some()) {
             let result = match &next_frame {
@@ -99,6 +111,12 @@ where
             if let Err(error) = result {
                 let _ = renderer.hide();
                 return Err(format!("Echo indicator renderer failed: {error}"));
+            }
+            let id = next_frame
+                .as_ref()
+                .and_then(|frame| Some(frame.card.as_ref()?.id));
+            if id != card.map(|(id, _)| id) {
+                card = id.map(|id| (id, Instant::now()));
             }
             last_frame = next_frame;
         }
@@ -138,20 +156,18 @@ impl Drop for IndicatorHandle {
 }
 
 #[cfg(windows)]
-/// `go_on` runs when the person presses Continue.
+/// `press` runs when the person presses a button. The card with a message
+/// needs this thread too, so it starts with both indicators off.
 pub fn start(
     events: Receiver<EchoEvent>,
     config: EchoConfig,
-    go_on: impl Fn() + Send + 'static,
+    press: impl Fn(EchoButton) + Send + 'static,
 ) -> IndicatorHandle {
-    if !config.show_pill && !config.show_outline {
-        return IndicatorHandle::default();
-    }
     let (stop, stopped) = channel();
     let thread = std::thread::Builder::new()
         .name("echo-indicator".to_string())
         .spawn(move || {
-            if let Err(error) = run_windows(events, stopped, config, go_on) {
+            if let Err(error) = run_windows(events, stopped, config, press) {
                 eprintln!("Echo indicator stopped: {error}");
             }
         });
@@ -171,7 +187,7 @@ pub fn start(
 pub fn start(
     _events: Receiver<EchoEvent>,
     _config: EchoConfig,
-    _go_on: impl Fn() + Send + 'static,
+    _press: impl Fn(EchoButton) + Send + 'static,
 ) -> IndicatorHandle {
     eprintln!("Echo indicator overlay requires Windows; no overlay was started");
     IndicatorHandle::default()
@@ -182,7 +198,7 @@ fn run_windows(
     events: Receiver<EchoEvent>,
     stop: Receiver<()>,
     config: EchoConfig,
-    go_on: impl Fn(),
+    press: impl Fn(EchoButton),
 ) -> Result<(), String> {
     let mut renderer = Overlay::new().map_err(|error| error.to_string())?;
     let sensors = WindowsSensorSource::new(SensorOptions::default())?;
@@ -194,6 +210,15 @@ fn run_windows(
         activity,
         WindowsPresence,
         config,
-        go_on,
+        press,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_card_knows_the_clicks_of_echo_itself() {
+        let tag = freefall_client_core::safety::EVENT_TAG;
+        assert_eq!(jarvis_pill::ECHO_INPUT as i64, tag as i64);
+    }
 }

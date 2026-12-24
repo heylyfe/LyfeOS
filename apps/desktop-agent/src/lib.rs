@@ -12,6 +12,7 @@ pub mod engine;
 pub mod indicator;
 pub mod instant;
 pub mod mcp;
+mod outgoing;
 mod phrases;
 pub mod planner;
 pub mod prompt;

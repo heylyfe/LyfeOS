@@ -260,7 +260,7 @@ fn after_a_pause(
 
 #[test]
 fn continue_picks_the_same_task_up_with_what_it_already_did() {
-    let (states, turns, posted) = after_a_pause(|handle, _| handle.go_on());
+    let (states, turns, posted) = after_a_pause(|handle, _| handle.press(jarvis_pill::EchoButton::GoOn));
     assert_eq!(states, ["running", "paused", "running", "done"]);
     assert_eq!(turns.len(), 3);
     let history = turns[2].history.join("\n");

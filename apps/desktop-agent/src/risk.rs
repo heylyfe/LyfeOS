@@ -4,6 +4,7 @@
 //! input is really posted (Background and Drive); it only ever adds
 //! questions or refusals to [`crate::check_lines`].
 
+use crate::outgoing::{self, Outgoing};
 use freefall_gate::rules::{has_line_break, is_focus_key};
 use freefall_gate::{Action, Platform, Rules, Verdict};
 use freefall_lines::commands::element_name;
@@ -46,7 +47,7 @@ passer la commande|passer commande|numéro de carte|code de sécurité|cryptogra
 administrateur|désactiver|arrêter|redémarrer|réinitialiser|remplacer|vider la corbeille";
 
 /// Lowercase words with single spaces, padded so ` send ` only finds a word.
-fn words(text: &str) -> String {
+pub(crate) fn words(text: &str) -> String {
     let text: String = text
         .chars()
         .map(|c| if c.is_alphanumeric() { c } else { ' ' })
@@ -166,7 +167,7 @@ enum Focus {
     Search,
 }
 
-fn is_field(role: &str) -> bool {
+pub(crate) fn is_field(role: &str) -> bool {
     matches!(
         role,
         "field" | "textfield" | "textarea" | "searchfield" | "combobox"
@@ -208,6 +209,16 @@ fn is_return(command: &freefall_gate::Command) -> bool {
     }
 }
 
+/// What this task wrote in one field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Typed {
+    /// The name of the field, empty when it is not known.
+    pub field: String,
+    pub text: String,
+    /// Other keys changed it since, so only the screen knows what it holds.
+    pub edited: bool,
+}
+
 /// One task's memory of what already ran.
 pub(crate) struct LineGate {
     rules: Rules,
@@ -216,6 +227,9 @@ pub(crate) struct LineGate {
     /// The address those words stand for, such as "google cats".
     link: Option<String>,
     typed: String,
+    fields: Vec<Typed>,
+    /// The name of the field that has the focus, if this task put it there.
+    field: Option<String>,
     focus: Focus,
     pointer: Option<(i64, i64)>,
     vision_target: Option<String>,
@@ -230,6 +244,8 @@ impl Default for LineGate {
             task: String::new(),
             link: None,
             typed: String::new(),
+            fields: Vec::new(),
+            field: None,
             focus: Focus::Unknown,
             pointer: None,
             vision_target: None,
@@ -329,6 +345,55 @@ impl LineGate {
         None
     }
 
+    /// What this line sends out for the person, or None when it sends nothing
+    /// or nothing of it can be read.
+    pub(crate) fn outgoing(
+        &self,
+        command: &Command,
+        table: Option<&ElementTable>,
+        front: Option<&str>,
+    ) -> Option<Outgoing> {
+        let gate = crate::gate_command(command);
+        let typing = matches!(command.verb.as_str(), "type" | "el_type");
+        let input = gate.text.as_deref().unwrap_or("");
+        let into = command.args.get("element").and_then(Value::as_object);
+        let presses = match command.verb.as_str() {
+            "el_press" => into.is_some_and(outgoing::sends),
+            _ => self
+                .pressed_point(command)
+                .is_some_and(|at| hit(table, at).into_iter().any(outgoing::sends)),
+        };
+        // The client may know the field when this task did not click it.
+        let field = match into.filter(|_| typing) {
+            Some(element) => Some(field_name(element)),
+            None => self.field.clone(),
+        };
+        let shift = gate.keys.iter().flatten().any(|key| key.contains("shift"));
+        let enters = (is_return(&gate) && !shift) || (typing && has_line_break(input));
+        // Return in a field that nobody named may well send a message, when
+        // that is what the person asked for.
+        let writes = field.as_deref().is_some_and(outgoing::is_message_field)
+            || (!field.as_deref().is_some_and(outgoing::is_other_field)
+                && outgoing::is_message_task(&self.task));
+        if !presses && !(enters && writes) {
+            return None;
+        }
+        let adds = if typing { input } else { "" };
+        outgoing::read(table, front, &self.fields, field.as_deref(), adds)
+    }
+
+    fn typed_in(&mut self, input: &str) {
+        let field = self.field.clone().unwrap_or_default();
+        match self.fields.last_mut().filter(|entry| entry.field == field) {
+            Some(entry) => entry.text.push_str(input),
+            None => self.fields.push(Typed {
+                field,
+                text: input.to_string(),
+                edited: false,
+            }),
+        }
+    }
+
     /// Delete and Ctrl+D remove files and mails, unless a text field has focus.
     fn deletes(&self, gate: &freefall_gate::Command) -> bool {
         if !matches!(gate.verb.as_str(), "press" | "hold") {
@@ -390,33 +455,83 @@ impl LineGate {
             }
             "type" | "el_type" => {
                 if command.verb == "el_type" {
-                    self.focus = focus_of(command.args.get("element").and_then(Value::as_object));
+                    let into = command.args.get("element").and_then(Value::as_object);
+                    self.focus = focus_of(into);
+                    self.field = into.map(field_name);
                 }
+                self.typed_in(input);
                 self.typed.push_str(input);
                 if let Some(end) = self.typed.rfind(['\n', '\r']) {
                     self.typed.drain(..=end);
                 }
                 if input.contains(['\t', '\n', '\r']) {
                     self.focus = Focus::Unknown;
+                    self.leave_field();
                 }
             }
             "press" if is_return(&gate) => {
                 self.typed.clear();
                 self.focus = Focus::Unknown;
+                // It was sent, or a name in "To" was taken.
+                if self
+                    .field
+                    .as_deref()
+                    .is_some_and(outgoing::is_message_field)
+                {
+                    self.fields.clear();
+                }
             }
             "el_press" | "el_focus" => {
-                self.focus = focus_of(command.args.get("element").and_then(Value::as_object));
+                self.enter(command.args.get("element").and_then(Value::as_object));
             }
             "click" | "double" => {
                 self.pointer = point;
-                self.focus = focus_of(point.and_then(|at| hit(table, at).first().copied()));
+                self.enter(point.and_then(|at| hit(table, at).first().copied()));
+            }
+            "open" => {
+                self.focus = Focus::Unknown;
+                self.field = None;
+                self.fields.clear();
             }
             _ => {
                 if let ("drag", Some(_)) = (command.verb.as_str(), point) {
                     self.pointer = point;
                 }
                 self.focus = Focus::Unknown;
+                match gate.keys.iter().flatten().any(|key| key == "tab") {
+                    true => self.leave_field(),
+                    false => {
+                        let field = self.field.clone().unwrap_or_default();
+                        for entry in &mut self.fields {
+                            entry.edited |= entry.field == field;
+                        }
+                    }
+                }
             }
         }
     }
+
+    fn enter(&mut self, element: Option<&Element>) {
+        self.focus = focus_of(element);
+        self.field = element
+            .filter(|_| self.focus != Focus::Unknown)
+            .map(field_name);
+    }
+
+    /// Where the focus is now, only the client knows.
+    fn leave_field(&mut self) {
+        self.field = None;
+        // What comes next goes into another field than what came before.
+        self.fields.push(Typed::default());
+    }
+}
+
+/// The field's own name. `element_name` gives its text when it has none.
+pub(crate) fn field_name(element: &Element) -> String {
+    ["title", "label", "placeholder"]
+        .iter()
+        .map(|key| text(element, key))
+        .find(|name| !name.is_empty())
+        .unwrap_or_default()
+        .to_string()
 }

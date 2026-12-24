@@ -16,17 +16,19 @@
 mod echo;
 mod model;
 pub mod paint;
+mod send_card;
 pub mod settings;
 mod voice;
 #[cfg(windows)]
 pub mod windows;
 
 pub use echo::{
-    EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoState,
+    EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoState,
     OUTLINE_THICKNESS_PX,
 };
 pub use model::{
     ease_standard, PetPose, PillConfig, PillFrame, PillInput, PillModel, PillState, Shape,
 };
 pub use paint::{paint, Canvas, Colors, EchoRenderer, PillRenderer};
+pub use send_card::{paint_send_card, CardLayout, SendCard, ECHO_INPUT, SEND};
 pub use voice::{apply_voice_event, input_from_voice};

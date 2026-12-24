@@ -20,9 +20,9 @@ pub trait EchoRenderer {
     type Error;
     fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error>;
 
-    /// Whether the pill's button was pressed since the last call.
-    fn pressed(&mut self) -> bool {
-        false
+    /// The button that was pressed since the last call, counted from 0.
+    fn pressed(&mut self) -> Option<usize> {
+        None
     }
 
     fn hide(&mut self) -> Result<(), Self::Error>;
@@ -69,6 +69,21 @@ pub struct Colors {
     pub mark: Rgb,
     pub done: Rgb,
     pub error: Rgb,
+    pub muted: Rgb,
+    pub warning: Rgb,
+}
+
+/// Words that the platform draws over a canvas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub text: String,
+    /// Left, top, right, bottom in the canvas.
+    pub rect: [i32; 4],
+    /// Letter size in DIP.
+    pub height: f32,
+    pub color: Rgb,
+    /// One line in the middle, or as many as it takes from the left.
+    pub center: bool,
 }
 
 impl Colors {
@@ -82,6 +97,8 @@ impl Colors {
             mark: c(t.palette_color("rose")),
             done: c(t.syntax_color("dark", "success")),
             error: c(t.syntax_color("dark", "error")),
+            muted: c(t.theme_color("dark", "textMuted")),
+            warning: c(t.syntax_color("dark", "warning")),
         }
     }
 }
@@ -362,7 +379,7 @@ impl Canvas {
     }
 
     /// Source-over a solid colour with signed-distance coverage (anti-aliased).
-    fn fill(&mut self, color: Rgb, alpha: f32, sdf: impl Fn(f32, f32) -> f32) {
+    pub(crate) fn fill(&mut self, color: Rgb, alpha: f32, sdf: impl Fn(f32, f32) -> f32) {
         for y in 0..self.height {
             for x in 0..self.width {
                 let d = sdf(x as f32 + 0.5, y as f32 + 0.5);
@@ -378,7 +395,12 @@ impl Canvas {
 
 /// Stadium (fully rounded box) with half extents `hw`, `hh`.
 fn rounded_box(px: f32, py: f32, hw: f32, hh: f32) -> f32 {
-    let r = hw.min(hh).max(0.0);
+    rounded_rect(px, py, hw, hh, hw.min(hh))
+}
+
+/// Box with corners of radius `r`, as far as they fit.
+pub(crate) fn rounded_rect(px: f32, py: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let r = r.min(hw).min(hh).max(0.0);
     let qx = px.abs() - (hw - r);
     let qy = py.abs() - (hh - r);
     let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();

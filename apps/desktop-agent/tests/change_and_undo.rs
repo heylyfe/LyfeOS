@@ -11,9 +11,11 @@ use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmAnswer;
 use freefall_client_core::transport::{mem_pair, MemTransport};
 use freefall_client_core::{Client, ClientConfig};
+use jarvis_pill::{EchoButton, EchoEvent, SendCard};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -78,6 +80,7 @@ struct Pc {
     handles: FakeHandles,
     agent: ControlClient,
     asked: Asked,
+    session: SessionHandle,
     questions: Vec<String>,
     states: Vec<String>,
     _endpoint: control::Endpoint,
@@ -157,6 +160,7 @@ impl Pc {
             handles,
             agent: ControlClient::new(path),
             asked,
+            session: handle,
             questions: Vec::new(),
             states: Vec::new(),
             _endpoint: endpoint,
@@ -199,6 +203,11 @@ impl Pc {
     fn ended(&self) -> usize {
         let over = |state: &&String| matches!(state.as_str(), "done" | "stopped");
         self.states.iter().filter(over).count()
+    }
+
+    /// Also what went through the app itself, without mouse or keys.
+    fn did(&self) -> String {
+        format!("{}{:?}", self.posted(), self.handles.acted.borrow()).replace("[]", "")
     }
 
     fn posted(&self) -> String {
@@ -566,4 +575,89 @@ fn a_risky_step_after_waiting_still_asks() {
     pc.pump(|pc| pc.ended() == 1);
     assert_eq!(pc.questions.len(), 1, "{:?}", pc.states);
     assert!(pc.posted().is_empty() && pc.handles.acted.borrow().is_empty());
+}
+
+/// The box of a chat, as Echo's client reads it.
+fn chat(pc: &Pc, title: &str, value: &str) {
+    let mut tree = pc.handles.tree.borrow_mut();
+    tree.truncate(1);
+    tree.push(AxNode {
+        role: "field".into(),
+        title: Some(title.into()),
+        value: Some(value.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [100, 300, 400, 40],
+        ..Default::default()
+    });
+}
+
+/// Asks to send what stands in the box, and waits for the card.
+fn ask_to_send(pc: &mut Pc, events: &Receiver<EchoEvent>) -> Arc<SendCard> {
+    pc.agent
+        .clone()
+        .with_voice_drive()
+        .run_task("click send")
+        .unwrap();
+    next_card(pc, events)
+}
+
+fn next_card(pc: &mut Pc, events: &Receiver<EchoEvent>) -> Arc<SendCard> {
+    let found = std::cell::RefCell::new(None);
+    pc.pump(|_| {
+        while let Ok(event) = events.try_recv() {
+            if let EchoEvent::Sending(card) = event {
+                *found.borrow_mut() = Some(card);
+            }
+        }
+        found.borrow().is_some()
+    });
+    found.into_inner().unwrap()
+}
+
+#[test]
+fn a_message_goes_out_only_after_a_yes_to_exactly_that_message() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    let events = pc.session.subscribe().unwrap();
+    chat(&pc, "Message @bob", "See you at 5");
+
+    let card = ask_to_send(&mut pc, &events);
+    assert_eq!(card.text, "See you at 5");
+    assert_eq!(card.rows[0], ("To", "@bob".to_string()));
+    let press = |pc: &Pc, card, yes| pc.session.press(EchoButton::Send { card, yes });
+    // Nothing else is a yes: not "continue", not another card.
+    press(&pc, card.id + 1, true);
+    assert_eq!(pc.did(), "");
+    let before = pc.ended();
+    press(&pc, card.id, false);
+    pc.pump(|pc| pc.ended() > before);
+    assert_eq!(pc.did(), "");
+
+    // The text changes while the card is open: the old yes is worth nothing.
+    let old = ask_to_send(&mut pc, &events);
+    chat(&pc, "Message @bob", "See you at 6");
+    let new = next_card(&mut pc, &events);
+    assert_eq!(new.text, "See you at 6");
+    press(&pc, old.id, true);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(pc.did(), "");
+    let before = pc.ended();
+    press(&pc, new.id, true);
+    pc.pump(|pc| pc.ended() > before);
+    let sent = pc.did();
+    assert_eq!(sent.matches("Send").count(), 1, "{sent}");
+
+    // That yes was for that one.
+    let again = ask_to_send(&mut pc, &events);
+    assert_ne!(again.id, new.id);
+    assert_eq!(pc.did(), sent);
+    assert!(pc.questions.is_empty(), "{:?}", pc.questions);
+}
+
+#[test]
+fn a_message_that_cannot_be_shown_is_not_sent() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    chat(&pc, "Message @bob", "See you at 5");
+    pc.say("click send");
+    assert_eq!(pc.did(), "");
 }

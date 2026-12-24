@@ -1,3 +1,4 @@
+use crate::outgoing::Outgoing;
 use crate::phrases::{correction, CHANGED};
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
@@ -16,9 +17,9 @@ use freefall_client_core::protocol::brain::{self, ClientEvent, Incoming as Clien
 use freefall_client_core::protocol::{self, ev, Mode as ClientMode, NackScope};
 use freefall_client_core::transport::{Incoming, Transport};
 use freefall_gate::Rules;
-use freefall_lines::elements::ElementStore;
+use freefall_lines::elements::{ElementStore, ElementTable};
 use freefall_lines::{parse_line, Command, LineParser, Parsed};
-use jarvis_pill::{EchoEvent, EchoMode};
+use jarvis_pill::{EchoButton, EchoEvent, EchoMode, SendCard};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -51,6 +52,9 @@ const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
 const EARLY: Duration = Duration::from_secs(10);
 /// How long a task whose first step already ran waits for the rest.
 const AHEAD: Duration = Duration::from_secs(30);
+/// How long a message waits for a yes, and more for each letter to read.
+const SEND_WAITS: Duration = Duration::from_secs(30);
+const READ_LETTER: Duration = Duration::from_millis(80);
 /// How long a task waits for something to show on the screen.
 const WAITS: Duration = Duration::from_secs(60 * 60);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
@@ -76,6 +80,11 @@ enum Ask {
     Stop,
     /// The person pressed Continue after taking the mouse.
     GoOn,
+    /// They pressed a button on the card that shows a message.
+    Send {
+        card: u64,
+        yes: bool,
+    },
     /// The person started to talk while it works.
     Hold,
     /// What they said changes the request, or is "continue" when empty.
@@ -166,15 +175,19 @@ impl SessionHandle {
             .map_err(|_| "Echo did not answer in time".to_string())?
     }
 
-    /// Goes on with the task that stopped when the person took the mouse.
-    /// Only the pill's button calls this, never the control port.
-    pub fn go_on(&self) {
+    /// A button on the pill or on the card with a message. Only those call
+    /// this, never the control port.
+    pub fn press(&self, button: EchoButton) {
+        let ask = match button {
+            EchoButton::GoOn => Ask::GoOn,
+            EchoButton::Send { card, yes } => Ask::Send { card, yes },
+        };
         let sender = self.inner.lock().ok().and_then(|hub| hub.sender.clone());
         if let Some(sender) = sender {
             let _ = sender.send(ControlTask {
                 text: String::new(),
                 mode: crate::Mode::Drive,
-                ask: Ask::GoOn,
+                ask,
                 reply: channel().0,
             });
         }
@@ -234,10 +247,13 @@ impl SessionHandle {
         Ok(receiver)
     }
 
-    fn publish(&self, event: EchoEvent) {
-        if let Ok(mut hub) = self.inner.lock() {
-            hub.events.retain(|sender| sender.try_send(event).is_ok());
-        }
+    /// False when nobody can show it.
+    fn publish(&self, event: EchoEvent) -> bool {
+        self.inner.lock().is_ok_and(|mut hub| {
+            hub.events
+                .retain(|sender| sender.try_send(event.clone()).is_ok());
+            !hub.events.is_empty()
+        })
     }
 
     fn register(&self, sender: Sender<ControlTask>) -> Result<(), String> {
@@ -411,6 +427,8 @@ pub struct Session<T: Transport> {
     incoming_jpeg: Option<(u32, Vec<u8>)>,
     elements: ElementStore,
     gate: LineGate,
+    /// The title of the window in front, when the whole screen is shared.
+    front: Option<String>,
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
     control: Option<ControlChannel>,
@@ -684,6 +702,7 @@ struct Pause {
     go_on: bool,
 }
 
+#[derive(Clone)]
 struct PlannedLine {
     checked: Checked,
     command: Option<Command>,
@@ -699,6 +718,15 @@ struct PendingConfirm {
     id: String,
     /// None asks for the whole task of another AI program.
     line: Option<PlannedLine>,
+    /// The message on our own card.
+    message: Option<ToSend>,
+}
+
+struct ToSend {
+    card: u64,
+    what: Outgoing,
+    window: Option<String>,
+    until: Instant,
 }
 
 #[derive(Clone, Default)]
@@ -826,6 +854,7 @@ impl<T: Transport> Session<T> {
             incoming_jpeg: None,
             elements: ElementStore::default(),
             gate: LineGate::default(),
+            front: None,
             past: Vec::new(),
             control,
         }
@@ -862,6 +891,10 @@ impl<T: Transport> Session<T> {
                 self.say(late)?;
                 self.finish_needs_input(late.into())?;
             }
+            let message = self.message().map(|message| message.until);
+            if message.is_some_and(|until| Instant::now() > until) {
+                self.not_sent("Nobody pressed Send, so I did not send it.")?;
+            }
             match self.transport.recv(POLL_INTERVAL) {
                 Ok(Some(Incoming::Text(text))) => {
                     if text.len() > MAX_TEXT_BYTES {
@@ -869,7 +902,10 @@ impl<T: Transport> Session<T> {
                         continue;
                     }
                     let incoming = match parse_event(&text) {
-                        Ok(incoming) => incoming,
+                        Ok((incoming, front)) => {
+                            self.front = front.or(self.front.take());
+                            incoming
+                        }
                         Err(error) => {
                             self.send_error("bad_request", &error)?;
                             continue;
@@ -1229,6 +1265,7 @@ impl<T: Transport> Session<T> {
         task.confirm = Some(PendingConfirm {
             id: confirm_id.clone(),
             line: None,
+            message: None,
         });
         self.send_confirmation(confirm_id, None, summary)
     }
@@ -1485,6 +1522,8 @@ impl<T: Transport> Session<T> {
         };
         let result = if matches!(command.ask, Ask::GoOn) {
             self.change("")
+        } else if let Ask::Send { card, yes } = command.ask {
+            self.answer_send(card, yes).map(|_| Value::Null)
         } else if matches!(command.ask, Ask::Stop) {
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
@@ -1985,6 +2024,11 @@ impl<T: Transport> Session<T> {
                 self.say(&message)?;
                 return self.finish_needs_input(message);
             }
+            if !line.approved && posts_input {
+                if let Some(what) = self.sends(&line, table.as_ref()) {
+                    return self.ask_to_send(line, what);
+                }
+            }
             if (line.checked.verdict == "confirm" || line.force_confirm) && !line.approved {
                 return self.ask_confirmation(line);
             }
@@ -2142,9 +2186,126 @@ impl<T: Transport> Session<T> {
             task.confirm = Some(PendingConfirm {
                 id: confirm_id.clone(),
                 line: Some(line),
+                message: None,
             });
         }
         self.send_confirmation(confirm_id, Some(wire.cmd_id), summary)
+    }
+
+    /// The message this line sends, or None when it sends none.
+    fn sends(&self, line: &PlannedLine, table: Option<&ElementTable>) -> Option<Outgoing> {
+        let command = line.command.as_ref()?;
+        self.gate.outgoing(command, table, self.front.as_deref())
+    }
+
+    fn message(&self) -> Option<&ToSend> {
+        self.task.as_ref()?.confirm.as_ref()?.message.as_ref()
+    }
+
+    /// Shows all of a message and who gets it. The yes is for this line and
+    /// this text only.
+    fn ask_to_send(&mut self, line: PlannedLine, what: Outgoing) -> Result<(), String> {
+        self.command_id += 1;
+        let card = self.command_id;
+        let shown = self.publish(EchoEvent::Sending(Arc::new(SendCard {
+            id: card,
+            rows: what.rows.clone(),
+            text: what.text.clone(),
+            notes: what.notes.clone(),
+        })));
+        if !shown {
+            return self.not_sent(
+                "I can't show you the message here, so I did not send it. It is ready in the window: press Send yourself.",
+            );
+        }
+        self.set_label(
+            "Send this?",
+            Some("Look at the card at the top of the screen"),
+        )?;
+        let letters = u32::try_from(what.text.chars().count()).unwrap_or(u32::MAX);
+        let window = self.window_in_front();
+        if let Some(task) = self.task.as_mut() {
+            task.confirm = Some(PendingConfirm {
+                id: format!("message_{card}"),
+                line: Some(line),
+                message: Some(ToSend {
+                    card,
+                    what,
+                    window,
+                    until: Instant::now() + SEND_WAITS + READ_LETTER * letters.min(2_000),
+                }),
+            });
+        }
+        Ok(())
+    }
+
+    /// The card follows the window: its text can come a moment after the keys,
+    /// and the person can still change it.
+    fn show_newer_message(&mut self) -> Result<(), String> {
+        let Some(message) = self.message() else {
+            return Ok(());
+        };
+        let context = self.make_context(0, &[]);
+        let line = self.task.as_ref().and_then(|task| {
+            let line = task.confirm.as_ref()?.line.clone()?;
+            again(line, &context)
+        });
+        let Some(line) = line.filter(|_| message.window == self.window_in_front()) else {
+            return Ok(());
+        };
+        match self.sends(&line, context.elements.as_ref()) {
+            Some(now) if now != message.what => self.ask_to_send(line, now),
+            _ => Ok(()),
+        }
+    }
+
+    fn window_in_front(&self) -> Option<String> {
+        let window = self.frame.as_ref()?.window.as_deref()?;
+        Some(window_id(window).join(":"))
+    }
+
+    fn not_sent(&mut self, why: &str) -> Result<(), String> {
+        self.say(why)?;
+        self.finish_needs_input(why.into())
+    }
+
+    fn answer_send(&mut self, card: u64, yes: bool) -> Result<(), String> {
+        if self.message().map(|message| message.card) != Some(card) {
+            return Ok(());
+        }
+        let asked = self.task.as_mut().and_then(|task| task.confirm.take());
+        let Some(PendingConfirm {
+            line: Some(line),
+            message: Some(message),
+            ..
+        }) = asked
+        else {
+            return Ok(());
+        };
+        if !yes {
+            return self.not_sent("OK, I did not send it.");
+        }
+        // The window may have changed while the person was reading.
+        let changed = "The window changed, so I did not send it.";
+        if message.window != self.window_in_front() {
+            return self.not_sent(changed);
+        }
+        let context = self.make_context(0, &[]);
+        let Some(mut line) = again(line, &context) else {
+            return self.not_sent(changed);
+        };
+        match self.sends(&line, context.elements.as_ref()) {
+            Some(now) if now == message.what => {}
+            Some(now) => return self.ask_to_send(line, now),
+            None => return self.not_sent(changed),
+        }
+        line.approved = true;
+        if let Some(task) = self.task.as_mut() {
+            task.watch_from = Instant::now() + AFTER_ANSWER;
+            task.queue.push_front(line);
+        }
+        self.acting_label()?;
+        self.drive_queue()
     }
 
     fn send_confirmation(
@@ -2303,6 +2464,7 @@ impl<T: Transport> Session<T> {
                 self.send_error("bad_elements", error)?;
             }
         }
+        self.show_newer_message()?;
         self.check_waits()
     }
 
@@ -2584,11 +2746,12 @@ impl<T: Transport> Session<T> {
         )
     }
 
-    fn publish(&mut self, event: EchoEvent) {
+    /// False when nobody can show it.
+    fn publish(&mut self, event: EchoEvent) -> bool {
         self.last_heartbeat = Instant::now();
-        if let Some(control) = &self.control {
-            control.handle.publish(event);
-        }
+        self.control
+            .as_ref()
+            .is_some_and(|control| control.handle.publish(event))
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -2618,16 +2781,45 @@ impl<T: Transport> Drop for Session<T> {
 /// Echo's client also sends the title of the window in front with a shared
 /// screen, but its own reader knows no such field and refuses the event. The
 /// safety gate would then never hear what has the focus.
-fn parse_event(text: &str) -> Result<ClientIncoming, String> {
+/// That title comes with it here.
+fn parse_event(text: &str) -> Result<(ClientIncoming, Option<String>), String> {
     if !text.contains("\"front_") {
-        return ClientIncoming::parse(text);
+        return ClientIncoming::parse(text).map(|event| (event, None));
     }
     let mut value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    let mut front = None;
     if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut) {
-        data.remove("front_title");
+        front = data
+            .remove("front_title")
+            .and_then(|title| title.as_str().map(str::to_string));
         data.remove("front_program");
     }
-    ClientIncoming::parse(&value.to_string())
+    ClientIncoming::parse(&value.to_string()).map(|event| (event, front))
+}
+
+/// The same line for the screen as it is now: Echo's client forgets old
+/// screens while a person reads. None when what it presses is gone.
+fn again(mut line: PlannedLine, context: &PlanContext) -> Option<PlannedLine> {
+    line.prepared = None;
+    let command = line.command.as_ref()?;
+    let Some(expected) = ElementExpectation::from_command(command) else {
+        return Some(line);
+    };
+    let found = crate::uia::find_expected(context.elements.as_ref(), &expected.title, &expected);
+    let crate::uia::UiaMatch::Unique(now) = found else {
+        return None;
+    };
+    let before = format!("#{}", command.args.get("el")?.as_i64()?);
+    let raw = command.raw.replacen(&before, &format!("#{now}"), 1);
+    let mut parser = PlannerStream::new(0, context).ok()?.parser;
+    line.command = parser
+        .feed(&format!("{raw}\n"))
+        .into_iter()
+        .find_map(|parsed| match parsed {
+            Parsed::Command(command) => Some(command),
+            Parsed::Rejected(_) => None,
+        });
+    line.command.is_some().then_some(line)
 }
 
 /// The client says `handle:process:start:place`; a moved window is the same.
@@ -2926,7 +3118,9 @@ mod tests {
         })
         .to_string();
         assert!(ClientIncoming::parse(&state).is_err());
-        let ClientEvent::ClientState(state) = parse_event(&state).unwrap().event else {
+        let (state, front) = parse_event(&state).unwrap();
+        assert_eq!(front.as_deref(), Some("Notes - Notepad"));
+        let ClientEvent::ClientState(state) = state.event else {
             panic!("another event");
         };
         assert_eq!(state.ax_focus.unwrap().role, "textfield");
