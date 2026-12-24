@@ -15,7 +15,7 @@ pub use gaming::{gaming, Dwell, Gaming, Mode};
 pub use hub::{Hub, Next};
 pub use performance::{apply_mode, performance, Pc, Performance, Undo};
 #[cfg(windows)]
-pub use windows::{ask, default_pipe, game_runs, join, listen, run, watch, Config};
+pub use windows::{ask, default_pipe, game_runs, join, listen, look_again, run, watch, Config};
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -16,7 +16,8 @@ settings --at-next-sign-in    play it once, the next time you sign in
 settings --no-tracking        turn tracking and adverts in Windows off
 settings --no-extras          remove Copilot, Widgets and other extras of Windows
 settings --no-edge            open the list where Edge can be uninstalled
-settings --quiet-apps         stop Store apps from running in the background";
+settings --quiet-apps         stop Store apps from running in the background
+settings --print-screen       give the Print Screen key to LyfeOS Screenshot";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,7 +53,8 @@ fn run(args: &[&str]) -> Result<(), String> {
         ["--no-tracking"] => no_tracking(),
         ["--no-extras"] => system::remove_apps(&system::extras_here()),
         ["--no-edge"] => system::remove_edge(),
-        ["--quiet-apps"] => quiet_apps(),
+        ["--quiet-apps"] => turn_off("windows.apps.background"),
+        ["--print-screen"] => turn_off("windows.capture.print_screen"),
         // Settings starts itself like these two, as an administrator.
         ["--startup", place, name] => {
             let (from, name, on) = settings_app::startup::parse(place, name)?;
@@ -79,10 +81,10 @@ fn no_tracking() -> Result<(), String> {
     }
 }
 
-/// For Setup: the same as the switch on the Apps page.
+/// For Setup: the same as the switch in the window.
 #[cfg(windows)]
-fn quiet_apps() -> Result<(), String> {
-    let done = store()?.set("windows.apps.background", false.into(), Default::default());
+fn turn_off(id: &str) -> Result<(), String> {
+    let done = store()?.set(id, false.into(), Default::default());
     if done.map_err(|error| error.to_string())?.is_success() {
         Ok(())
     } else {

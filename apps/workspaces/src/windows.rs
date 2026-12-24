@@ -7,6 +7,7 @@ use crate::workspace::Hotkey;
 use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::mem::size_of;
+use std::sync::OnceLock;
 use windows::core::{BOOL, PWSTR};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
@@ -31,8 +32,8 @@ use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{
-    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
@@ -170,8 +171,35 @@ unsafe extern "system" fn push_window(h: HWND, out: LPARAM) -> BOOL {
     true.into()
 }
 
-/// (exe path, elevated). When Windows will not let us look, report the
-/// window as elevated so it is skipped rather than guessed at.
+fn is_elevated(process: HANDLE) -> bool {
+    let mut token = HANDLE::default();
+    unsafe {
+        if OpenProcessToken(process, TOKEN_QUERY, &mut token).is_err() {
+            return true;
+        }
+        let mut e = TOKEN_ELEVATION::default();
+        let mut ret = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut c_void),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut ret,
+        );
+        let _ = CloseHandle(token);
+        ok.is_err() || e.TokenIsElevated != 0
+    }
+}
+
+/// Then Windows lets us move elevated windows too. As the built-in
+/// administrator, or with UAC off, every window is elevated.
+fn we_are_elevated() -> bool {
+    static OURS: OnceLock<bool> = OnceLock::new();
+    *OURS.get_or_init(|| is_elevated(unsafe { GetCurrentProcess() }))
+}
+
+/// (exe path, elevated above us). When Windows will not let us look, report
+/// the window as elevated so it is skipped rather than guessed at.
 fn process_of(h: HWND) -> (String, bool) {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -185,25 +213,7 @@ fn process_of(h: HWND) -> (String, bool) {
     }
     .map(|_| String::from_utf16_lossy(&buf[..len as usize]))
     .unwrap_or_default();
-    let mut token = HANDLE::default();
-    let elevated = unsafe {
-        match OpenProcessToken(p, TOKEN_QUERY, &mut token) {
-            Ok(()) => {
-                let mut e = TOKEN_ELEVATION::default();
-                let mut ret = 0u32;
-                let ok = GetTokenInformation(
-                    token,
-                    TokenElevation,
-                    Some(&mut e as *mut _ as *mut c_void),
-                    size_of::<TOKEN_ELEVATION>() as u32,
-                    &mut ret,
-                );
-                let _ = CloseHandle(token);
-                ok.is_err() || e.TokenIsElevated != 0
-            }
-            Err(_) => true,
-        }
-    };
+    let elevated = is_elevated(p) && !we_are_elevated();
     let _ = unsafe { CloseHandle(p) };
     (exe, elevated)
 }

@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
@@ -154,6 +154,17 @@ pub fn listen(on_event: impl FnMut(Event) + Send + 'static) {
     ONCE.call_once(|| stay_connected(None, on_event));
 }
 
+/// Somebody waits for Session, so do not wait up to a minute for the next look.
+static LOOK_AGAIN: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Looks for Session now, after [`listen`] or [`join`]. For an app that shows
+/// whether Session runs.
+pub fn look_again() {
+    let (asked, news) = &LOOK_AGAIN;
+    *asked.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    news.notify_one();
+}
+
 fn stay_connected(app: Option<&'static str>, mut on_event: impl FnMut(Event) + Send + 'static) {
     let follow = move || {
         let Ok(pipe) = default_pipe() else { return };
@@ -167,7 +178,15 @@ fn stay_connected(app: Option<&'static str>, mut on_event: impl FnMut(Event) + S
                     on_event(event);
                 }
             }
-            thread::sleep(wait);
+            let (asked, news) = &LOOK_AGAIN;
+            let mut asked = news
+                .wait_timeout_while(
+                    asked.lock().unwrap_or_else(PoisonError::into_inner),
+                    wait,
+                    |asked| !*asked,
+                )
+                .map_or_else(|bad| bad.into_inner().0, |(asked, _)| asked);
+            *asked = false;
             wait = (wait * 2).min(RETRY.1);
         }
     };

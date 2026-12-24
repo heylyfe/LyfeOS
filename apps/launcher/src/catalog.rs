@@ -58,6 +58,16 @@ pub fn installed_apps(root: &Path) -> Vec<Item> {
     items
 }
 
+/// Whether `item` is the Start menu shortcut that Setup made for one of our
+/// `own` apps, which is in the list already.
+pub fn is_shortcut_of(item: &Item, own: &[Item]) -> bool {
+    let folder = item.target.path().and_then(Path::parent);
+    folder.is_some_and(|folder| folder.ends_with("LyfeOS"))
+        && own
+            .iter()
+            .any(|app| app.title.eq_ignore_ascii_case(&item.title))
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 32

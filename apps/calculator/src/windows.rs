@@ -1014,6 +1014,7 @@ unsafe extern "system" fn window_proc(
                 state.toggle_mini(hwnd);
             } else if id == IDC_COPY {
                 state.copy_result(hwnd);
+                win32::focus(hwnd);
             } else if id == IDC_BASE {
                 state.cycle_base(hwnd);
             } else if id == IDC_PAGE {
