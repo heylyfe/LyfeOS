@@ -13,6 +13,7 @@ use settings::{
     SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
     JARVIS_PILL_COMPANION,
 };
+use settings_app::checkup;
 use settings_app::extras::EXTRAS;
 use settings_app::models::{engine_name, has_address, picked, Kind, Lists, Pick, Slot};
 use settings_app::prefs::PREFS;
@@ -318,6 +319,7 @@ impl Builder<'_> {
                 Row::Block(Block::NoTracking) => self.no_tracking(),
                 Row::Block(Block::Senders) => self.senders(),
                 Row::Block(Block::Extras) => self.extras(),
+                Row::Block(Block::Checkup) => self.checkup(),
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
         }
@@ -1010,6 +1012,21 @@ impl Builder<'_> {
             let is_on = on.iter().any(|known| known.id == sender.id);
             let end = self.switch(Act::Sender(index), is_on);
             self.row(sender.name, sender.hint, index > 0, vec![end]);
+        }
+    }
+
+    /// Read again each time the page opens. Nothing here changes the PC.
+    fn checkup(&mut self) {
+        let memory = checkup::memory(&system::memory_sticks());
+        self.row(&memory.name, &memory.hint, false, vec![]);
+        for (name, now, best) in system::screens() {
+            let screen = checkup::screen(&name, now, best);
+            let ends = if screen.good {
+                vec![]
+            } else {
+                vec![self.words(Act::Link("display-advanced"), "Change")]
+            };
+            self.row(&screen.name, &screen.hint, true, ends);
         }
     }
 

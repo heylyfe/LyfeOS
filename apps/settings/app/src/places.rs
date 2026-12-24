@@ -31,6 +31,8 @@ pub enum Block {
     Senders,
     /// Apps that come with Windows, to remove or get back.
     Extras,
+    /// Memory and screens below their speed. Only reads.
+    Checkup,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -419,6 +421,21 @@ pub const PLACES: &[Place] = &[
         ],
     ),
     place(
+        "PC check-up",
+        IconKind::Search,
+        &[card(
+            "Does it run at full speed?",
+            &[
+                Part(B::Checkup),
+                Links(&[
+                    "storagesense",
+                    "startupapps",
+                    "windowsupdate-optionalupdates",
+                ]),
+            ],
+        )],
+    ),
+    place(
         "Updates",
         IconKind::Updates,
         &[
@@ -479,6 +496,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "uninstall bloat edge copilot widgets news teams outlook office clipchamp solitaire",
         "Apps",
     ),
+    (
+        "Does this PC run at full speed?",
+        "check-up checkup slow memory ram speed expo xmp refresh rate hz screen monitor lent",
+        "PC check-up",
+    ),
 ];
 
 /// Those that have every word of `query`, with the number of their place.
@@ -515,6 +537,7 @@ mod tests {
         };
         assert_eq!(found("Telemetry"), ["Privacy"]);
         assert_eq!(found("copilot"), ["Apps"]);
+        assert_eq!(found("expo"), ["PC check-up"]);
         assert_eq!(found(""), [""; 0]);
         assert_eq!(found("zzz"), [""; 0]);
     }

@@ -15,12 +15,20 @@ static SPEC: Spec = Spec {
     intro: "A snapshot is a copy of your LyfeOS notes, events, clipboard and settings.",
     fields: &[],
     list: "Snapshots",
-    buttons: &["Take snapshot", "Restore", "Open folder"],
+    buttons: &[
+        "Take snapshot",
+        "Restore",
+        "Open folder",
+        "Move to a new Windows",
+    ],
     single: true,
 };
 const TAKE: usize = 0;
 const RESTORE: usize = 1;
 const FOLDER: usize = 2;
+const MOVE: usize = 3;
+// Not in Documents: clipboard history should not sync to a cloud.
+pub const SNAPSHOTS: &str = "LyfeOS Snapshots";
 
 enum Message {
     Copying(String),
@@ -35,17 +43,23 @@ struct Window {
     close_after: bool,
 }
 
-pub fn run() -> Result<(), String> {
+/// What LyfeOS keeps, and the folder for data that stays on this PC.
+pub fn places() -> Result<(Vec<Place>, PathBuf), String> {
     let folder = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
             .ok_or_else(|| format!("{name} is not set"))
     };
     let local = folder("LOCALAPPDATA")?;
+    let places = snapshot::places(&folder("APPDATA")?, &local, &folder("USERPROFILE")?);
+    Ok((places, local))
+}
+
+pub fn run() -> Result<(), String> {
+    let (places, local) = places()?;
     let window = Window {
-        places: snapshot::places(&folder("APPDATA")?, &local, &folder("USERPROFILE")?),
-        // Not in Documents: clipboard history should not sync to a cloud.
-        root: local.join("LyfeOS Snapshots"),
+        places,
+        root: local.join(SNAPSHOTS),
         snapshots: Vec::new(),
         work: None,
         close_after: false,
@@ -63,6 +77,14 @@ impl Panel for Window {
             }
             Event::Wake => self.read_messages(view),
             Event::Button(FOLDER) => self.open_folder(view),
+            Event::Button(MOVE) => {
+                let own = std::env::current_exe();
+                let opened =
+                    own.and_then(|exe| std::process::Command::new(exe).arg("move").spawn());
+                if let Err(error) = opened {
+                    view.say(&format!("It did not open: {error}"));
+                }
+            }
             _ if self.work.is_some() => {}
             Event::Button(TAKE) => self.take(view),
             Event::Button(RESTORE) | Event::Open(_) => self.restore(view),
@@ -241,7 +263,7 @@ fn spoken(name: &str) -> (String, String, bool) {
 
 /// Sorts by time, and has no characters that file names refuse.
 #[allow(unsafe_code)]
-fn now() -> String {
+pub fn now() -> String {
     let mut time = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut time) };
     format!(
@@ -250,7 +272,7 @@ fn now() -> String {
     )
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     match bytes {
         0..1_048_576 => format!("{} KB", bytes.div_ceil(1024)),
         1_048_576..1_073_741_824 => format!("{:.1} MB", bytes as f64 / 1_048_576.0),

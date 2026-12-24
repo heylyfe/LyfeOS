@@ -1158,6 +1158,20 @@ impl App {
         Ok(!tab.buffer.is_fully_scanned())
     }
 
+    /// Whether [`Self::scan_step`] or [`Self::maybe_autosave`] has something
+    /// left to do, now or later, when nobody touches anything.
+    pub fn has_timed_work(&self) -> bool {
+        self.active_tab()
+            .is_some_and(|tab| !tab.buffer.is_fully_scanned())
+            || self.tabs().iter().any(|tab| {
+                if tab.dirty {
+                    tab.edits_since_autosave > 0
+                } else {
+                    tab.autosave_kind != AutosaveKind::None
+                }
+            })
+    }
+
     /// Build the view model for the active tab.
     pub fn view(&mut self, viewport_lines: usize, theme: &Theme) -> Result<ViewModel, EditorError> {
         let viewport_lines = viewport_lines.max(1);

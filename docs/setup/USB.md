@@ -12,11 +12,12 @@ Installs LyfeOS as the system of a PC. It is Windows 11 underneath, from your ow
 
 ## Install
 
-1. **Back up the PC.** Installing erases the drive you choose.
+1. **Back up the PC.** Installing erases the drive you choose. In LyfeOS, open **Recovery**, press **Move to a new Windows**, then **Copy to a drive**. Use another drive than the stick.
 2. Plug the stick in, restart, and open the boot menu (often F8, F11 or F12). Choose the stick.
 3. Follow Windows Setup. You choose the drive yourself. LyfeOS never chooses one.
 4. Sign in. The flower opens, asks your language, colours and pet, and installs the apps.
-5. Restart once.
+5. If the drive with your things is plugged in, a window offers to put them back.
+6. Restart once.
 
 ## What is different from plain Windows
 
@@ -35,8 +36,9 @@ To go back, make the stick again with the Media Creation Tool and install from i
 2. Removes the extras from the image, so new users do not get them. The list is the one of Settings (`apps/settings/app/tests/os_image.rs` compares them).
 3. Writes the same policies as Settings into the image, and switches off the `DiagTrack` service.
 4. Copies the signed pack to `C:\Program Files\LyfeOS`, where only an administrator can change it.
-5. Adds `setup.exe install --fresh` to the `RunOnce` list of new users. It runs as the person, not as administrator. Each new account on the PC gets it.
-6. Writes the image back as `install.wim`, or as `install.swm` parts when it is larger than 3.8 GB, because the stick is FAT32, which holds files up to 4 GB ([Microsoft's way](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/split-a-windows-image--wim--file-to-span-across-multiple-dvds?view=windows-11)).
+5. Adds the drivers of this PC's own Wi-Fi and network cards, when Windows did not bring them itself, so the new Windows has internet at the first sign-in. Make the stick on the PC you will install, or leave them out with `-NoDrivers`. Not tried yet on a PC that needs one.
+6. Adds `setup.exe install --fresh` to the `RunOnce` list of new users. It runs as the person, not as administrator. Each new account on the PC gets it.
+7. Writes the image back as `install.wim`, or as `install.swm` parts when it is larger than 3.8 GB, because the stick is FAT32, which holds files up to 4 GB ([Microsoft's way](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/split-a-windows-image--wim--file-to-span-across-multiple-dvds?view=windows-11)).
 
 The stick is not touched before the new image is finished. The boot files are never touched, so Secure Boot works as before. There is no answer file, so nothing can choose a drive or skip a question.
 

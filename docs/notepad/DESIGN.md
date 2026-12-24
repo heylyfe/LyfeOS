@@ -19,7 +19,8 @@ with a tested API, and adds only a **thin front-end behind the
   `apps/explorer`; only the board uses `windows-sys`). It opens files from the command line and
   drag-and-drop, restores the session, lets you type in the active tab, shows encoding/line-ending/wrap/zoom status,
   saves atomically on Ctrl+S (Ctrl+Shift+S chooses a name), cycles tabs on Ctrl+Tab, and advances the
-  background scan on a 400 ms timer. Ctrl+, opens the four-tab settings dialog;
+  background scan on a 400 ms timer, which stops when nobody touches the window and
+  nothing waits to be scanned or kept. Ctrl+, opens the four-tab settings dialog;
   Ctrl+R, Ctrl+O and Ctrl+Shift+P drive the tested recent-file and palette
   core. **Typing** uses Windows' own Edit control, so IME,
   Narrator and selection behave as in any Windows app, but the core still owns

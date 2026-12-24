@@ -2,7 +2,7 @@
 
 Generated 2026-12-20 from `cargo metadata --locked --format-version 1` (all targets, normal and dev dependencies). `Cargo.lock` is the exact package SBOM. Licence fields and direct manifests were reviewed, not every line of transitive source.
 
-Direct dependencies: `serde`, `serde_json`, `sha2` (always); `settings` and `updater-core` (in-repo path crates, features `settings` and `updater`, both on by default); `ed25519-dalek` and `semver` (feature `updater`). On Windows, for the window: `design-tokens` (in-repo) and `windows-sys` 0.61.2 (MIT OR Apache-2.0). Dev only: `tempfile`, `rand_core`, `hex`.
+Direct dependencies: `serde`, `serde_json`, `sha2` (always); `settings` and `updater-core` (in-repo path crates, features `settings` and `updater`, both on by default); `ed25519-dalek` and `semver` (feature `updater`). On Windows, for the window: `design-tokens` and `setup-launcher` (in-repo) and `windows-sys` 0.61.2 (MIT OR Apache-2.0). Dev only: `tempfile`, `rand_core`, `hex`.
 
 No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LGPL-2.1-or-later and is used under MIT/Apache-2.0; it is only pulled in for UEFI targets through `getrandom` (a dev dependency). `updater-core` is the in-repo Updater crate and declares no licence field yet. Upstream licences and notices must be kept when redistributing these packages.
 
@@ -15,13 +15,13 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `const-oid` | 0.9.6 | Apache-2.0 OR MIT | crates.io |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 | crates.io |
 | `crypto-common` | 0.1.7 | MIT OR Apache-2.0 | crates.io |
-| `curve25519-dalek` | 4.1.3 | BSD-3-Clause | crates.io |
 | `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 | crates.io |
+| `curve25519-dalek` | 4.1.3 | BSD-3-Clause | crates.io |
 | `der` | 0.7.10 | Apache-2.0 OR MIT | crates.io |
 | `digest` | 0.10.7 | MIT OR Apache-2.0 | crates.io |
 | `displaydoc` | 0.2.7 | MIT OR Apache-2.0 | crates.io |
-| `ed25519` | 2.2.3 | Apache-2.0 OR MIT | crates.io |
 | `ed25519-dalek` | 2.2.0 | BSD-3-Clause | crates.io |
+| `ed25519` | 2.2.3 | Apache-2.0 OR MIT | crates.io |
 | `errno` | 0.3.15 | MIT OR Apache-2.0 | crates.io |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | crates.io |
 | `fiat-crypto` | 0.2.9 | MIT OR Apache-2.0 OR BSD-1-Clause | crates.io |
@@ -32,13 +32,13 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `hex` | 0.4.3 | MIT OR Apache-2.0 | crates.io |
 | `icu_collections` | 2.4.0 | Unicode-3.0 | crates.io |
 | `icu_locale_core` | 2.4.0 | Unicode-3.0 | crates.io |
-| `icu_normalizer` | 2.4.0 | Unicode-3.0 | crates.io |
 | `icu_normalizer_data` | 2.4.0 | Unicode-3.0 | crates.io |
-| `icu_properties` | 2.4.0 | Unicode-3.0 | crates.io |
+| `icu_normalizer` | 2.4.0 | Unicode-3.0 | crates.io |
 | `icu_properties_data` | 2.4.0 | Unicode-3.0 | crates.io |
+| `icu_properties` | 2.4.0 | Unicode-3.0 | crates.io |
 | `icu_provider` | 2.4.0 | Unicode-3.0 | crates.io |
-| `idna` | 1.1.0 | MIT OR Apache-2.0 | crates.io |
 | `idna_adapter` | 1.2.2 | Apache-2.0 OR MIT | crates.io |
+| `idna` | 1.1.0 | MIT OR Apache-2.0 | crates.io |
 | `itoa` | 1.0.19 | MIT OR Apache-2.0 | crates.io |
 | `libc` | 0.2.192 | MIT OR Apache-2.0 | crates.io |
 | `linux-raw-sys` | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
@@ -56,10 +56,10 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `rustc_version` | 0.4.1 | MIT OR Apache-2.0 | crates.io |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
 | `semver` | 1.0.28 | MIT OR Apache-2.0 | crates.io |
-| `serde` | 1.0.230 | MIT OR Apache-2.0 | crates.io |
 | `serde_core` | 1.0.230 | MIT OR Apache-2.0 | crates.io |
 | `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | crates.io |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | crates.io |
+| `serde` | 1.0.230 | MIT OR Apache-2.0 | crates.io |
 | `settings` | 0.1.0 | MIT | in-repo path |
 | `sha2` | 0.10.9 | MIT OR Apache-2.0 | crates.io |
 | `signature` | 2.2.0 | Apache-2.0 OR MIT | crates.io |
@@ -71,8 +71,8 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `syn` | 3.0.10 | MIT OR Apache-2.0 | crates.io |
 | `synstructure` | 0.14.0 | MIT | crates.io |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | crates.io |
-| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | crates.io |
 | `thiserror-impl` | 2.0.21 | MIT OR Apache-2.0 | crates.io |
+| `thiserror` | 2.0.21 | MIT OR Apache-2.0 | crates.io |
 | `tinystr` | 0.8.5 | Unicode-3.0 | crates.io |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | crates.io |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | crates.io |
@@ -82,10 +82,27 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `utf_types` | 1.0.0 | Apache-2.0 OR MIT | crates.io |
 | `version_check` | 0.9.5 | MIT/Apache-2.0 | crates.io |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
+| `windows-collections` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-core` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-core` | 0.58.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-future` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-implement` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-implement` | 0.58.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-interface` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-interface` | 0.58.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | crates.io |
+| `windows-numerics` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-reference` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-result` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-result` | 0.2.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-strings` | 0.1.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-strings` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | `windows-sys` | 0.59.0 | MIT OR Apache-2.0 | crates.io |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | crates.io |
 | `windows-targets` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
+| `windows-threading` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows-time` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
 | `windows_aarch64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | `windows_aarch64_msvc` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | `windows_i686_gnu` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
@@ -94,13 +111,15 @@ No GPL, LGPL-only or AGPL code. `r-efi` is offered under MIT OR Apache-2.0 OR LG
 | `windows_x86_64_gnu` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | `windows_x86_64_gnullvm` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | `windows_x86_64_msvc` | 0.52.6 | MIT OR Apache-2.0 | crates.io |
+| `windows` | 0.101.0 | MIT OR Apache-2.0 | crates.io |
+| `windows` | 0.58.0 | MIT OR Apache-2.0 | crates.io |
 | `writeable` | 0.6.4 | Unicode-3.0 | crates.io |
-| `yoke` | 0.8.4 | Unicode-3.0 | crates.io |
 | `yoke-derive` | 0.8.4 | Unicode-3.0 | crates.io |
-| `zerofrom` | 0.1.8 | Unicode-3.0 | crates.io |
+| `yoke` | 0.8.4 | Unicode-3.0 | crates.io |
 | `zerofrom-derive` | 0.1.8 | Unicode-3.0 | crates.io |
+| `zerofrom` | 0.1.8 | Unicode-3.0 | crates.io |
 | `zeroize` | 1.9.2 | Apache-2.0 OR MIT | crates.io |
 | `zerotrie` | 0.2.5 | Unicode-3.0 | crates.io |
-| `zerovec` | 0.11.9 | Unicode-3.0 | crates.io |
 | `zerovec-derive` | 0.11.7 | Unicode-3.0 | crates.io |
+| `zerovec` | 0.11.9 | Unicode-3.0 | crates.io |
 | `zmij` | 1.0.23 | MIT | crates.io |

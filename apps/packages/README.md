@@ -17,17 +17,20 @@ What it does to the PC:
 - **Download** saves a GitHub file in Downloads and never starts it. It is checked against GitHub's SHA-256 when GitHub gives one, and marked as coming from the internet, so SmartScreen and Defender treat it like a browser's download.
 - Only `https` addresses are used. There is no account, key or telemetry; the servers see the PC's address and `Packages/0.1`. Kept files are in `%LOCALAPPDATA%\LyfeOS\Packages`; pictures unused for 60 days go.
 
-Not there yet: updating installed apps, Microsoft Store apps, and the SPEC's extra question before downloads over 500 MB. GitHub answers 60 questions an hour for one address without an account.
+Not there yet: Microsoft Store apps, and the SPEC's extra question before downloads over 500 MB. GitHub answers 60 questions an hour for one address without an account.
 
 Tried in Wine with the real lists and pictures, a stand-in for WinGet, and a stand-in for GitHub's releases. Never on Windows: see the [owner test](../../docs/packages/OWNER-TEST.md). Packages are listed in [app/SBOM.md](app/SBOM.md).
 
 ## The My PC window
 
-The **My PC** button (or `packages.exe my-pc`) needs WinGet (App Installer) and does three things:
+The **My PC** button (or `packages.exe my-pc`) needs WinGet (App Installer) and does four things:
 
 1. **Save this PC** writes one `.json` file with the apps WinGet can reinstall, plus the names of the apps it found but cannot match. Those need reinstalling by hand.
 2. **Open a saved file** (or drop it on the window) shows, for each app in it, whether it is missing, needs reinstalling by hand, or is already on this PC.
 3. **Install missing** asks once, then runs `winget import` in WinGet's own window for the missing apps only. Questions about licence terms stay there; nothing is accepted ahead. Afterwards the list is read again, so it shows what really got installed.
+4. **Update all** shows when WinGet has newer versions, which stand first in the list with both numbers. It asks once, then runs `winget upgrade --all` in WinGet's own window. Apps pinned in WinGet stay as they are. Nothing updates by itself.
+
+Recovery uses `packages.exe my-pc save FILE` (writes the list without a window) and `packages.exe my-pc FILE` (opens one).
 
 The file is a normal WinGet export (`winget import` reads it too) with one extra key, `LyfeOS.ReinstallByHand`. Versions are not saved, so a fresh PC gets the newest ones. Only names, versions, channel and scope are handed to WinGet: installer arguments in a file are ignored. If the Store's terms were never accepted in WinGet, Store apps are listed as by hand.
 

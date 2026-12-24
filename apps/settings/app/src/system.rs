@@ -5,6 +5,7 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
+use settings_app::checkup::{self, Stick};
 use settings_app::extras::{Extra, EXTRAS};
 use settings_app::prefs::{Call, Where, Windows};
 use settings_app::startup::{self, From, Startup, EVERYWHERE};
@@ -18,10 +19,12 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
     ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, HWND,
 };
+use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::Storage::Packaging::Appx as appx;
 use windows_sys::Win32::System::Power as power;
 use windows_sys::Win32::System::Registry as reg;
 use windows_sys::Win32::System::Services as svc;
+use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
 use windows_sys::Win32::System::SystemServices as services;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Accessibility as access;
@@ -809,4 +812,62 @@ fn remove_app(family: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What the BIOS says about the memory.
+pub fn memory_sticks() -> Vec<Stick> {
+    let mut tables = Vec::<u8>::new();
+    unsafe {
+        let size = GetSystemFirmwareTable(RSMB, 0, null_mut(), 0);
+        tables.resize(size as usize, 0);
+        let got = GetSystemFirmwareTable(RSMB, 0, tables.as_mut_ptr(), size);
+        tables.truncate(got.min(size) as usize);
+    }
+    // Eight bytes about the tables come first.
+    checkup::sticks(tables.get(8..).unwrap_or_default())
+}
+
+/// Each screen that is on: its name, how often it shows a picture each second,
+/// and the most it can at the size it has now.
+pub fn screens() -> Vec<(String, u32, u32)> {
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut card = gdi::DISPLAY_DEVICEW {
+            cb: size_of::<gdi::DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        if unsafe { gdi::EnumDisplayDevicesW(null(), index, &mut card, 0) } == 0 {
+            break;
+        }
+        if card.StateFlags & gdi::DISPLAY_DEVICE_ATTACHED_TO_DESKTOP == 0 {
+            continue;
+        }
+        let mode = |which: u32| {
+            let mut mode = gdi::DEVMODEW {
+                dmSize: size_of::<gdi::DEVMODEW>() as u16,
+                ..Default::default()
+            };
+            let known =
+                unsafe { gdi::EnumDisplaySettingsW(card.DeviceName.as_ptr(), which, &mut mode) };
+            (known != 0).then_some(mode)
+        };
+        let Some(now) = mode(gdi::ENUM_CURRENT_SETTINGS) else {
+            continue;
+        };
+        let size = |mode: &gdi::DEVMODEW| (mode.dmPelsWidth, mode.dmPelsHeight);
+        let best = (0..).map_while(mode).filter(|one| size(one) == size(&now));
+        let best = best.map(|one| one.dmDisplayFrequency).max().unwrap_or(0);
+        // 0 and 1 mean that the driver chooses.
+        if now.dmDisplayFrequency > 1 {
+            found.push((now.dmDisplayFrequency, best));
+        }
+    }
+    let name = |index: usize| match found.len() {
+        1 => "The screen".to_string(),
+        _ => format!("Screen {}", index + 1),
+    };
+    let named = found.iter().enumerate();
+    named
+        .map(|(index, (now, best))| (name(index), *now, *best))
+        .collect()
 }

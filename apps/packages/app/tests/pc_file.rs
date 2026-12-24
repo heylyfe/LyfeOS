@@ -114,3 +114,60 @@ fn other_files_are_refused() {
         assert!(PcFile::parse(text).is_err(), "{text}");
     }
 }
+
+/// Plays `winget upgrade` with a fixed answer.
+struct Says(&'static str, Option<i32>);
+
+impl CommandRunner for Says {
+    fn run(
+        &mut self,
+        _: &str,
+        args: &[String],
+        _: Option<&CallControl>,
+    ) -> io::Result<CommandOutput> {
+        assert_eq!(args[0], "upgrade");
+        assert!(
+            !args.contains(&"--all".to_string()),
+            "looking changes nothing"
+        );
+        let (code, said) = (self.1, self.0.into());
+        Ok(CommandOutput::new(
+            code == Some(0),
+            code,
+            said,
+            String::new(),
+        ))
+    }
+}
+
+#[test]
+fn updates_are_read_in_every_language() {
+    let french = "   - \r\u{1b}[0mNom             ID               Version    Disponible\r
+-----------------------------------------------------\r
+Mozilla Firefox Mozilla.Firefox  139.0      140.0.1\r
+Un très long n… Quelqu.Un.Très…  < 2.0      2.1\r
+2 mises à niveau disponibles.\r
+\r
+Les packages suivants ont une mise à niveau mais nécessitent un ciblage explicite :\r
+Nom             ID               Version    Disponible\r
+-----------------------------------------------------\r
+Discord         Discord.Discord  1.0        1.1\r
+";
+    let stop = CancellationToken::new();
+    let found = packages_app::read_updates(&mut Says(french, Some(0)), &stop).unwrap();
+    let seen: Vec<_> = found
+        .iter()
+        .map(|one| (&*one.name, &*one.id, &*one.from, &*one.to))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("Mozilla Firefox", "Mozilla.Firefox", "139.0", "140.0.1"),
+            ("Un très long n…", "Quelqu.Un.Très…", "< 2.0", "2.1"),
+        ]
+    );
+    let none = "No installed package found matching input criteria.";
+    let mut quiet = Says(none, Some(0x8A15_0014_u32 as i32));
+    assert_eq!(packages_app::read_updates(&mut quiet, &stop), Ok(vec![]));
+    assert!(packages_app::read_updates(&mut Says("", Some(1)), &stop).is_err());
+}

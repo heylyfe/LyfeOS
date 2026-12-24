@@ -1,9 +1,9 @@
-use crate::{import_args, read_this_pc, PcFile, State};
+use crate::{import_args, read_this_pc, read_updates, update_all_args, PcFile, State, Update};
 use design_tokens::ui::win32::panel::{self, End, Event, Item, Mark, Panel, Spec, View};
 use design_tokens::ui::win32::IconKind;
 use packages::{CancellationToken, SystemCommandRunner};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{channel, Receiver};
 
@@ -12,36 +12,61 @@ static SPEC: Spec = Spec {
     title: "Packages",
     icon: IconKind::Packages,
     size: (600, 680),
-    intro: "Save the list of your apps, then get them back on a fresh Windows.",
+    intro: "Update your apps, or save the list and get them back on a fresh Windows.",
     fields: &[],
     list: "Apps",
-    buttons: &["Save this PC", "Open a saved file", "Install missing"],
+    buttons: &[
+        "Save this PC",
+        "Open a saved file",
+        "Install missing",
+        "Update all",
+    ],
     single: true,
 };
 const SAVE: usize = 0;
 const OPEN: usize = 1;
 const INSTALL: usize = 2;
+const UPDATE: usize = 3;
 const FILTER: &[(&str, &str)] = &[("My PC file", "*.json")];
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 
-type Answer = Result<(PcFile, bool), String>;
+type Answer = Result<(PcFile, bool, Result<Vec<Update>, String>), String>;
 
 enum Work {
     Reading,
     Installing,
+    Updating,
+}
+
+/// What WinGet does in its own window before the list is read again.
+enum Job {
+    Import(PathBuf),
+    Update,
 }
 
 struct Window {
+    list: Option<PathBuf>,
     this_pc: Option<PcFile>,
     opened: Option<PcFile>,
+    updates: Vec<Update>,
     work: Option<(Work, Receiver<Answer>)>,
     stop: CancellationToken,
 }
 
-pub fn run() -> Result<(), String> {
+/// Writes the list to this file, without a window.
+pub fn save(file: &Path) -> Result<(), String> {
+    let stop = CancellationToken::new();
+    let (this_pc, _) = read_this_pc(&mut SystemCommandRunner, &temp("this-pc"), &stop)?;
+    std::fs::write(file, this_pc.text()).map_err(|error| error.to_string())
+}
+
+/// `list` is a saved file to open at once.
+pub fn run(list: Option<PathBuf>) -> Result<(), String> {
     let window = Window {
+        list,
         this_pc: None,
         opened: None,
+        updates: Vec::new(),
         work: None,
         stop: CancellationToken::new(),
     };
@@ -59,6 +84,9 @@ impl Panel for Window {
                 let hint = "WinGet is making the list. This can take a minute.";
                 view.set_empty("Looking at your apps", hint, false);
                 self.start(view, None);
+                if let Some(list) = self.list.take() {
+                    self.open(view, list);
+                }
             }
             Event::Wake => self.finished(view),
             Event::Button(SAVE) => self.save(view),
@@ -73,6 +101,7 @@ impl Panel for Window {
                 }
             }
             Event::Button(INSTALL) => self.install(view),
+            Event::Button(UPDATE) => self.update(view),
             _ => {}
         }
     }
@@ -85,30 +114,40 @@ impl Panel for Window {
 }
 
 impl Window {
-    /// Reads this PC, after installing what `import` names.
-    fn start(&mut self, view: &View, import: Option<PathBuf>) {
+    /// Reads this PC, after WinGet did the job.
+    fn start(&mut self, view: &View, job: Option<Job>) {
         let (sender, messages) = channel();
         let (waker, stop) = (view.waker(), self.stop.clone());
-        let work = match import {
-            Some(_) => Work::Installing,
+        let work = match job {
+            Some(Job::Import(_)) => Work::Installing,
+            Some(Job::Update) => Work::Updating,
             None => Work::Reading,
         };
         view.say(match work {
             Work::Installing => "Installing in the WinGet window",
+            Work::Updating => "Updating in the WinGet window",
             Work::Reading => "Asking WinGet which apps are on this PC",
         });
         std::thread::spawn(move || {
             let result = (|| {
-                if let Some(file) = import {
-                    let installed = Command::new("winget")
-                        .args(import_args(&file))
+                if let Some(job) = job {
+                    let args = match &job {
+                        Job::Import(file) => import_args(file),
+                        Job::Update => update_all_args(),
+                    };
+                    let done = Command::new("winget")
+                        .args(args)
                         .creation_flags(CREATE_NEW_CONSOLE)
                         .status();
-                    let _ = std::fs::remove_file(&file);
+                    if let Job::Import(file) = &job {
+                        let _ = std::fs::remove_file(file);
+                    }
                     // Which apps are there now says more than the exit code.
-                    installed.map_err(|error| format!("WinGet could not start: {error}"))?;
+                    done.map_err(|error| format!("WinGet could not start: {error}"))?;
                 }
-                read_this_pc(&mut SystemCommandRunner, &temp("this-pc"), &stop)
+                let runner = &mut SystemCommandRunner;
+                let (file, without_store) = read_this_pc(runner, &temp("this-pc"), &stop)?;
+                Ok((file, without_store, read_updates(runner, &stop)))
             })();
             if sender.send(result).is_ok() {
                 waker.wake();
@@ -126,6 +165,7 @@ impl Window {
             return;
         };
         let installed = matches!(work, Work::Installing);
+        let updated = matches!(work, Work::Updating);
         self.work = None;
         match result {
             Err(error) => {
@@ -133,10 +173,18 @@ impl Window {
                 self.show(view);
                 view.say(&error);
             }
-            Ok((file, without_store)) => {
+            Ok((file, without_store, updates)) => {
                 self.this_pc = Some(file);
+                let failed = updates.as_ref().err().cloned();
+                self.updates = updates.unwrap_or_default();
                 self.show(view);
-                if without_store {
+                if let Some(error) = failed {
+                    view.say(&error);
+                } else if updated && !self.updates.is_empty() {
+                    view.say("These did not update. WinGet's window said why.");
+                } else if updated {
+                    view.say("Every app that WinGet knows is up to date.");
+                } else if without_store {
                     view.say("Store apps are listed as by hand. Run `winget list` once to accept the Store's terms.");
                 } else if installed && self.missing() == 0 {
                     view.say("Every app WinGet can install is on this PC.");
@@ -161,7 +209,14 @@ impl Window {
         view.enable(OPEN, idle);
         view.enable(INSTALL, idle && self.missing() > 0);
         view.show_button(INSTALL, self.opened.is_some());
-        view.set_primary(if self.opened.is_some() { INSTALL } else { SAVE });
+        let update = self.opened.is_none() && !self.updates.is_empty();
+        view.show_button(UPDATE, update);
+        view.enable(UPDATE, idle && update);
+        view.set_primary(match (&self.opened, update) {
+            (Some(_), _) => INSTALL,
+            (None, true) => UPDATE,
+            (None, false) => SAVE,
+        });
         let Some(this_pc) = &self.this_pc else {
             return;
         };
@@ -184,10 +239,23 @@ impl Window {
             return;
         }
         let (ids, by_hand) = (this_pc.ids(), this_pc.by_hand());
-        let again = ids.iter().map(|id| item(id, State::OnThisPc));
+        let has_update = |id: &str| self.updates.iter().any(|one| one.id == id);
+        let updates = self.updates.iter().map(|one| Item {
+            title: one.name.clone(),
+            detail: format!("{} → {}", one.from, one.to),
+            badge: Some(("sky", Mark::Text("New".into()))),
+            end: End::Text("Update".into()),
+        });
+        let again = ids.iter().filter(|id| !has_update(id));
+        let again = again.map(|id| item(id, State::OnThisPc));
         let hand = by_hand.iter().map(|name| item(name, State::ByHand));
-        view.set_items(again.chain(hand));
-        view.headline(&format!("{} apps on this PC", ids.len() + by_hand.len()));
+        view.set_items(updates.chain(again).chain(hand));
+        let count = format!("{} apps on this PC", ids.len() + by_hand.len());
+        view.headline(&match self.updates.len() {
+            0 => count,
+            1 => format!("{count}, 1 update"),
+            updates => format!("{count}, {updates} updates"),
+        });
         if idle {
             view.say(&format!(
                 "WinGet can put {} back on a fresh Windows. {} you reinstall by hand.",
@@ -227,6 +295,19 @@ impl Window {
         }
     }
 
+    fn update(&mut self, view: &View) {
+        let question = format!(
+            "Update {} with WinGet?\n\nSave your work first: an app that is open may close. WinGet opens its own window with the progress. Windows asks before an installer changes the whole PC.\n\nTo keep an app as it is, type winget pin add and its name in Terminal first.",
+            match self.updates.len() {
+                1 => "1 app".into(),
+                count => format!("{count} apps"),
+            }
+        );
+        if self.work.is_none() && !self.updates.is_empty() && view.confirm(&question) {
+            self.start(view, Some(Job::Update));
+        }
+    }
+
     fn install(&mut self, view: &View) {
         let (Some(opened), Some(this_pc)) = (&self.opened, &self.this_pc) else {
             return;
@@ -241,7 +322,7 @@ impl Window {
         let file = temp("install");
         let list = format!("{:#}\n", opened.missing(this_pc));
         match std::fs::write(&file, list) {
-            Ok(()) => self.start(view, Some(file)),
+            Ok(()) => self.start(view, Some(Job::Import(file))),
             Err(error) => view.say(&format!("Could not start: {error}")),
         }
     }

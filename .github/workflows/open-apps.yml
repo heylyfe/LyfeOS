@@ -18,7 +18,8 @@ permissions:
 
 concurrency:
   group: open-apps-${{ github.ref }}
-  cancel-in-progress: true
+  # One run takes long. A newer push waits for it, and replaces one that waits.
+  cancel-in-progress: false
 
 jobs:
   open:
@@ -30,6 +31,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Scripts have no typing mistakes
+        shell: powershell
+        run: |
+          Get-ChildItem scripts, os -Filter *.ps1 | ForEach-Object {
+            $wrong = $null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$wrong)
+            if ($wrong) { throw "$($_.Name): $($wrong[0].Message) at line $($wrong[0].Extent.StartLineNumber)" }
+          }
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal
