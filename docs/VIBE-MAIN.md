@@ -11,6 +11,7 @@
 
 | PR | Title | Latest head | Head in vibe/main? |
 |---|---|---|---|
+| #182 | Our calendar from the taskbar clock (optional Windhawk add-on, off by default), and questions in LyfeOS's own look | this branch | Yes (after Marie's yes). All checks pass. The small calendar and Settings were tried in Wine only, with a stand-in for WinGet. The add-on compiles but has never run in a real taskbar; Windhawk and games with anti-cheat are not tested. |
 | #179 | Linux (Ubuntu in WSL) and Docker Desktop as ticks on the coding page of Packages | this branch | Yes (after Marie's yes). All checks pass. Installing and removing were tried in Wine only, with stand-ins for WinGet and WSL. Real WSL, Docker and games with anti-cheat are not tested. |
 | #177 | Startup pictures Dream and Cat beside the rose, and a cat of your own from a file kept out of Git | this branch | Yes (after Marie's yes). Tried in Wine only; the first sign-in and Setup's new question were not tried on real Windows. |
 | #173 | Five upgrades (every app opened on GitHub's Windows, Update all with real icons, Move to a new Windows, network drivers on the stick, PC check-up) and a quieter Notepad | this branch | Yes (after Marie's yes). All checks pass, 25 app windows open on GitHub's Windows. Update all, Move and PC check-up were tried in Wine only; the stick with drivers and a real PC are not tested. |
