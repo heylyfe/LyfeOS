@@ -25,6 +25,7 @@ mod talk;
 pub mod uia;
 mod undo;
 pub mod vision;
+mod waits;
 
 pub use engine::Engine;
 pub use instant::SpeedPlanner;

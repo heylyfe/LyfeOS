@@ -79,6 +79,7 @@ const WITH_ADDRESS: &[(&str, &str)] = &[
     ("Strata", "strata"),
     ("llama.cpp", "llama.cpp"),
     ("Unsloth", "unsloth"),
+    ("Magnitude", "magnitude"),
     ("Radiance", "radiance"),
     ("Your own engine", "other"),
     ("Another service", "other api"),
@@ -162,7 +163,7 @@ pub fn sources(store: &mut Store, slot: Slot, installed: impl Fn(&Cli) -> bool) 
         let used = used.iter().find(|pick| pick.engine == engine);
         Source::new(&name, engine, used.map_or("", |pick| &pick.address), kind)
     };
-    let mut all: Vec<Source> = ["strata", "llama.cpp", "unsloth", "radiance"]
+    let mut all: Vec<Source> = ["strata", "llama.cpp", "unsloth", "magnitude", "radiance"]
         .map(|engine| with_address(engine, Kind::Local))
         .into();
     let own = added(store, Kind::Own);

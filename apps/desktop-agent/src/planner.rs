@@ -204,17 +204,12 @@ impl PlannerConfig {
                     true => {
                         self.planner(self.engine, &self.llama_url, &self.llama_model, timeout)?
                     }
-                    false => {
-                        let mut small =
-                            self.local(self.engine, &self.llama_url, &self.llama_model, timeout)?;
-                        // It works by name only; a model that sees the screen
-                        // gets the full set of commands.
-                        if !self.primary_send_screenshots() {
-                            small = small.for_small_model();
-                            small.any_name = self.vision_url.is_some();
-                        }
-                        Box::new(small)
-                    }
+                    false => Box::new(self.local(
+                        self.engine,
+                        &self.llama_url,
+                        &self.llama_model,
+                        timeout,
+                    )?),
                 };
                 let Some(big) = &self.big else {
                     return Ok(small);
@@ -268,8 +263,15 @@ impl PlannerConfig {
         let mut planner = LlamaServerPlanner::with_timeout(url, model, timeout)?
             .with_screenshots(self.primary_send_screenshots());
         planner.engine = engine;
+        planner.endpoint = engine.endpoint(planner.endpoint);
         planner.api_key = engine.api_key()?;
         planner.words = self.words.join(", ");
+        // It works by name only; a model that sees the screen gets the full set
+        // of commands. Gemma 4 12B kept pressing one key with the full set.
+        if !self.primary_send_screenshots() {
+            planner = planner.for_small_model();
+            planner.any_name = self.vision_url.is_some();
+        }
         Ok(planner)
     }
 

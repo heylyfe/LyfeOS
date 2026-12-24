@@ -20,6 +20,8 @@ pub enum EchoEvent {
     Pointing,
     Acting,
     WaitingForYou,
+    /// It waits until something shows on the screen, and leaves the mouse alone.
+    Watching,
     /// The person took the mouse; a button offers to go on.
     Paused,
     Done,
@@ -34,6 +36,7 @@ pub enum EchoState {
     Pointing,
     Acting,
     WaitingForYou,
+    Watching,
     Paused,
     Done,
     Stopped,
@@ -46,6 +49,7 @@ impl EchoState {
             Self::Pointing => "Echo · pointing",
             Self::Acting => "Echo · acting",
             Self::WaitingForYou => "Echo · waiting for you",
+            Self::Watching => "Echo · watching for it",
             Self::Paused => "Want me to continue?",
             Self::Done => "Echo · done",
             Self::Stopped => "Echo · stopped",
@@ -54,7 +58,9 @@ impl EchoState {
 
     fn detail(self) -> Option<&'static str> {
         match self {
-            Self::Pointing | Self::Acting | Self::WaitingForYou => Some("Esc Esc to stop"),
+            Self::Pointing | Self::Acting | Self::WaitingForYou | Self::Watching => {
+                Some("Esc Esc to stop")
+            }
             Self::Hidden | Self::Paused | Self::Done | Self::Stopped => None,
         }
     }
@@ -161,6 +167,7 @@ impl EchoModel {
             EchoEvent::Pointing => self.enter_active(EchoState::Pointing, now),
             EchoEvent::Acting => self.enter_active(EchoState::Acting, now),
             EchoEvent::WaitingForYou => self.enter_active(EchoState::WaitingForYou, now),
+            EchoEvent::Watching => self.enter_active(EchoState::Watching, now),
             EchoEvent::Paused => self.enter_active(EchoState::Paused, now),
             EchoEvent::Done => self.enter_terminal(EchoState::Done, now),
             EchoEvent::Stopped => self.enter_terminal(EchoState::Stopped, now),

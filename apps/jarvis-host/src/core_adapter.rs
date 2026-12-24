@@ -6,7 +6,9 @@ use crate::early_speech::EarlySpeech;
 use crate::media_control;
 use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
+use crate::pc_control::{self, sorry};
 use crate::quick_answers;
+use crate::{timers, weather};
 use chrono::DateTime;
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
@@ -281,6 +283,23 @@ impl HostCoreAdapter {
             if answer.is_some() {
                 return answer;
             }
+            if let Some((ask, language)) = timers::parse(text, now.with_timezone(&here)) {
+                let said = daily_core::runtime::system_app()
+                    .map_err(|error| error.to_string())
+                    .and_then(|mut daily| {
+                        timers::run(&mut daily, ask, language, now.with_timezone(&here))
+                    });
+                return Some((
+                    said.unwrap_or_else(|error| sorry(&error, language)),
+                    language,
+                ));
+            }
+        }
+        if let Some(answer) = weather::answer(text) {
+            return Some(answer);
+        }
+        if let Some(answer) = pc_control::answer(text) {
+            return Some(answer);
         }
         // Echo does these, but only takes them without its name hands-on.
         (self.desktop.is_some()
@@ -517,16 +536,20 @@ impl CoreAdapter for HostCoreAdapter {
     }
 
     /// A pause in the person's words: Echo may already plan what they ask so
-    /// far. `handle_event_early` decides later if it is really a task.
-    fn draft(&self, said: &Transcription) {
+    /// far, and open what it begins with. `handle_event_early` decides later
+    /// if it is really a task.
+    fn draft(&self, said: &Transcription) -> bool {
+        if !self.hands_on() || !self.screen_free.load(Ordering::Acquire) {
+            return false;
+        }
         let text = self.echo_request(&said.text);
         let (Some(desktop), Some(task)) = (&self.desktop, after_echo(&text)) else {
-            return;
+            // "Echo, open" may still be coming.
+            return said.text.split_whitespace().count() < 3;
         };
-        if self.hands_on() && self.screen_free.load(Ordering::Acquire) {
-            // Without it the task only starts a little later.
-            let _ = desktop.port.prepare(task.trim());
-        }
+        // Without it the task only starts a little later.
+        let started = desktop.port.prepare(task.trim()).unwrap_or(false);
+        !started && desktop_agent::instant::may_open_first(task)
     }
 
     fn handle_event(

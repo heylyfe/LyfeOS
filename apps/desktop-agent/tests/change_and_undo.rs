@@ -86,6 +86,25 @@ struct Pc {
 
 impl Pc {
     fn new(mode: Mode, agents: bool, answers: &[ConfirmAnswer]) -> Self {
+        let scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        Self::start(mode, scope, agents, answers)
+    }
+
+    /// As on the PC, where any app may be opened.
+    fn whole_screen() -> Self {
+        Self::start(
+            Mode::Drive,
+            CaptureScope::FullScreen { display: 1 },
+            false,
+            &[],
+        )
+    }
+
+    fn start(mode: Mode, scope: CaptureScope, agents: bool, answers: &[ConfirmAnswer]) -> Self {
         let (client_transport, brain_transport) = mem_pair();
         let dir = TempDir::new();
         let handle = SessionHandle::with_local_state(LocalState::with_root(dir.0.clone()));
@@ -110,6 +129,8 @@ impl Pc {
         std::thread::spawn(move || control::serve(listener, token, brain));
 
         let (backends, handles) = fakes::backends(Some(APP));
+        *handles.open_works.borrow_mut() = true;
+        *handles.front.borrow_mut() = Some(APP);
         handles.tree.borrow_mut().push(AxNode {
             role: "button".into(),
             title: Some("Send".into()),
@@ -121,11 +142,7 @@ impl Pc {
         let mut config = ClientConfig::new("fake-echo-client");
         config.mode = mode;
         config.drive_consent = mode == Mode::Drive;
-        config.scope = CaptureScope::Private {
-            display: 1,
-            binding: APP,
-            name: "FixtureApp".into(),
-        };
+        config.scope = scope;
         let mut client = Client::new(config, client_transport, backends);
         let confirmer = FakeConfirmer::default();
         for answer in answers {
@@ -402,4 +419,151 @@ fn a_plan_made_while_the_person_talks_waits_for_the_same_words_and_screen() {
     pc.say(words);
     assert_eq!(asked(&pc), [words, words]);
     assert!(!pc.posted().contains("three"), "{}", pc.posted());
+}
+
+impl Pc {
+    fn opened(&self) -> Vec<String> {
+        let opened = self.handles.opened.borrow();
+        opened.iter().map(|open| open.name.clone()).collect()
+    }
+
+    fn wait(&mut self, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        self.pump(|_| Instant::now() > until);
+    }
+
+    fn show(&mut self, name: &str) {
+        self.handles.tree.borrow_mut().push(AxNode {
+            role: "button".into(),
+            title: Some(name.into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [100, 300, 100, 40],
+            ..Default::default()
+        });
+    }
+}
+
+#[test]
+fn opening_starts_while_the_person_says_the_rest() {
+    let started = |pc: &Pc, text: &str| pc.agent.prepare(text).unwrap()["started"] == true;
+
+    // It opens once, waits for the rest, and types only what was said in full.
+    let mut pc = Pc::whole_screen();
+    assert!(!started(&pc, "open youtube"), "the name may go on");
+    assert!(started(&pc, "Open YouTube and"));
+    assert!(started(&pc, "Open YouTube and type hel"));
+    pc.wait(400);
+    assert_eq!(pc.opened(), ["youtube"]);
+    assert_eq!(pc.states, ["running"]);
+    assert!(pc.posted().is_empty(), "{}", pc.posted());
+    pc.say("Open YouTube and type hello.");
+    assert_eq!(pc.opened(), ["youtube"]);
+    assert!(pc.posted().contains("hello"), "{}", pc.posted());
+    assert_eq!(pc.last(), "done");
+    let asked = pc.asked.lock().unwrap();
+    assert!(!asked.iter().any(|(task, _)| task.contains("hello")));
+    drop(asked);
+
+    // The model gets the whole request, and hears what is done.
+    let mut pc = Pc::whole_screen();
+    let words = "open youtube and find the newest video";
+    assert!(started(&pc, words));
+    pc.say(words);
+    assert_eq!(pc.opened(), ["youtube"]);
+    let (task, history) = pc.asked.lock().unwrap()[0].clone();
+    assert_eq!(task, words);
+    let done = "already done: open \"youtube\"".to_string();
+    assert!(history.contains(&done), "{history:?}");
+
+    // Nothing more, and a change of mind.
+    for (first, whole, opened) in [
+        ("open youtube and", "open youtube and.", vec!["youtube"]),
+        ("open youtube and", "open github", vec!["youtube", "github"]),
+        (
+            "open youtube and",
+            "open youtube, no wait, open github",
+            vec!["youtube", "github"],
+        ),
+    ] {
+        let mut pc = Pc::whole_screen();
+        assert!(started(&pc, first));
+        pc.wait(200);
+        pc.say(whole);
+        pc.wait(200);
+        assert_eq!(pc.opened(), opened, "{whole}");
+        assert_eq!(pc.last(), "done");
+    }
+
+    // Everything else waits until it was said in full.
+    let mut pc = Pc::whole_screen();
+    for text in [
+        "close this window and open youtube",
+        "type hello and press enter",
+        "press delete and open youtube",
+        "open the door and go",
+        "open youtube videos about cats and dogs",
+    ] {
+        assert!(!started(&pc, text), "{text}");
+    }
+    pc.wait(300);
+    assert!(pc.opened().is_empty() && pc.posted().is_empty());
+}
+
+#[test]
+fn it_waits_for_something_on_the_screen_and_then_starts() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    let voice = pc.agent.clone().with_voice_drive();
+    let id = voice.run_task("When Next shows up, type hello").unwrap()["task_id"].clone();
+    pc.wait(300);
+    pc.show("Previous");
+    // Talking does not end it.
+    assert!(!pc.agent.hold().unwrap().is_null());
+    pc.wait(300);
+    assert_eq!(pc.states, ["paused"]);
+    assert!(pc.posted().is_empty());
+    pc.show("Next");
+    let shown = Instant::now();
+    pc.pump(|pc| pc.ended() == 1);
+    assert!(shown.elapsed() < Duration::from_millis(1500));
+    assert_eq!(pc.states, ["paused", "running", "done"]);
+    assert!(pc.posted().contains("hello"), "{}", pc.posted());
+    assert!(pc.asked.lock().unwrap().is_empty(), "no model");
+    assert_eq!(
+        voice.task_status(id.as_u64().unwrap()).unwrap()["state"],
+        "done"
+    );
+
+    // Only telling. A new task takes its place, and stop ends it.
+    voice.run_task("tell me when Finish shows up").unwrap();
+    pc.show("Finish");
+    pc.pump(|pc| pc.ended() == 2);
+    assert!(pc.client.said.join(" ").contains("It happened"));
+    voice.run_task("tell me when Ready shows up").unwrap();
+    pc.wait(100);
+    pc.say("type bye");
+    pc.wait(100);
+    voice.run_task("when Later shows up, type never").unwrap();
+    pc.wait(100);
+    pc.agent.stop().unwrap();
+    pc.show("Ready");
+    pc.show("Later");
+    pc.wait(400);
+    assert!(!pc.posted().contains("never"));
+    assert_eq!(pc.last(), "stopped");
+
+    let refused = voice.run_task("tell me when the page has loaded");
+    assert!(refused.unwrap_err().contains("which word"));
+}
+
+#[test]
+fn a_risky_step_after_waiting_still_asks() {
+    let mut pc = Pc::new(Mode::Drive, false, &[ConfirmAnswer::Denied]);
+    let voice = pc.agent.clone().with_voice_drive();
+    voice.run_task("when Next shows up, click Send").unwrap();
+    pc.wait(200);
+    pc.show("Next");
+    pc.pump(|pc| pc.ended() == 1);
+    assert_eq!(pc.questions.len(), 1, "{:?}", pc.states);
+    assert!(pc.posted().is_empty() && pc.handles.acted.borrow().is_empty());
 }
