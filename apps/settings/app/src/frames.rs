@@ -125,7 +125,8 @@ fn listen() -> Result<Run, Miss> {
         for (from, _, keyword) in &REPORTERS {
             let on = etw::EVENT_CONTROL_CODE_ENABLE_PROVIDER;
             // Level 5 is everything that has the keyword.
-            unsafe { etw::EnableTraceEx2(session, from, on, 5, *keyword, 0, 0, null()) };
+            let code = unsafe { etw::EnableTraceEx2(session, from, on, 5, *keyword, 0, 0, null()) };
+            eprintln!("TMP enable {code}");
         }
         let context: *const Heard = &heard;
         let mut file = etw::EVENT_TRACE_LOGFILEW {
@@ -156,6 +157,11 @@ fn watch(heard: &Heard) -> Result<Run, Miss> {
     let game = loop {
         std::thread::sleep(Duration::from_millis(250));
         let now = whole_screen();
+        if begin.elapsed().as_millis() % 5000 < 260 {
+            let all: Vec<_> = heard.lock().unwrap().iter().map(|(k, v)| (*k, v.len())).collect();
+            eprintln!("TMP {now:?} {all:?}");
+        }
+        if begin.elapsed().as_secs() > 45 { return Err(Miss::NoGame); }
         if now != game || now.is_none() {
             (game, since) = (now, Instant::now());
             clear();

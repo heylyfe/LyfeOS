@@ -8,6 +8,8 @@ public static class L{ public delegate bool E(IntPtr w,IntPtr d);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]static extern int GetWindowText(IntPtr w,StringBuilder s,int n);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern IntPtr FindWindow(string c,string t);
 [DllImport("user32.dll")]public static extern bool SetWindowPos(IntPtr w,IntPtr a,int x,int y,int cx,int cy,uint f);
+[DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();[DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr w,out uint p);
+public static string Front(){uint p;R r;var w=GetForegroundWindow();GetWindowThreadProcessId(w,out p);GetWindowRect(w,out r);return p+" "+r.L+","+r.T+","+r.Ri+","+r.B;}
 [DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr w,out R r);
 [DllImport("user32.dll")]static extern bool PrintWindow(IntPtr w,IntPtr dc,uint f);
 [DllImport("user32.dll")]static extern bool SetCursorPos(int x,int y);
@@ -22,10 +24,13 @@ public static void Shot(IntPtr w,string f){R r;GetWindowRect(w,out r);using(var 
 function Reg($p,$n){ "$n = " + (Get-ItemProperty "Registry::$p" -ErrorAction SilentlyContinue).$n }
 "=== measure"
 foreach($t in @(@(0,85,"steady 10 ms"),@(20,85,"every 20th 30 ms"),@(0,30,"closed early"))){
-  $g=Start-Process tmpcheck\game.exe -ArgumentList $t[0],$t[1] -PassThru; Start-Sleep 1
-  $m=Start-Process $exe -ArgumentList "--measure" -PassThru -Wait
-  $c=[uint32]$m.ExitCode; "$($t[2]): code $c average $(($c -shr 16)/10) slow $(($c -band 0xffff)/10)"
+  $g=Start-Process tmpcheck\game.exe -ArgumentList $t[0],$t[1] -PassThru -WindowStyle Hidden; Start-Sleep 2
+  "game $($g.Id) gone=$($g.HasExited) code=$($g.ExitCode); in front: $([L]::Front())"
+  $p=New-Object Diagnostics.ProcessStartInfo $exe,"--measure"; $p.UseShellExecute=$false; $p.CreateNoWindow=$true; $p.RedirectStandardError=$true
+  $m=[Diagnostics.Process]::Start($p); $said=$m.StandardError.ReadToEnd(); $m.WaitForExit()
+  $c=[BitConverter]::ToUInt32([BitConverter]::GetBytes($m.ExitCode),0); "$($t[2]): code $c average $([math]::Floor($c/65536)/10) slow $(($c -band 0xffff)/10)"; $said
   if(!$g.HasExited){$g.Kill()}
+  if($c -eq 2){ break }
 }
 logman query -ets | Select-String LyfeOS
 "=== senders"
@@ -49,7 +54,7 @@ foreach($p in "Microsoft-Windows-WER-SystemErrorReporting","Microsoft-Windows-WH
 try{ New-WinEvent -ProviderName Microsoft-Windows-Kernel-Power -Id 41 -Payload @() -ErrorAction Stop }catch{ "$_".Substring(0,[Math]::Min(200,"$_".Length)) }
 "=== window"
 $p=Start-Process $exe -PassThru; Start-Sleep 6
-$w=[L]::FindWindow("LyfeOS.Settings.Window",$null); [L]::SetWindowPos($w,[IntPtr]::Zero,0,0,1000,760,0x4)|Out-Null; Start-Sleep 1
+$w=[L]::FindWindow("LyfeOS.Settings.Window",[NullString]::Value); [L]::SetWindowPos($w,[IntPtr]::Zero,0,0,1000,760,0x4)|Out-Null; Start-Sleep 1
 [L]::Shot($w,"$out\home.png")
 $places=@{sound=228;games=536;privacy=580;checkup=668}
 function State { foreach($s in @(@("SUB_SLEEP","94ac6d29-73ce-41a6-809f-6363ba21b47e","hybrid"),@("2a737441-1930-4402-8d77-b2bebba308a3","48e6b7a6-50f5-4782-a5d4-53bb8f07e226","usb"),@("SUB_PCIEXPRESS","ee12f906-d277-404b-b6da-e5fa1a576df5","link"))){ "$($s[2]): " + ((powercfg /q SCHEME_CURRENT $s[0] $s[1] | Select-String "AC Power|GUID Alias|Power Setting GUID") -join " / ") }
