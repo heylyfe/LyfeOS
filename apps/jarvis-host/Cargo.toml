@@ -25,10 +25,11 @@ serde_json = "1"
 session = { path = "../session" }
 settings = { path = "../settings" }
 ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
+weather = { path = "../weather" }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../resource-engine-bench" }
-windows = { version = "=0.101.0", features = ["Media_Control"] }
+windows = { version = "=0.101.0", features = ["Media_Control", "Win32_System_Power", "Win32_System_Shutdown"] }
 
 [dev-dependencies]
 freefall-client-core = { git = "https://github.com/deegolol/echo", rev = "e0195b65d5f128a620db471ea1a7adeadbde3153" }
