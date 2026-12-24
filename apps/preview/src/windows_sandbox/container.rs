@@ -1,6 +1,6 @@
 //! AppContainer identity for the worker. Nothing here needs administrator rights.
 
-use super::{last_error, windows_error};
+use super::{last_error, windows_error, OwnedHandle};
 use crate::PreviewError;
 use std::fs::OpenOptions;
 use std::mem::{size_of, zeroed};
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU32, Ordering};
 use windows_sys::core::PCWSTR;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, HANDLE, PSID};
+use windows_sys::Win32::Foundation::{LocalFree, ERROR_ALREADY_EXISTS, HANDLE, PSID, WAIT_FAILED};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
     SetEntriesInAclW, SetSecurityInfo, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_FILE_OBJECT,
@@ -33,8 +33,35 @@ use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, CreateDesktopW, DESKTOP_CREATEWINDOW, DESKTOP_READOBJECTS, DESKTOP_WRITEOBJECTS,
     HDESK,
 };
+use windows_sys::Win32::System::Threading::{
+    CreateMutexW, ReleaseMutex, WaitForSingleObject, INFINITE,
+};
 
 const PROFILE_NAME: PCWSTR = windows_sys::w!("LyfeOS.Preview.Worker");
+
+/// One worker at a time registers the profile, across threads and Preview windows. Windows can
+/// return ERROR_KEY_DELETED when two do it at once.
+struct ProfileTurn(OwnedHandle);
+
+impl ProfileTurn {
+    fn take() -> Result<Self, PreviewError> {
+        let name = windows_sys::w!("Local\\LyfeOS.Preview.Profile");
+        let mutex = OwnedHandle::new(unsafe { CreateMutexW(null(), 0, name) }, "CreateMutexW")?;
+        // An abandoned mutex is ours too: registering again is harmless.
+        if unsafe { WaitForSingleObject(mutex.raw(), INFINITE) } == WAIT_FAILED {
+            return Err(last_error("WaitForSingleObject(profile)"));
+        }
+        Ok(Self(mutex))
+    }
+}
+
+impl Drop for ProfileTurn {
+    fn drop(&mut self) {
+        unsafe {
+            ReleaseMutex(self.0.raw());
+        }
+    }
+}
 
 pub(super) struct Container(PSID);
 
@@ -49,6 +76,7 @@ impl Drop for Container {
 impl Container {
     /// CreateProcess refuses an AppContainer whose per-user profile is not registered.
     pub(super) fn open() -> Result<Self, PreviewError> {
+        let _turn = ProfileTurn::take()?;
         let mut sid = null_mut();
         let created = unsafe {
             CreateAppContainerProfile(

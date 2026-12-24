@@ -13,6 +13,8 @@ fn main() -> ExitCode {
     } else if args.len() == 1 && matches!(args[0].as_str(), "--help" | "-h" | "help") {
         print_help();
         Ok(())
+    } else if args == ["flyout"] {
+        flyout()
     } else {
         run_command(&args.join(" "))
     };
@@ -106,6 +108,7 @@ fn help_lines() -> Vec<String> {
         "event reminder <uid> <minutes; 0 disables> | event delete <uid>",
         "calendar import <path.ics> | calendar export <path.ics>",
         "tick",
+        "flyout (the small calendar beside the taskbar clock)",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -129,6 +132,16 @@ fn launch() -> Result<(), String> {
     print_help();
     println!("The Calendar window is Windows-only; commands and fake-backed tests work on this platform.");
     Ok(())
+}
+
+#[cfg(windows)]
+fn flyout() -> Result<(), String> {
+    windows::flyout()
+}
+
+#[cfg(not(windows))]
+fn flyout() -> Result<(), String> {
+    Err("the small calendar is Windows-only".into())
 }
 
 #[cfg(test)]

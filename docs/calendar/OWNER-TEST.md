@@ -27,6 +27,18 @@ cargo build --locked --release --manifest-path apps/calendar/Cargo.toml
 5. Open Launcher and inspect today's event. Expected: activation opens Calendar's stable Setup `launch.exe`, not the ICS file. An alarm result opens Clock instead.
 6. Test 100%/200% DPI and light/dark/high contrast. Expected: readable solid day cells and selected-day details, themed command/output controls, at least 48 px day-button height, visible 2 px focus rings, today/selected states that do not rely on colour alone, event dots that do not cover labels, and one non-overlapping selected-day shiori. No clipping, glass, blur, or animation is expected; record any deficiency.
 
+## The taskbar clock (about 15 minutes, no game open)
+
+This loads code into the taskbar. Read both risks in Settings first, and do not start a game with anti-cheat before step 3 is done.
+
+1. Run `calendar flyout`. Expected: a small calendar in the corner beside the clock, with round corners and the keyboard in its text line. Add `dentist tomorrow 3pm`. Click the desktop; expected: it closes. Open it again and press Esc.
+2. In Settings, **Desktop and taskbar**, turn on **Open my Calendar from the clock**. Expected: it says "This needs Windhawk. Download it?" and names both risks. Press **Not now**; expected: it stays off. Turn it on again, click the dimmed part (nothing should happen), then press **Accept and download**. Expected: a WinGet window and one permission prompt.
+3. Do step 2 there. Then start a game without anti-cheat and look in Process Explorer whether `windhawk.dll` is in it. Expected: no.
+4. Do step 3 there, and click the clock. Expected: the small calendar, and not Windows' own. Click the clock again; expected: it closes and stays closed. Write down how long it takes to open, and any compile error.
+5. Press the bell and Windows+N. Expected: Windows' notifications. Try a second monitor and a taskbar that hides.
+6. Turn the switch off and click the clock. Expected: Windows' own calendar, at once. Turn it on, sign out and in, and click again.
+7. Press **Remove**. Expected: Windhawk is gone from Windows' list of apps, and the clock is Windows' own.
+
 ## Cleanup
 
 Close Calendar and Launcher. Remove only the dedicated test ICS files/export or restore the backed-up calendar and receipts while Calendar is closed. Remove the owner-built executable through normal per-user cleanup. Record commit, Windows build, steps run/not run, actual zone/toast/Launcher behavior, and cleanup confirmation. Unrun steps remain **not verified**.

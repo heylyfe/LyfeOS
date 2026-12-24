@@ -39,4 +39,16 @@ All-day events are dates without a time zone, so a birthday stays on its date wh
 
 Reminders due in the next 30 days (at most 64) are handed to Windows, so they show with Calendar closed; repeating events further out are topped up each time Calendar runs. While it is open, Calendar checks once per minute and shows them itself. Windows drops a reminder if the PC is off at that time. Failed deliveries remain pending, and a crash between toast acceptance and receipt saving can duplicate a reminder.
 
+## From the taskbar clock
+
+`calendar flyout` shows a small calendar in the corner beside the clock: the day, what is on it, the month and a line to add something. A click elsewhere or Esc closes it. It works by itself, without the add-on below.
+
+`windhawk/taskbar-clock-calendar.wh.cpp` makes a click on the Windows 11 clock start it. Windows has no supported way to do that, so [Windhawk](https://windhawk.net) loads the add-on into Explorer. It is **off by default**: Settings, **Desktop and taskbar**, **Taskbar clock** names the two risks (a broken taskbar after a Windows update, a banned game account), asks for a yes, and then shows the steps. Setup never installs any of it.
+
+- The add-on reads `OpenFromClock` in `HKCU\Software\LyfeOS\Calendar` at each click, so off is off at once. When it is off, or Calendar is missing or does not start, the clock does what Windows made it do.
+- The bell and Windows+N still open the notifications. Enter on the clock with the keyboard still opens Windows' own calendar.
+- Step 2 in Settings limits Windhawk to `explorer.exe`, so that it does not load into games. An anti-cheat can still see that it runs.
+- If the taskbar breaks: Ctrl+Win+W opens Windhawk's own window with safe mode, or uninstall Windhawk.
+- **Never run in a real Explorer.** It compiles with Windhawk 1.7.3's own headers. The names of the two Windows functions it hooks come from published Windhawk mods.
+
 No cloud, telemetry, admin features, autostart, glass, blur, or animation is used. Dependencies and licenses are in [SBOM.md](SBOM.md).

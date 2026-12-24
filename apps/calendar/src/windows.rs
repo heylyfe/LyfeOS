@@ -14,7 +14,7 @@ use design_tokens::ui::win32::{self, panel, AppClass, Brushes, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
 use design_tokens::Rgb;
 use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi as hidpi;
@@ -32,16 +32,23 @@ const IDC_NEW: i32 = 130;
 const IDC_ADD: i32 = 131;
 const IDC_IMPORT: i32 = 132;
 const IDC_EXPORT: i32 = 133;
+const IDC_OPEN: i32 = 134;
 const IDC_DAY: i32 = 1000;
 const DAYS: usize = 42;
 const TIMER_ID: usize = 1;
+const FLYOUT: &str = "LyfeOS.Calendar.Flyout";
+/// How long a flyout that was clicked away still counts as open, so that the
+/// click on the clock that closed it does not open it again.
+const LINGER_MS: u32 = 700;
 const GWLP_USERDATA: i32 = -21;
 const EDGE: i32 = 20;
+const FLYOUT_SIZE: (i32, i32) = (780, 580);
 /// How wide the tear-off page is.
 const PAGE: i32 = 264;
 const REMIND_MINUTES: u32 = 10;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const HINT: &str = "Write it your way: dentist Tuesday 3pm, or Mum's birthday 3 May every year.";
+const SHORT_HINT: &str = "For example: dentist Tuesday 3pm";
 const ICS: &[(&str, &str)] = &[("Calendar file", "*.ics")];
 
 struct Fonts {
@@ -86,6 +93,8 @@ impl Drop for Fonts {
 }
 
 struct State {
+    /// The small one above the taskbar clock.
+    flyout: bool,
     app: Option<Daily<SystemBackend>>,
     zone: Tz,
     /// A week at a time instead of a month.
@@ -114,7 +123,7 @@ struct State {
 }
 
 impl State {
-    fn create(hwnd: HWND) -> Result<Box<Self>, String> {
+    fn create(hwnd: HWND, flyout: bool) -> Result<Box<Self>, String> {
         let dpi = unsafe { hidpi::GetDpiForWindow(hwnd) }.max(96);
         let (_, zone, today) = here_and_now()?;
         let (app, notice) = match system_app() {
@@ -132,7 +141,13 @@ impl State {
             button
         };
         let failed = app.is_none();
+        let (export, export_name) = if flyout {
+            (IDC_OPEN, "Open Calendar")
+        } else {
+            (IDC_EXPORT, "Export")
+        };
         let state = Box::new(Self {
+            flyout,
             app,
             zone,
             week: false,
@@ -181,10 +196,15 @@ impl State {
             new: win32::edit(hwnd, IDC_NEW, "", 0, 0, 1, 1, false, false),
             add: button(IDC_ADD, "Add"),
             import: button(IDC_IMPORT, "Import"),
-            export: button(IDC_EXPORT, "Export"),
+            export: button(export, export_name),
         });
         if state.children().any(|child| child.is_null()) {
             return Err("could not create Calendar controls".into());
+        }
+        if flyout {
+            for child in [state.tabs[0], state.tabs[1], state.import] {
+                unsafe { ui::ShowWindow(child, ui::SW_HIDE) };
+            }
         }
         win32::field_on_card(state.new);
         state.set_fonts();
@@ -538,6 +558,11 @@ impl State {
             IDC_ADD => self.add_typed(hwnd),
             IDC_IMPORT => self.files(hwnd, true),
             IDC_EXPORT => self.files(hwnd, false),
+            IDC_OPEN => match open_window() {
+                Ok(()) => close(hwnd),
+                Err(error) => self.say(hwnd, Err(format!("Calendar did not open. {error}"))),
+            },
+            ui::IDCANCEL if self.flyout => close(hwnd),
             _ => {
                 let index = usize::try_from(id - IDC_DAY).ok();
                 let cell = index.and_then(|index| self.cells().get(index));
@@ -655,7 +680,8 @@ impl State {
         place(self.new, left, top, right - left - px(92), px(40));
         place(self.add, right - px(84), top, px(84), px(40));
         let top = form.bottom - px(42);
-        place(self.export, right - px(72), top, px(72), px(32));
+        let export = px(if self.flyout { 124 } else { 72 });
+        place(self.export, right - export, top, export, px(32));
         place(self.import, right - px(144), top, px(72), px(32));
     }
 
@@ -668,7 +694,7 @@ impl State {
         let title = RECT {
             left: form.left,
             top: px(EDGE),
-            right: form.right - px(312),
+            right: form.right - px(if self.flyout { 152 } else { 312 }),
             bottom: px(EDGE + 36),
         };
         let shown = if self.week {
@@ -705,7 +731,8 @@ impl State {
             bottom: form.bottom - px(10),
         };
         let (text, color) = if self.notice.is_empty() {
-            (HINT, theme.text_muted)
+            let hint = if self.flyout { SHORT_HINT } else { HINT };
+            (hint, theme.text_muted)
         } else if self.failed {
             (self.notice.as_str(), theme.danger)
         } else {
@@ -842,6 +869,22 @@ impl State {
         let text = cell.date.day().to_string();
         canvas.text(&text, number, self.fonts.strong, color, CENTER);
 
+        if self.flyout {
+            // Too narrow for names; the page at the left has them.
+            for (index, event) in (0..3).zip(&cell.events) {
+                let left = px(9 + 14 * index);
+                let dot = RECT {
+                    left,
+                    top: px(36),
+                    right: left + px(10),
+                    bottom: px(46),
+                };
+                canvas.pastel(dot, 5, event_color(event));
+            }
+            canvas.present(item.hDC, item.rcItem.left, item.rcItem.top);
+            return;
+        }
+
         // A week has room for the time above the name.
         let tall = if self.week { 38 } else { 17 };
         let room = (all.bottom - px(33) - px(4)) / px(tall + 2);
@@ -907,7 +950,7 @@ impl State {
         let theme = self.brushes.theme();
         let (look, behind) = match id {
             IDC_ADD => (Look::Primary, theme.surface),
-            IDC_IMPORT | IDC_EXPORT => (Look::Quiet, theme.surface),
+            IDC_IMPORT | IDC_EXPORT | IDC_OPEN => (Look::Quiet, theme.surface),
             IDC_REMIND | IDC_DELETE => (Look::Soft, theme.surface_raised),
             IDC_TAB | 101 if (id != IDC_TAB) == self.week => (Look::Primary, theme.background),
             _ => (Look::Quiet, theme.background),
@@ -1006,6 +1049,100 @@ pub fn run() -> Result<(), String> {
     win32::message_loop()
 }
 
+/// The same calendar, small and beside the taskbar clock. A click elsewhere or
+/// Esc closes it. The clock starts this: `windhawk/taskbar-clock-calendar.wh.cpp`.
+pub fn flyout() -> Result<(), String> {
+    let name = win32::wide(FLYOUT);
+    let open = unsafe { ui::FindWindowW(name.as_ptr(), null()) };
+    if !open.is_null() {
+        close(open);
+        return Ok(());
+    }
+    let _class = AppClass::register(FLYOUT, IconKind::Calendar, Some(window_proc))?;
+    let title = win32::wide("Calendar");
+    let mut mouse = POINT::default();
+    let mut screen = gdi::MONITORINFO {
+        cbSize: size_of::<gdi::MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        ui::GetCursorPos(&mut mouse);
+        let monitor = gdi::MonitorFromPoint(mouse, gdi::MONITOR_DEFAULTTONEAREST);
+        gdi::GetMonitorInfoW(monitor, &mut screen);
+        let work = screen.rcWork;
+        let hwnd = ui::CreateWindowExW(
+            ui::WS_EX_CONTROLPARENT | ui::WS_EX_TOOLWINDOW | ui::WS_EX_TOPMOST,
+            name.as_ptr(),
+            title.as_ptr(),
+            ui::WS_POPUP | ui::WS_CLIPCHILDREN,
+            // On its monitor from the start, so that the scale is right.
+            work.left,
+            work.top,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        let Some(state) = state_of(hwnd) else {
+            return Err("could not create the small calendar".into());
+        };
+        ui::SetWindowTextW(hwnd, title.as_ptr());
+        canvas::round_corners(hwnd);
+        let place = beside_clock(work, mouse.y, |value| state.px(value));
+        let (width, height) = (place.right - place.left, place.bottom - place.top);
+        let how = ui::SWP_NOACTIVATE;
+        let top = ui::HWND_TOPMOST;
+        ui::SetWindowPos(hwnd, top, place.left, place.top, width, height, how);
+        state.refresh_theme(hwnd);
+        state.show(hwnd);
+        ui::ShowWindow(hwnd, ui::SW_SHOW);
+        ui::SetForegroundWindow(hwnd);
+        win32::focus(state.new);
+    }
+    win32::message_loop()
+}
+
+/// The corner of the screen where the clock is: at the right, on the side of
+/// the taskbar that was clicked.
+fn beside_clock(work: RECT, clicked: i32, px: impl Fn(i32) -> i32) -> RECT {
+    let gap = px(12);
+    let width = px(FLYOUT_SIZE.0).min(work.right - work.left - 2 * gap);
+    let height = px(FLYOUT_SIZE.1).min(work.bottom - work.top - 2 * gap);
+    let right = work.right - gap;
+    let top = if clicked < (work.top + work.bottom) / 2 {
+        work.top + gap
+    } else {
+        work.bottom - gap - height
+    };
+    RECT {
+        left: right - width,
+        top,
+        right,
+        bottom: top + height,
+    }
+}
+
+fn open_window() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let me = std::env::current_exe().map_err(|error| error.to_string())?;
+    let mut calendar = std::process::Command::new(me);
+    let started = calendar.creation_flags(CREATE_NO_WINDOW).spawn();
+    started.map(drop).map_err(|error| error.to_string())
+}
+
+fn is_ours(hwnd: HWND) -> bool {
+    let mut owner = 0;
+    unsafe { ui::GetWindowThreadProcessId(hwnd, &mut owner) };
+    owner == std::process::id()
+}
+
+fn close(hwnd: HWND) {
+    unsafe { ui::PostMessageW(hwnd, ui::WM_CLOSE, 0, 0) };
+}
+
 /// Fires just after each minute starts, so reminders are on time.
 unsafe fn start_minute_timer(hwnd: HWND) {
     let into_minute = (daily_core::time::system_now().unix_ms % 60_000) as u32;
@@ -1023,7 +1160,9 @@ unsafe extern "system" fn window_proc(
     lparam: isize,
 ) -> isize {
     if message == ui::WM_NCCREATE {
-        return match State::create(hwnd) {
+        let create = &*(lparam as *const ui::CREATESTRUCTW);
+        let flyout = create.style as u32 & ui::WS_POPUP != 0;
+        return match State::create(hwnd, flyout) {
             Ok(state) => {
                 ui::SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(state) as isize);
                 1
@@ -1052,11 +1191,21 @@ unsafe extern "system" fn window_proc(
             ui::SetWindowPos(hwnd, null_mut(), to.left, to.top, width, height, how);
             state.show(hwnd);
         }
-        ui::WM_GETMINMAXINFO => {
+        ui::WM_GETMINMAXINFO if !state.flyout => {
             let info = &mut *(lparam as *mut ui::MINMAXINFO);
             info.ptMinTrackSize.x = state.px(920);
             info.ptMinTrackSize.y = state.px(660);
         }
+        // Our own question boxes take the keyboard too, and leave it open.
+        ui::WM_ACTIVATE
+            if state.flyout
+                && wparam & 0xffff == ui::WA_INACTIVE as usize
+                && !is_ours(lparam as HWND) =>
+        {
+            ui::ShowWindow(hwnd, ui::SW_HIDE);
+            ui::SetTimer(hwnd, TIMER_ID, LINGER_MS, None);
+        }
+        ui::WM_TIMER if state.flyout => close(hwnd),
         ui::WM_TIMER => {
             start_minute_timer(hwnd);
             state.tick(hwnd);
@@ -1102,4 +1251,27 @@ unsafe extern "system" fn window_proc(
         _ => return ui::DefWindowProcW(hwnd, message, wparam, lparam),
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flyout_stays_on_the_screen_beside_the_clock() {
+        let work = |top, bottom| RECT {
+            left: -1920,
+            top,
+            right: 0,
+            bottom,
+        };
+        let sides = |r: RECT| (r.left, r.top, r.right, r.bottom);
+        let below = beside_clock(work(0, 1032), 1050, |value| value);
+        assert_eq!(sides(below), (-792, 440, -12, 1020));
+        let above = beside_clock(work(48, 1080), 20, |value| value);
+        assert_eq!(sides(above), (-792, 60, -12, 640));
+        // Twice the size on a small screen: it shrinks instead of running off.
+        let small = beside_clock(work(0, 720), 740, |value| 2 * value);
+        assert_eq!(sides(small), (-1584, 24, -24, 696));
+    }
 }
