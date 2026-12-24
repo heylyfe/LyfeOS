@@ -8,6 +8,7 @@
 use crate::{PlanContext, Planner, PlannerCancellation};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::process::Stdio;
 use std::time::Duration;
 
 /// Makes llama.cpp write nothing but command lines Echo understands.
@@ -24,6 +25,8 @@ pub enum Engine {
     Strata,
     #[serde(rename = "radiance")]
     Radiance,
+    #[serde(rename = "magnitude")]
+    Magnitude,
     #[serde(rename = "other")]
     Other,
     /// The owner's own Claude Code, signed in with their Claude plan.
@@ -51,8 +54,8 @@ impl Engine {
     pub fn parse(name: &str) -> Result<Self, String> {
         serde_json::from_value(json!(name)).map_err(|_| {
             format!(
-                "unknown engine {name:?}: use llama.cpp, unsloth, strata, radiance, other, \
-                 claude code, codex, cli, claude api, openai api, mistral api or other api"
+                "unknown engine {name:?}: use llama.cpp, unsloth, strata, radiance, magnitude, \
+                 other, claude code, codex, cli, claude api, openai api, mistral api or other api"
             )
         })
     }
@@ -60,7 +63,12 @@ impl Engine {
     /// True when the task leaves this computer.
     pub fn is_cloud(self) -> bool {
         match self {
-            Self::LlamaCpp | Self::Unsloth | Self::Strata | Self::Radiance | Self::Other => false,
+            Self::LlamaCpp
+            | Self::Unsloth
+            | Self::Strata
+            | Self::Radiance
+            | Self::Magnitude
+            | Self::Other => false,
             Self::ClaudeCode
             | Self::Codex
             | Self::Cli
@@ -77,6 +85,7 @@ impl Engine {
             Self::LlamaCpp | Self::Strata => Some("http://127.0.0.1:8080"),
             Self::Unsloth => Some("http://127.0.0.1:8888"),
             Self::Radiance => Some("http://127.0.0.1:8000"),
+            Self::Magnitude => Some("http://127.0.0.1:10100"),
             Self::OpenAiApi => Some("https://api.openai.com/v1/chat/completions"),
             Self::MistralApi => Some(crate::planner::MISTRAL_URL),
             Self::ClaudeApi => Some("https://api.anthropic.com/v1/messages"),
@@ -108,6 +117,7 @@ impl Engine {
             Self::Unsloth => "UNSLOTH_STUDIO_AUTH_TOKEN",
             Self::Strata => "STRATA_API_KEY",
             Self::Radiance => "RADIANCE_API_KEY",
+            Self::Magnitude => "MAGNITUDE_API_KEY",
             Self::Other => "ECHO_ENGINE_KEY",
             Self::ClaudeApi | Self::ClaudeCode => "ECHO_CLAUDE_KEY",
             Self::OpenAiApi | Self::Codex => "ECHO_OPENAI_KEY",
@@ -138,7 +148,7 @@ impl Engine {
                 "chat_template_kwargs": {"enable_thinking": false},
             }),
             Self::Unsloth => json!({"enable_thinking": false}),
-            Self::Strata | Self::Radiance | Self::Other => {
+            Self::Strata | Self::Radiance | Self::Magnitude | Self::Other => {
                 json!({"chat_template_kwargs": {"enable_thinking": false}})
             }
             // Its models refuse a temperature and count thoughts as output.
@@ -162,12 +172,21 @@ impl Engine {
         )
     }
 
+    /// Where on its server the engine answers.
+    pub(crate) fn endpoint(self, endpoint: String) -> String {
+        match self {
+            Self::Magnitude => endpoint.replace("/v1/", "/inference/v1/"),
+            _ => endpoint,
+        }
+    }
+
     /// Asks the engine to free the model's memory. Engines without such a
     /// request ignore it or answer with an error, which changes nothing.
     pub(crate) fn unload(self, endpoint: &str, model: &str, key: Option<&str>) {
         let path = match self {
             Self::LlamaCpp => "/models/unload",
             Self::Strata => "/model/unload",
+            Self::Magnitude => return stop_magnitude(endpoint, model),
             _ => return,
         };
         let Some(base) = endpoint.strip_suffix("/v1/chat/completions") else {
@@ -187,6 +206,45 @@ impl Engine {
             let _ = request.send_json(body);
         });
     }
+}
+
+/// Magnitude has no request for this, only its own command. Without it the
+/// model would keep its memory for an hour, also into a game.
+fn stop_magnitude(endpoint: &str, model: &str) {
+    let Some(base) = endpoint.strip_suffix("/inference/v1/chat/completions") else {
+        return;
+    };
+    let health = format!("{base}/health");
+    let model = model.to_owned();
+    std::thread::spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout(Duration::from_secs(5))
+            .build();
+        // Its command may start Magnitude when it is closed.
+        if agent.get(&health).call().is_err() {
+            return;
+        }
+        let Some(program) = ai_cli::find_program("magnitude") else {
+            eprintln!("cannot free the big model's memory: the magnitude command was not found");
+            return;
+        };
+        let mut command = std::process::Command::new(program);
+        command
+            .args(["models", "stop", &model])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        if !command.status().is_ok_and(|status| status.success()) {
+            eprintln!("magnitude did not free the big model's memory");
+        }
+    });
 }
 
 /// True for a request that needs planning: a long one, or several steps.
