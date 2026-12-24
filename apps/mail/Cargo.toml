@@ -28,13 +28,13 @@ mail-parser = { version = "0.11", default-features = false, features = ["full_en
 native-tls = "=0.2.18"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
+session = { path = "../session" }
 sha2 = "=0.10.9"
 ureq = { version = "=3.6.0", default-features = false, features = ["native-tls-no-default"] }
 url = "2.5"
 
 [target.'cfg(windows)'.dependencies]
 design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
-session = { path = "../session" }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

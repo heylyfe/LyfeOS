@@ -22,12 +22,12 @@ lyfe-voice = { path = "../../services/voice", default-features = false }
 notifications-core = { path = "../notifications" }
 resource-engine = { path = "../resource-engine" }
 serde_json = "1"
+session = { path = "../session" }
 settings = { path = "../settings" }
 ureq = { version = "=2.12.1", default-features = false, features = ["json", "tls"] }
 
 [target.'cfg(windows)'.dependencies]
 resource-engine-bench = { path = "../resource-engine-bench" }
-session = { path = "../session" }
 windows = { version = "=0.101.0", features = ["Media_Control"] }
 
 [dev-dependencies]

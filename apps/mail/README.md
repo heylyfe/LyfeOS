@@ -15,7 +15,7 @@ Gmail, Yahoo, iCloud and Microsoft servers. Owner test: [docs/mail/OWNER-TEST.md
 - Typing in the search filters what is shown. Enter searches the whole inbox on the servers.
 - Opens a letter as text, marks it read, saves its files to Downloads.
 - Writes, replies and replies to all, with files (18 MB together, 14 MB on iCloud), from any of your accounts. One letter at a time.
-- Looks for new mail every five minutes while the window is open.
+- Looks for new mail every five minutes while the window is open. Every half hour in the performance mode Saver, and only when you press Refresh during a game or in Minimal.
 
 Not yet: forwarding, Bcc, your name beside your address, saved drafts, deleting, folders other than the inbox, pictures, notifications, company Microsoft 365 accounts.
 

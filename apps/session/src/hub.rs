@@ -1,6 +1,6 @@
 //! Who is listening, which apps are running, and when to start one again.
 
-use crate::{Event, Running, Stopped};
+use crate::{Event, Performance, Running, Stopped};
 use std::collections::BTreeMap;
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::time::{Duration, Instant};
@@ -26,6 +26,7 @@ pub struct Hub {
     stopped: Vec<Stopped>,
     ending: bool,
     gaming: bool,
+    performance: Performance,
 }
 
 /// What to do about an app that stopped.
@@ -51,8 +52,11 @@ impl Hub {
         } else if known.is_none() {
             self.processes.insert(pid, None);
         }
-        if self.gaming {
-            let line = serde_json::to_string(&Event::Gaming { on: true });
+        let mode = self.performance;
+        let game = self.gaming.then_some(Event::Gaming { on: true });
+        let other = (mode != Performance::Normal).then_some(Event::Performance { mode });
+        for event in [game, other].into_iter().flatten() {
+            let line = serde_json::to_string(&event);
             let _ = sender.try_send(line.expect("events serialise"));
         }
         self.listeners.push((pid, sender));
@@ -73,6 +77,20 @@ impl Hub {
             self.gaming = on;
             self.publish(&Event::Gaming { on });
         }
+    }
+
+    /// The same for the performance mode. `true` when it changed.
+    pub fn set_performance(&mut self, mode: Performance) -> bool {
+        let changed = self.performance != mode;
+        if changed {
+            self.performance = mode;
+            self.publish(&Event::Performance { mode });
+        }
+        changed
+    }
+
+    pub fn performance(&self) -> Performance {
+        self.performance
     }
 
     pub fn is_gaming(&self) -> bool {
@@ -227,5 +245,20 @@ mod tests {
         let off = r#"{"event":"gaming","on":false}"#;
         assert_eq!(early.try_iter().collect::<Vec<_>>(), [on, off]);
         assert_eq!(late.try_iter().collect::<Vec<_>>(), [on, off]);
+    }
+
+    #[test]
+    fn a_mode_is_told_once_and_to_an_app_that_starts_during_it() {
+        let mut hub = Hub::default();
+        let (early, _) = hub.join(1, None);
+        let mode = Performance::Minimal;
+        assert!(hub.set_performance(mode));
+        assert!(!hub.set_performance(mode));
+        let (late, _) = hub.join(2, None);
+        hub.set_performance(Performance::Normal);
+        let minimal = r#"{"event":"performance","mode":"minimal"}"#;
+        let normal = r#"{"event":"performance","mode":"normal"}"#;
+        assert_eq!(early.try_iter().collect::<Vec<_>>(), [minimal, normal]);
+        assert_eq!(late.try_iter().collect::<Vec<_>>(), [minimal, normal]);
     }
 }

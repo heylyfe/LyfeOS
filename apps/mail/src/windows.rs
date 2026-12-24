@@ -14,9 +14,10 @@ use mail_core::worker::{self, Ask, News};
 use mail_core::write::{people, Outgoing};
 use mail_core::{config_path, newest_first, oldest, outlook, refresh, secrets, short_date};
 use mail_core::{Account, Config, Mail, Outcome, Problem, Provider, PAGE};
+use session_core::Performance;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -319,8 +320,13 @@ pub fn run() -> Result<(), String> {
     win32::message_loop()
 }
 
-fn game_runs() -> bool {
-    session_core::gaming() == Some(true)
+/// During a game, and in the mode "Minimal", there is only new mail for who asks.
+fn rests() -> bool {
+    session_core::gaming() == Some(true) || is_minimal()
+}
+
+fn is_minimal() -> bool {
+    session_core::performance() == Performance::Minimal
 }
 
 fn no_fonts() -> Fonts {
@@ -585,7 +591,7 @@ impl State {
     fn refresh_theme(&mut self) {
         self.brushes.refresh();
         let theme = self.brushes.theme();
-        let dark = i32::from(theme.name != "light");
+        let dark = i32::from(theme.name != "minimal");
         let round = dwm::DWMWCP_ROUND;
         let style = if theme.name == "dark" {
             "DarkMode_Explorer"
@@ -626,12 +632,13 @@ impl State {
         let picture = account
             .icon_path(&self.folder_of_icons())
             .and_then(|path| Picture::load(&path));
+        let looks = AtomicU32::new(0);
         let asks = worker::start(
             move || {
                 let password = secrets::load(&who.email).map_err(Problem::Refused)?;
                 mail_core::connect(&who, &password, |new| secrets::save(&who.email, new))
             },
-            game_runs,
+            move || rests() || worker::skips(session_core::performance(), &looks),
             move |news| send(&tell, window, Event::News(number, news)),
         );
         let _ = asks.send(Ask::Newest);
@@ -1239,9 +1246,9 @@ impl State {
         }
     }
 
-    /// Says why no mail comes during a game, and looks once when it ends.
-    fn game_changed(&mut self) {
-        if self.quiet == game_runs() {
+    /// Says why no mail comes by itself, and looks once when that ends.
+    fn rest_changed(&mut self) {
+        if self.quiet == rests() {
             return;
         }
         self.quiet = !self.quiet;
@@ -1416,7 +1423,10 @@ impl State {
             return self.say("Getting your mail…");
         }
         if self.quiet {
-            return self.say("Game mode is on. Refresh still looks for new mail");
+            let mode = if is_minimal() { "Minimal" } else { "Game" };
+            return self.say(&format!(
+                "{mode} mode is on. Refresh still looks for new mail"
+            ));
         }
         self.say(
             &chrono::Local::now()
@@ -3084,7 +3094,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_SESSION => {
-            state.game_changed();
+            state.rest_changed();
             0
         }
         WM_PICK => {
