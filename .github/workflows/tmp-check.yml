@@ -1,0 +1,26 @@
+name: Temporary settings check
+on:
+  push:
+    branches: ["claude/project-thread-dxbtf9"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cd apps/settings/app; cargo test; if ($LASTEXITCODE) { exit 1 }; cargo build
+      - shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat" || for /f "delims=" %%i in ('"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath') do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cl /EHsc /O2 tmpcheck\game.cpp /Fe:tmpcheck\game.exe
+      - shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File tmpcheck\check.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seen
+          path: ${{ runner.temp }}\out

@@ -42,6 +42,12 @@ pub enum Call {
     /// In minutes, on mains power.
     ScreenOff,
     Sleep,
+    /// Balanced, saving or fast, on mains power.
+    PowerMode,
+    HybridSleep,
+    UsbSleep,
+    LinkSleep,
+    WindowedGames,
 }
 
 /// Reads and writes the numbers. The real one is Windows.
@@ -290,6 +296,49 @@ pub const PREFS: &[Pref] = &[
         Kind::Number(30, 0, 1440),
         Where::Call(Call::Sleep),
     ),
+    pref(
+        "windows.power.mode",
+        (
+            "Power mode of Windows",
+            "Fastest can help a little in games, with more heat and noise",
+        ),
+        "best performance balanced efficiency cpu epp boost plan fps",
+        Kind::Choice(
+            "Balanced",
+            &[("Saving", 1), ("Balanced", 0), ("Fastest", 2)],
+        ),
+        Where::Call(Call::PowerMode),
+    ),
+    pref(
+        "windows.power.hybrid",
+        (
+            "Keep a copy of my work when the PC sleeps",
+            "Off writes less to the SSD, but a power cut then loses it",
+        ),
+        "hybrid sleep hibernate ssd wear veille",
+        ON,
+        Where::Call(Call::HybridSleep),
+    ),
+    pref(
+        "windows.power.usb",
+        (
+            "USB devices may sleep",
+            "Try off if a mouse, headset or controller drops out",
+        ),
+        "selective suspend disconnect input lag controller",
+        ON,
+        Where::Call(Call::UsbSleep),
+    ),
+    pref(
+        "windows.power.link",
+        (
+            "Graphics card and SSD save power",
+            "Try off for black screens or short freezes. Uses more power",
+        ),
+        "pcie aspm link state power management stutter gpu nvme",
+        Kind::Choice("A little", &[("Off", 0), ("A little", 1), ("Most", 2)]),
+        Where::Call(Call::LinkSleep),
+    ),
     // Mouse and keyboard.
     pref(
         "windows.mouse.speed",
@@ -454,6 +503,16 @@ pub const PREFS: &[Pref] = &[
             &["HistoricalCaptureEnabled"],
         ),
     ),
+    pref(
+        "windows.games.windowed",
+        (
+            "Less delay for games in a window",
+            "For DirectX 10 and 11. Start the game again afterwards",
+        ),
+        "optimizations for windowed games borderless flip latency directflip",
+        OFF,
+        Where::Call(Call::WindowedGames),
+    ),
     // Privacy.
     pref(
         "windows.ads.start",
@@ -617,6 +676,19 @@ pub const PREFS: &[Pref] = &[
         user(ADVANCED, &["Start_TrackProgs"]),
     ),
     pref(
+        "windows.privacy.searches",
+        (
+            "Remember what I search for",
+            "Windows Search keeps the list on this PC",
+        ),
+        "search history historique",
+        ON,
+        user(
+            r"Software\Microsoft\Windows\CurrentVersion\SearchSettings",
+            &["IsDeviceSearchHistoryEnabled"],
+        ),
+    ),
+    pref(
         "windows.privacy.languages",
         ("Websites may see my languages", ""),
         "language list accept",
@@ -652,6 +724,26 @@ pub const PREFS: &[Pref] = &[
         Where::Call(Call::CaretWidth),
     ),
 ];
+
+/// The part of `DirectXUserGlobalSettings` that is [`Call::WindowedGames`]. The
+/// text holds other switches of Windows too, as `Name=1;Other=0;`.
+const WINDOWED: &str = "SwapEffectUpgradeEnable";
+
+pub fn windowed_in(text: &str) -> u32 {
+    let mut parts = text.split(';').filter_map(|part| part.split_once('='));
+    u32::from(parts.any(|(name, value)| name.trim() == WINDOWED && value.trim() == "1"))
+}
+
+/// The same text with that switch set, and the others as they were.
+pub fn with_windowed(text: &str, number: u32) -> String {
+    let mut all: String = text
+        .split(';')
+        .filter(|part| !part.trim().is_empty() && !part.trim().starts_with(WINDOWED))
+        .map(|part| format!("{part};"))
+        .collect();
+    all.push_str(&format!("{WINDOWED}={number};"));
+    all
+}
 
 pub fn pref_of(key: &str) -> Option<&'static Pref> {
     PREFS.iter().find(|pref| pref.key == key)
@@ -763,6 +855,20 @@ impl SettingsBackend for Backend {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn windowed_games_leave_the_other_graphics_switches_alone() {
+        assert_eq!(windowed_in(""), 0);
+        assert_eq!(with_windowed("", 1), "SwapEffectUpgradeEnable=1;");
+        let text = "VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;AutoHDREnable=0;";
+        assert_eq!(windowed_in(text), 1);
+        let off = with_windowed(text, 0);
+        assert_eq!(
+            off,
+            "VRROptimizeEnable=1;AutoHDREnable=0;SwapEffectUpgradeEnable=0;"
+        );
+        assert_eq!(windowed_in(&off), 0);
+    }
 
     #[test]
     fn every_choice_has_its_own_place_and_reads_back() {

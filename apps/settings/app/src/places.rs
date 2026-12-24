@@ -35,8 +35,14 @@ pub enum Block {
     Extras,
     /// Calendar from the taskbar clock, with Windhawk.
     Clock,
-    /// Memory and screens below their speed. Only reads.
+    /// Memory, screens and the graphics card below their speed. Only reads.
     Checkup,
+    /// Blue screens and hardware errors in Windows' own log. Only reads.
+    Crashes,
+    /// How smoothly a game runs before and after one change.
+    Measure,
+    /// `whole_pc::ALL`, which need an administrator.
+    WholePc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,6 +170,8 @@ pub const PLACES: &[Place] = &[
                     Set("performance.mode"),
                     Set("windows.power.screen"),
                     Set("windows.power.sleep"),
+                    Set("windows.power.hybrid"),
+                    Set("windows.power.mode"),
                     Links(&[
                         "display",
                         "display-advanced",
@@ -430,17 +438,29 @@ pub const PLACES: &[Place] = &[
     place(
         "PC check-up",
         IconKind::Search,
-        &[card(
-            "Does it run at full speed?",
-            &[
-                Part(B::Checkup),
-                Links(&[
-                    "storagesense",
-                    "startupapps",
-                    "windowsupdate-optionalupdates",
-                ]),
-            ],
-        )],
+        &[
+            card(
+                "Does it run at full speed?",
+                &[
+                    Part(B::Checkup),
+                    Links(&[
+                        "storagesense",
+                        "startupapps",
+                        "windowsupdate-optionalupdates",
+                    ]),
+                ],
+            ),
+            card("Has it crashed?", &[Part(B::Crashes)]),
+            card("Did a change help my game?", &[Part(B::Measure)]),
+            card(
+                "If something misbehaves",
+                &[
+                    Set("windows.power.usb"),
+                    Set("windows.power.link"),
+                    Part(B::WholePc),
+                ],
+            ),
+        ],
     ),
     place(
         "Updates",
@@ -510,7 +530,28 @@ const SPOTS: &[(&str, &str, &str)] = &[
     ),
     (
         "Does this PC run at full speed?",
-        "check-up checkup slow memory ram speed expo xmp refresh rate hz screen monitor lent",
+        "check-up checkup slow memory ram speed expo xmp refresh rate hz screen monitor lent \
+         radeon amd driver hags hardware gpu scheduling",
+        "PC check-up",
+    ),
+    (
+        "Has this PC crashed?",
+        "blue screen bsod hardware error whea log restart unstable plantage",
+        "PC check-up",
+    ),
+    (
+        "Did a change help my game?",
+        "before after test benchmark fps frames stutter 1% low measure tweak",
+        "PC check-up",
+    ),
+    (
+        "Start faster after a shutdown",
+        "fast startup boot hibernate démarrage rapide",
+        "PC check-up",
+    ),
+    (
+        "The network cable saves power",
+        "energy efficient ethernet eee green lan nic ping spikes latency",
         "PC check-up",
     ),
 ];

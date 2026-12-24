@@ -36,9 +36,7 @@ fn the_stick_stops_what_settings_stops() {
                 Root::Pc => "Pc",
                 Root::Person => "Person",
             };
-            let folder = folder
-                .strip_prefix(r"SOFTWARE\Policies\Microsoft\Windows\")
-                .unwrap();
+            let folder = folder.strip_prefix(r"SOFTWARE\").unwrap();
             policies.push(format!(r#"@("{root}", "{folder}", "{name}", {off}"#));
         }
     }

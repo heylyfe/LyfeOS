@@ -139,6 +139,133 @@ pub fn screen(name: &str, now: u32, best: u32) -> Finding {
     }
 }
 
+/// What Windows wrote in its own log about one kind of trouble, lately.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trouble {
+    pub times: usize,
+    /// The newest one, as the log writes it (XML).
+    pub newest: String,
+}
+
+/// The kinds that [`crashes`] knows, each as a question to the System log.
+pub const TROUBLES: [&str; 3] = [
+    "Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001",
+    // The information it also writes at each start is no error.
+    "Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (Level=1 or Level=2 or Level=3)",
+    "Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41",
+];
+
+pub const CRASH_DAYS: i64 = 30;
+
+/// One line for each of [`TROUBLES`] that happened, or one that all is well.
+/// `None` when Windows did not let us read its log.
+pub fn crashes(found: Option<&[Trouble; 3]>, today: i64) -> Vec<Finding> {
+    let one = |name: &str, hint: &str, good| Finding {
+        name: name.into(),
+        hint: hint.into(),
+        good,
+    };
+    let Some(found) = found else {
+        let hint = "Windows did not let LyfeOS read its log";
+        return vec![one("Crashes are not known", hint, true)];
+    };
+    let words = [
+        ("blue screen", "blue screens"),
+        ("hardware error", "hardware errors"),
+        ("sudden stop", "sudden stops"),
+    ];
+    let mut lines = Vec::new();
+    for (index, (trouble, (single, many))) in found.iter().zip(words).enumerate() {
+        if trouble.times == 0 {
+            continue;
+        }
+        let what = if trouble.times == 1 { single } else { many };
+        let when = day_in_log(&trouble.newest).map_or(String::new(), |day| {
+            format!("Last one {}. ", ago(today - day))
+        });
+        let advice = match index {
+            0 => stop_code(&trouble.newest).map_or("Look for a new driver first".into(), |code| {
+                format!("Its code is {code}")
+            }),
+            1 => "Memory that runs too fast is a common cause".into(),
+            _ => "A crash, a power cut, or the power button held down".into(),
+        };
+        let name = format!("{} {what} in {CRASH_DAYS} days", trouble.times);
+        lines.push(one(&name, &format!("{when}{advice}"), false));
+    }
+    if lines.is_empty() {
+        let name = format!("No crashes in {CRASH_DAYS} days");
+        let hint = "No blue screens, hardware errors or sudden stops";
+        lines.push(one(&name, hint, true));
+    }
+    lines
+}
+
+/// The day of `SystemTime='2026-12-24T…'`, counted from 1970.
+fn day_in_log(xml: &str) -> Option<i64> {
+    let from = xml.find("SystemTime=")? + "SystemTime=".len() + 1;
+    let mut parts = xml.get(from..from + 10)?.split('-');
+    let mut next = || parts.next()?.parse().ok();
+    day(next()?, next()?, next()?)
+}
+
+/// `0x0000009f` out of `<Data Name='param1'>0x0000009f (0x03, …)</Data>`.
+fn stop_code(xml: &str) -> Option<&str> {
+    let code = xml.get(xml.find("0x")?..)?;
+    let end = code.find(|c: char| !c.is_ascii_alphanumeric())?;
+    Some(&code[..end])
+}
+
+/// Days since 1970, for a date that exists.
+fn day(year: i64, month: i64, day: i64) -> Option<i64> {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Years that begin in March end with the leap day.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let leaps = year / 4 - year / 100 + year / 400;
+    Some(year * 365 + leaps + (month * 153 + 2) / 5 + day - 1 - 719_468)
+}
+
+fn ago(days: i64) -> String {
+    match days {
+        ..=0 => "today".into(),
+        1 => "yesterday".into(),
+        days => format!("{days} days ago"),
+    }
+}
+
+/// `date` is as Windows keeps it, `8-14-2026`. LyfeOS does not know AMD's
+/// newest one, only that this one has been here for a while.
+pub fn radeon(version: &str, date: &str, today: i64) -> Finding {
+    let mut parts = date.split('-').map(|part| part.parse().ok());
+    let mut next = || parts.next().flatten();
+    let made = match (next(), next(), next()) {
+        (Some(month), Some(date), Some(year)) => day(year, month, date),
+        _ => None,
+    };
+    let age = made.map(|made| today - made);
+    let good = age.is_none_or(|age| age <= 90);
+    let made = age.map_or(String::new(), |age| format!("Made {}", ago(age)));
+    Finding {
+        name: if version.is_empty() {
+            "Radeon driver".into()
+        } else {
+            format!("Radeon driver {version}")
+        },
+        hint: match (good, made.is_empty()) {
+            (_, true) => "Its age is not known".into(),
+            (true, _) => made,
+            (false, _) => format!("{made}. AMD may have a newer one"),
+        },
+        good,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -195,5 +322,44 @@ mod tests {
         assert!(!screen("Screen", 60, 144).good);
         assert!(screen("Screen", 59, 60).good);
         assert!(screen("Screen", 144, 144).good);
+    }
+
+    #[test]
+    fn trouble_in_the_log_is_told_once_for_each_kind() {
+        let day_now = day(2026, 12, 24).unwrap();
+        assert_eq!(day(1970, 1, 1), Some(0));
+        assert_eq!(day(2000, 3, 1), Some(11_017));
+        assert_eq!(day_now, 20_811);
+        let blue = Trouble {
+            times: 2,
+            newest: "<TimeCreated SystemTime='2026-12-20T09:00:00.1Z'/><EventID>1001</EventID>\
+                <Data Name='param1'>0x0000009f (0x03, 0xff)</Data>"
+                .into(),
+        };
+        let found = [blue, Trouble::default(), Trouble::default()];
+        let lines = crashes(Some(&found), day_now);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].name, "2 blue screens in 30 days");
+        assert_eq!(lines[0].hint, "Last one 4 days ago. Its code is 0x0000009f");
+        assert!(!lines[0].good);
+
+        let mut found = <[Trouble; 3]>::default();
+        assert!(crashes(Some(&found), day_now)[0].good);
+        // A log that reads in an unknown way still counts.
+        found[1].times = 1;
+        assert_eq!(
+            crashes(Some(&found), day_now)[0].name,
+            "1 hardware error in 30 days"
+        );
+        assert_eq!(crashes(None, day_now)[0].name, "Crashes are not known");
+    }
+
+    #[test]
+    fn an_old_radeon_driver_is_told_and_an_unknown_one_is_no_alarm() {
+        let today = day(2026, 12, 24).unwrap();
+        assert!(radeon("26.12.1", "12-10-2026", today).good);
+        let old = radeon("26.6.1", "6-1-2026", today);
+        assert_eq!(old.hint, "Made 206 days ago. AMD may have a newer one");
+        assert!(!old.good && radeon("", "", today).good);
     }
 }

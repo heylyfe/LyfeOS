@@ -15,10 +15,12 @@ use settings::{
 };
 use settings_app::checkup;
 use settings_app::extras::EXTRAS;
+use settings_app::measure::Runs;
 use settings_app::models::{engine_name, has_address, picked, Kind, Lists, Pick, Slot};
 use settings_app::prefs::PREFS;
 use settings_app::startup::{From, Startup};
 use settings_app::tracking::{is_tracking, SENDERS};
+use settings_app::whole_pc;
 use settings_app::{
     choice_name, describe, place_of, search, show, spots, Block, Card, Found, Row, Store, Unit,
     PAGES, PLACES,
@@ -66,6 +68,11 @@ pub enum Act {
     NoTracking,
     /// One of `tracking::SENDERS`.
     Sender(usize),
+    /// One of `whole_pc::ALL`.
+    Whole(whole_pc::Whole),
+    /// How a game runs now, before or after (`true`) the change.
+    Measure(bool),
+    AmdPage,
     /// Calendar from the taskbar clock.
     Clock,
     GetWindhawk,
@@ -335,6 +342,9 @@ impl Builder<'_> {
                 Row::Block(Block::Extras) => self.extras(),
                 Row::Block(Block::Clock) => self.clock(),
                 Row::Block(Block::Checkup) => self.checkup(),
+                Row::Block(Block::Crashes) => self.crashes(),
+                Row::Block(Block::Measure) => self.measure(),
+                Row::Block(Block::WholePc) => self.whole_pc(),
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
         }
@@ -1013,7 +1023,7 @@ impl Builder<'_> {
         });
         if any || !system::senders_on().is_empty() {
             let off = self.button(Act::NoTracking, "Turn all off", Look::Primary);
-            let hint = "And all adverts. Windows asks for permission once";
+            let hint = "And all adverts, and AI that looks. Windows asks for permission once";
             self.row("Stop Windows from following me", hint, false, vec![off]);
         } else {
             let hint = "Windows can turn some back on when it updates";
@@ -1072,6 +1082,56 @@ impl Builder<'_> {
                 vec![self.words(Act::Link("display-advanced"), "Change")]
             };
             self.row(&screen.name, &screen.hint, true, ends);
+        }
+        if let Some(on) = system::plans_itself() {
+            let name = if on {
+                "The graphics card plans its own work"
+            } else {
+                "The processor plans the graphics card's work"
+            };
+            let hint = "Windows calls it GPU scheduling (HAGS). Most games run the same";
+            let end = self.words(Act::Link("display-advancedgraphics"), "Change");
+            self.row(name, hint, true, vec![end]);
+        }
+        if let Some(driver) = system::radeon() {
+            let end = self.words(Act::AmdPage, "Open AMD's page");
+            self.row(&driver.name, &driver.hint, true, vec![end]);
+        }
+    }
+
+    fn crashes(&mut self) {
+        let found = system::troubles();
+        for (index, line) in checkup::crashes(found.as_ref(), system::today())
+            .iter()
+            .enumerate()
+        {
+            self.row(&line.name, &line.hint, index > 0, vec![]);
+        }
+    }
+
+    fn measure(&mut self) {
+        let runs = system::runs_file().map_or(Runs::default(), |file| Runs::load(&file));
+        let say = |run: Option<_>, or: &str| run.map_or(or.to_owned(), |run| format!("{run}"));
+        let first = say(runs.before, "Play the same minute of a game each time");
+        let end = self.button(Act::Measure(false), "Measure", Look::Soft);
+        self.row("1. Before the change", &first, false, vec![end]);
+        if runs.before.is_some() {
+            let second = say(runs.after, "Change one thing, then play that minute again");
+            let end = self.button(Act::Measure(true), "Measure", Look::Soft);
+            self.row("2. After the change", &second, true, vec![end]);
+        }
+        if let Some(verdict) = runs.verdict() {
+            self.row(&verdict.name, &verdict.hint, true, vec![]);
+        }
+    }
+
+    /// Those that this PC has.
+    fn whole_pc(&mut self) {
+        for whole in whole_pc::ALL {
+            if let Some(on) = system::whole_is_on(whole) {
+                let end = self.switch(Act::Whole(whole), on);
+                self.row(whole.name(), whole.hint(), true, vec![end]);
+            }
         }
     }
 

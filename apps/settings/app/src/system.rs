@@ -5,18 +5,20 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
-use settings_app::checkup::{self, Stick};
+use settings_app::checkup::{self, Finding, Stick, Trouble, CRASH_DAYS, TROUBLES};
 use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
-use settings_app::prefs::{Call, Where, Windows};
+use settings_app::prefs::{windowed_in, with_windowed, Call, Where, Windows};
 use settings_app::startup::{self, From, Startup, EVERYWHERE};
 use settings_app::tracking::{Root, Sender, SENDERS};
+use settings_app::whole_pc::Whole;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows::Management::Deployment::PackageManager;
 use windows_sys::core::GUID;
+use windows_sys::Wdk::Graphics::Direct3D as d3d;
 use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, GlobalFree, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
     ERROR_INSUFFICIENT_BUFFER, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SUCCESS, HWND,
@@ -24,6 +26,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::Storage::Packaging::Appx as appx;
 use windows_sys::Win32::System::DataExchange as clipboard;
+use windows_sys::Win32::System::EventLog as log;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Memory as memory;
 use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Power as power;
@@ -170,8 +174,14 @@ fn ask(call: Call) -> Result<u32, String> {
             Ok(u32::from(state as u32 & shell::ABS_AUTOHIDE != 0))
         }
         Call::LightOrDark => Ok(u32::from(win32::apps_use_light_theme())),
-        Call::ScreenOff => plan(&services::GUID_VIDEO_SUBGROUP, &SCREEN, None),
-        Call::Sleep => plan(&services::GUID_SLEEP_SUBGROUP, &SLEEP, None),
+        // Half a minute still counts as one, since 0 means never.
+        Call::ScreenOff => plan(SCREEN, None).map(|seconds| seconds.div_ceil(60)),
+        Call::Sleep => plan(SLEEP, None).map(|seconds| seconds.div_ceil(60)),
+        Call::HybridSleep => plan(HYBRID, None),
+        Call::UsbSleep => plan(USB, None),
+        Call::LinkSleep => plan(LINK, None),
+        Call::PowerMode => power_mode(None),
+        Call::WindowedGames => Ok(windowed_in(&graphics_choices())),
     }
 }
 
@@ -231,8 +241,16 @@ fn tell(call: Call, number: u32) -> Result<(), String> {
             Ok(())
         }
         Call::LightOrDark => win32::set_windows_mode(number != 0),
-        Call::ScreenOff => plan(&services::GUID_VIDEO_SUBGROUP, &SCREEN, Some(number)).map(|_| ()),
-        Call::Sleep => plan(&services::GUID_SLEEP_SUBGROUP, &SLEEP, Some(number)).map(|_| ()),
+        Call::ScreenOff => plan(SCREEN, Some(number * 60)).map(|_| ()),
+        Call::Sleep => plan(SLEEP, Some(number * 60)).map(|_| ()),
+        Call::HybridSleep => plan(HYBRID, Some(number)).map(|_| ()),
+        Call::UsbSleep => plan(USB, Some(number)).map(|_| ()),
+        Call::LinkSleep => plan(LINK, Some(number)).map(|_| ()),
+        Call::PowerMode => power_mode(Some(number)).map(|_| ()),
+        Call::WindowedGames => {
+            let text = with_windowed(&graphics_choices(), number);
+            write_text(reg::HKEY_CURRENT_USER, GRAPHICS, GRAPHICS_ALL, &text)
+        }
     }
 }
 
@@ -278,11 +296,32 @@ fn files(which: u32, bit: i32, set: Option<u32>) -> u32 {
     }
 }
 
-const SCREEN: GUID = services::GUID_VIDEO_POWERDOWN_TIMEOUT;
-const SLEEP: GUID = services::GUID_STANDBY_TIMEOUT;
+/// Choices of the power plan in use, each with its group.
+type Choice = (GUID, GUID);
+const SCREEN: Choice = (
+    services::GUID_VIDEO_SUBGROUP,
+    services::GUID_VIDEO_POWERDOWN_TIMEOUT,
+);
+const SLEEP: Choice = (
+    services::GUID_SLEEP_SUBGROUP,
+    services::GUID_STANDBY_TIMEOUT,
+);
+const HYBRID: Choice = (
+    services::GUID_SLEEP_SUBGROUP,
+    GUID::from_u128(0x94ac6d29_73ce_41a6_809f_6363ba21b47e),
+);
+/// "USB selective suspend" in Windows' own list.
+const USB: Choice = (
+    GUID::from_u128(0x2a737441_1930_4402_8d77_b2bebba308a3),
+    GUID::from_u128(0x48e6b7a6_50f5_4782_a5d4_53bb8f07e226),
+);
+const LINK: Choice = (
+    services::GUID_PCIEXPRESS_SETTINGS_SUBGROUP,
+    services::GUID_PCIEXPRESS_ASPM_POLICY,
+);
 
-/// One time of the power plan in use, in minutes, on mains power.
-fn plan(group: &GUID, which: &GUID, set: Option<u32>) -> Result<u32, String> {
+/// One number of the power plan in use, on mains power.
+fn plan((group, which): Choice, set: Option<u32>) -> Result<u32, String> {
     let ok = |code: u32| {
         if code == ERROR_SUCCESS {
             Ok(())
@@ -290,32 +329,119 @@ fn plan(group: &GUID, which: &GUID, set: Option<u32>) -> Result<u32, String> {
             Err(error(code))
         }
     };
+    let none = null_mut();
     unsafe {
         let mut active: *mut GUID = null_mut();
-        ok(power::PowerGetActiveScheme(null_mut(), &mut active))?;
+        ok(power::PowerGetActiveScheme(none, &mut active))?;
         let scheme = *active;
         windows_sys::Win32::Foundation::LocalFree(active.cast());
-        if let Some(minutes) = set {
-            let seconds = minutes * 60;
+        if let Some(number) = set {
             ok(power::PowerWriteACValueIndex(
-                null_mut(),
-                &scheme,
-                group,
-                which,
-                seconds,
+                none, &scheme, &group, &which, number,
             ))?;
-            ok(power::PowerSetActiveScheme(null_mut(), &scheme))?;
+            ok(power::PowerSetActiveScheme(none, &scheme))?;
         }
-        let mut seconds = 0;
+        let mut number = 0;
         ok(power::PowerReadACValueIndex(
-            null_mut(),
+            none,
             &scheme,
-            group,
-            which,
-            &mut seconds,
+            &group,
+            &which,
+            &mut number,
         ))?;
-        // Half a minute still counts as one, since 0 means never.
-        Ok(seconds.div_ceil(60))
+        Ok(number)
+    }
+}
+
+/// Balanced, saving and fast, as `powrprof.h` names them.
+const POWER_MODES: [u128; 3] = [
+    0,
+    0x961cc777_2547_4f9d_8174_7d86181b8a7a,
+    0xded574b5_45a0_4f42_8737_46345c09c238,
+];
+
+/// The "Power mode" of Windows Settings. Asked for by name: Windows 10 does not
+/// have the calls, and this program must open there too.
+fn power_mode(set: Option<u32>) -> Result<u32, String> {
+    let call = |name: &std::ffi::CStr| unsafe {
+        let library = LoadLibraryW(wide("powrprof.dll").as_ptr());
+        let found = GetProcAddress(library, name.as_ptr().cast());
+        // Both take one GUID and answer with an error code.
+        found.map(|found| {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(*mut GUID) -> u32,
+            >(found)
+        })
+    };
+    let (Some(get), Some(put)) = (
+        call(c"PowerGetUserConfiguredACPowerMode"),
+        call(c"PowerSetUserConfiguredACPowerMode"),
+    ) else {
+        return Err("This Windows has no power modes".into());
+    };
+    let mut mode = GUID::from_u128(0);
+    if let Some(wanted) = set.and_then(|number| POWER_MODES.get(number as usize)) {
+        mode = GUID::from_u128(*wanted);
+        match unsafe { put(&mut mode) } {
+            ERROR_SUCCESS => {}
+            code => return Err(error(code)),
+        }
+    }
+    match unsafe { get(&mut mode) } {
+        ERROR_SUCCESS => {}
+        code => return Err(error(code)),
+    }
+    let number = POWER_MODES.iter().position(|known| {
+        let known = GUID::from_u128(*known);
+        (known.data1, known.data2) == (mode.data1, mode.data2)
+    });
+    number
+        .map(|number| number as u32)
+        .ok_or_else(|| "Windows has a power mode of its own".into())
+}
+
+/// Where Windows' own Graphics page keeps its choices for all games.
+const GRAPHICS: &str = r"Software\Microsoft\DirectX\UserGpuPreferences";
+const GRAPHICS_ALL: &str = "DirectXUserGlobalSettings";
+
+fn graphics_choices() -> String {
+    text_in(reg::HKEY_CURRENT_USER, GRAPHICS, GRAPHICS_ALL).unwrap_or_default()
+}
+
+fn text_in(root: reg::HKEY, folder: &str, name: &str) -> Option<String> {
+    let mut text = [0_u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    let code = unsafe {
+        reg::RegGetValueW(
+            root,
+            wide(folder).as_ptr(),
+            wide(name).as_ptr(),
+            reg::RRF_RT_REG_SZ,
+            null_mut(),
+            text.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    let end = text.iter().position(|letter| *letter == 0)?;
+    (code == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&text[..end]))
+}
+
+fn write_text(root: reg::HKEY, folder: &str, name: &str, text: &str) -> Result<(), String> {
+    let text = wide(text);
+    let code = unsafe {
+        reg::RegSetKeyValueW(
+            root,
+            wide(folder).as_ptr(),
+            wide(name).as_ptr(),
+            reg::REG_SZ,
+            text.as_ptr().cast(),
+            size_of_val(&text[..]) as u32,
+        )
+    };
+    match code {
+        ERROR_SUCCESS => Ok(()),
+        code => Err(error(code)),
     }
 }
 
@@ -650,6 +776,15 @@ pub fn senders_on() -> Vec<&'static Sender> {
 /// Runs this program once more with `words`, after Windows has asked. `Ok(false)`
 /// when the person said no.
 fn as_administrator(window: HWND, words: &str) -> Result<bool, String> {
+    match ask_administrator(window, words)? {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(_) => Err("Windows refused the change".into()),
+    }
+}
+
+/// The same, with the number that the other copy ended with.
+pub fn ask_administrator(window: HWND, words: &str) -> Result<Option<u32>, String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
     let (verb, program) = (wide("runas"), wide(&program.to_string_lossy()));
     let words = wide(words);
@@ -666,20 +801,211 @@ fn as_administrator(window: HWND, words: &str) -> Result<bool, String> {
     unsafe {
         if shell::ShellExecuteExW(&mut info) == 0 {
             return match GetLastError() {
-                ERROR_CANCELLED => Ok(false),
+                ERROR_CANCELLED => Ok(None),
                 code => Err(error(code)),
             };
         }
-        // A few numbers and one service, so the window can wait.
+        // Most only write a few numbers, so the window can wait.
         let mut code = 1;
         WaitForSingleObject(info.hProcess, INFINITE);
         GetExitCodeProcess(info.hProcess, &mut code);
         CloseHandle(info.hProcess);
-        if code != 0 {
-            return Err("Windows refused the change".into());
+        Ok(Some(code))
+    }
+}
+
+const POWER: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
+/// A numbered folder for each network card, and each graphics card.
+const NETWORK_CARDS: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e972-e325-11ce-bfc1-08002be10318}";
+const GRAPHICS_CARDS: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+/// Microsoft's name for Energy Efficient Ethernet, the same for every maker.
+/// Wireless cards do not have it.
+const CABLE_SLEEP: &str = "*EEE";
+
+fn cards_in(class: &str) -> Vec<String> {
+    let names = names_in(reg::HKEY_LOCAL_MACHINE, class, true).into_iter();
+    names
+        .filter(|name| name.bytes().all(|letter| letter.is_ascii_digit()))
+        .map(|name| format!(r"{class}\{name}"))
+        .collect()
+}
+
+/// Each network card that has the switch, and what it says.
+fn cable_cards() -> Vec<(String, String)> {
+    let cards = cards_in(NETWORK_CARDS).into_iter();
+    cards
+        .filter_map(|card| {
+            let now = text_in(reg::HKEY_LOCAL_MACHINE, &card, CABLE_SLEEP)?;
+            Some((card, now))
+        })
+        .collect()
+}
+
+/// `None` when this PC does not have it.
+pub fn whole_is_on(whole: Whole) -> Option<bool> {
+    match whole {
+        Whole::FastStart => {
+            let mut can: power::SYSTEM_POWER_CAPABILITIES = unsafe { zeroed() };
+            let known = unsafe { power::GetPwrCapabilities(&mut can) };
+            let now = read_in(reg::HKEY_LOCAL_MACHINE, POWER, "HiberbootEnabled");
+            (known && can.HiberFilePresent).then(|| now != Ok(Some(0)))
+        }
+        Whole::CableSleep => {
+            let cards = cable_cards();
+            (!cards.is_empty()).then(|| cards.iter().any(|(_, now)| now != "0"))
         }
     }
-    Ok(true)
+}
+
+/// `Ok(false)` when the person said no.
+pub fn change_whole(window: HWND, whole: Whole, on: bool) -> Result<bool, String> {
+    let sign = if on { '+' } else { '-' };
+    if !as_administrator(window, &format!("--whole-pc {sign}{}", whole.id()))? {
+        return Ok(false);
+    }
+    if whole_is_on(whole) == Some(on) {
+        Ok(true)
+    } else {
+        Err("Windows kept it as it was".into())
+    }
+}
+
+/// The administrator's part of [`change_whole`].
+pub fn apply_whole(whole: Whole, on: bool) -> Result<(), String> {
+    let pc = reg::HKEY_LOCAL_MACHINE;
+    match whole {
+        Whole::FastStart => write_in(pc, POWER, "HiberbootEnabled", u32::from(on)),
+        Whole::CableSleep => {
+            let mut result = Ok(());
+            for (card, now) in cable_cards() {
+                if (now != "0") == on {
+                    continue;
+                }
+                // On again is what the card's maker chose, unless that is off.
+                let maker = text_in(pc, &format!(r"{card}\Ndi\Params\{CABLE_SLEEP}"), "default");
+                let maker = maker.filter(|value| value != "0");
+                let value = if on {
+                    maker.unwrap_or("1".into())
+                } else {
+                    "0".into()
+                };
+                result = result.and(write_text(pc, &card, CABLE_SLEEP, &value));
+            }
+            result
+        }
+    }
+}
+
+/// Where the before and after test keeps its two answers.
+pub fn runs_file() -> Option<PathBuf> {
+    let config = settings::PerUserConfigBackend::default_path().ok()?;
+    Some(config.with_file_name("measure.json"))
+}
+
+/// Days since 1970.
+pub fn today() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |now| (now.as_secs() / 86_400) as i64)
+}
+
+/// The Radeon driver of this PC, from what its installer wrote down.
+pub fn radeon() -> Option<Finding> {
+    let pc = reg::HKEY_LOCAL_MACHINE;
+    cards_in(GRAPHICS_CARDS).iter().find_map(|card| {
+        let maker = text_in(pc, card, "ProviderName")?;
+        if !maker.starts_with("Advanced Micro Devices") {
+            return None;
+        }
+        let version = text_in(pc, card, "RadeonSoftwareVersion").unwrap_or_default();
+        let date = text_in(pc, card, "DriverDate").unwrap_or_default();
+        Some(checkup::radeon(&version, &date, today()))
+    })
+}
+
+/// Whether the graphics card plans its own work (Windows calls it
+/// hardware-accelerated GPU scheduling). `None` when it cannot.
+pub fn plans_itself() -> Option<bool> {
+    let mut card = gdi::DISPLAY_DEVICEW {
+        cb: size_of::<gdi::DISPLAY_DEVICEW>() as u32,
+        ..Default::default()
+    };
+    let main =
+        |card: &gdi::DISPLAY_DEVICEW| card.StateFlags & gdi::DISPLAY_DEVICE_PRIMARY_DEVICE != 0;
+    let mut all = 0..;
+    while !main(&card) {
+        if unsafe { gdi::EnumDisplayDevicesW(null(), all.next()?, &mut card, 0) } == 0 {
+            return None;
+        }
+    }
+    let mut open = d3d::D3DKMT_OPENADAPTERFROMGDIDISPLAYNAME {
+        DeviceName: card.DeviceName,
+        ..Default::default()
+    };
+    let mut answer = 0_u32;
+    unsafe {
+        if d3d::D3DKMTOpenAdapterFromGdiDisplayName(&mut open) != 0 {
+            return None;
+        }
+        let mut ask = d3d::D3DKMT_QUERYADAPTERINFO {
+            hAdapter: open.hAdapter,
+            Type: d3d::KMTQAITYPE_WDDM_2_7_CAPS,
+            pPrivateDriverData: (&raw mut answer).cast(),
+            PrivateDriverDataSize: size_of::<u32>() as u32,
+        };
+        let known = d3d::D3DKMTQueryAdapterInfo(&mut ask) == 0;
+        d3d::D3DKMTCloseAdapter(&d3d::D3DKMT_CLOSEADAPTER {
+            hAdapter: open.hAdapter,
+        });
+        // The first bit says that the driver can, the second that it does.
+        (known && answer & 1 != 0).then_some(answer & 2 != 0)
+    }
+}
+
+/// What the System log says about each of [`TROUBLES`] lately. `None` when it
+/// cannot be read.
+pub fn troubles() -> Option<[Trouble; 3]> {
+    let mut found = <[Trouble; 3]>::default();
+    for (which, trouble) in TROUBLES.iter().zip(&mut found) {
+        let time = CRASH_DAYS * 86_400_000;
+        let ask = format!("*[System[({which}) and TimeCreated[timediff(@SystemTime) <= {time}]]]");
+        let how = log::EvtQueryChannelPath | log::EvtQueryReverseDirection;
+        unsafe {
+            let all = log::EvtQuery(0, wide("System").as_ptr(), wide(&ask).as_ptr(), how);
+            if all == 0 {
+                return None;
+            }
+            let (mut events, mut got) = ([0_isize; 64], 0);
+            // Newest first. A broken part can write thousands.
+            while trouble.times < 1000
+                && log::EvtNext(all, 64, events.as_mut_ptr(), 1000, 0, &mut got) != 0
+            {
+                if trouble.times == 0 {
+                    trouble.newest = event_text(events[0]);
+                }
+                trouble.times += got as usize;
+                for event in &events[..got as usize] {
+                    log::EvtClose(*event);
+                }
+            }
+            log::EvtClose(all);
+        }
+    }
+    Some(found)
+}
+
+fn event_text(event: log::EVT_HANDLE) -> String {
+    // The most one of these holds is a few KB. One that does not fit has no date.
+    let (mut text, mut used, mut count) = (vec![0_u16; 32 * 1024], 0, 0);
+    let size = (text.len() * 2) as u32;
+    let to = text.as_mut_ptr().cast();
+    let how = log::EvtRenderEventXml;
+    let done = unsafe { log::EvtRender(0, event, how, size, to, &mut used, &mut count) };
+    if done == 0 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&text[..used as usize / 2])
 }
 
 /// Lets each send (`true`) or stops it. Windows asks first; `Ok(false)` when
