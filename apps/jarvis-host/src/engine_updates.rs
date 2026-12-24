@@ -295,7 +295,9 @@ mod tests {
         let told = folder.path().join("jarvis/told");
         let here = || Box::new(FixedPresence(SystemPresence::Available));
         tell("news", &told, FakeBackend::default(), here());
-        let file = std::fs::File::open(&told).expect("it was told");
+        // Windows sets a time only through a file open for writing.
+        let file = std::fs::File::options().write(true).open(&told);
+        let file = file.expect("it was told");
         let first = SystemTime::now() - Duration::from_secs(3600);
         file.set_modified(first).unwrap();
         let time = || std::fs::metadata(&told).unwrap().modified().unwrap();
