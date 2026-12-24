@@ -9,12 +9,15 @@ pub mod apps;
 mod cloud;
 pub mod control;
 pub mod engine;
+mod guide;
 pub mod indicator;
 pub mod instant;
 pub mod mcp;
+mod outgoing;
 mod phrases;
 pub mod planner;
 pub mod prompt;
+mod results;
 mod risk;
 pub mod session;
 pub mod settings;
@@ -87,6 +90,8 @@ pub struct PlanContext {
     pub history: Vec<String>,
     pub turn: usize,
     pub mode: Option<Mode>,
+    /// The person wants to know something, so the answer is one `done` line.
+    pub question: bool,
 }
 
 #[derive(Clone, Debug)]

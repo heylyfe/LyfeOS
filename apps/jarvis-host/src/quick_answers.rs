@@ -9,11 +9,11 @@ use lyfe_voice::contract::Language::{self, English, French};
 
 const HELP_EN: &str = "Hold the talk key and ask me anything. I can open apps and websites, \
 control windows, tabs, volume and music, type for you, search the web, open Windows settings, \
-set timers and reminders, tell the weather and the time, and do sums.";
+circle a button, walk you through something step by step, set timers and reminders, tell the weather and the time, and do sums. Say stop and I stop.";
 const HELP_FR: &str = "Maintenez la touche et demandez-moi ce que vous voulez. J'ouvre des \
 applications et des sites, je gère les fenêtres, les onglets, le volume et la musique, j'écris \
-pour vous, je cherche sur le web, j'ouvre les paramètres, je règle des minuteurs et des \
-rappels, je calcule et je donne la météo et l'heure.";
+pour vous, je cherche sur le web, j'ouvre les paramètres, j'entoure un bouton, je vous guide étape par étape, je règle des minuteurs et des \
+rappels, je calcule et je donne la météo et l'heure. Dites stop et j'arrête.";
 
 /// What was asked, in small letters and without polite words or "Jarvis".
 pub(crate) fn asked(text: &str) -> String {
@@ -448,6 +448,19 @@ mod tests {
             .with_ymd_and_hms(2026, 12, 23, 9, 5, 0)
             .unwrap();
         answer(text, now, 3).map(|(text, _)| text)
+    }
+
+    #[test]
+    fn a_walkthrough_and_a_circle_are_left_to_echo() {
+        for said in [
+            "walk me through adding a printer",
+            "circle the save button",
+            "what does the export button do",
+            "à quoi sert le bouton exporter",
+        ] {
+            assert_eq!(ask(said), None, "{said}");
+            assert!(desktop_agent::instant::is_command(said), "{said}");
+        }
     }
 
     #[test]

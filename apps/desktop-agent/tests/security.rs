@@ -260,7 +260,7 @@ fn after_a_pause(
 
 #[test]
 fn continue_picks_the_same_task_up_with_what_it_already_did() {
-    let (states, turns, posted) = after_a_pause(|handle, _| handle.go_on());
+    let (states, turns, posted) = after_a_pause(|handle, _| handle.press(jarvis_pill::EchoButton::GoOn));
     assert_eq!(states, ["running", "paused", "running", "done"]);
     assert_eq!(turns.len(), 3);
     let history = turns[2].history.join("\n");
@@ -475,8 +475,13 @@ fn return_asks_unless_a_search_box_has_focus() {
     let reply = "type #1 \"cats\"\npress return\ndone \"ok\"";
     let (asked, _) = run(Mode::Background, reply, field("Search"));
     assert!(asked.is_empty(), "{asked:?}");
-    let (asked, _) = run(Mode::Background, reply, field("Message Bob"));
+    let (asked, _) = run(Mode::Background, reply, field("Notes"));
     assert_eq!(asked.len(), 1);
+    // A message has its own card, and nobody here can show it.
+    let (asked, handles) = run(Mode::Background, reply, field("Message Bob"));
+    assert!(asked.is_empty(), "{asked:?}");
+    let posted = format!("{:?}", handles.posted.borrow()).to_lowercase();
+    assert!(!posted.contains("return"), "{posted}");
 }
 
 #[test]

@@ -442,7 +442,10 @@ impl LlamaServerPlanner {
         let mut extras = self.engine.extras();
         if self.talk.small && extras.get("grammar").is_some() {
             let names = context.elements.as_ref().filter(|_| !self.any_name);
-            extras["grammar"] = json!(small::grammar(names));
+            extras["grammar"] = json!(match context.question {
+                true => small::ANSWER.to_string(),
+                false => small::grammar(names),
+            });
         }
         let server = Server {
             endpoint: &self.endpoint,

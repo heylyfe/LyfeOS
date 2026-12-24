@@ -1,5 +1,7 @@
 use crate::model::ease_standard;
+use crate::send_card::SendCard;
 use notifications_core::{PolicyState, SystemPresence};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_micros(16_667);
@@ -12,7 +14,7 @@ pub enum EchoMode {
     Other,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EchoEvent {
     Connected {
         mode: EchoMode,
@@ -20,6 +22,10 @@ pub enum EchoEvent {
     Pointing,
     Acting,
     WaitingForYou,
+    /// Nothing is sent before the person has seen it and pressed Send.
+    Sending(Arc<SendCard>),
+    /// It points at something the person does themselves, then goes on.
+    YourTurn,
     /// It waits until something shows on the screen, and leaves the mouse alone.
     Watching,
     /// The person took the mouse; a button offers to go on.
@@ -30,12 +36,25 @@ pub enum EchoEvent {
     Heartbeat,
 }
 
+/// What a person pressed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EchoButton {
+    /// Continue, or Next.
+    GoOn,
+    Send {
+        card: u64,
+        yes: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EchoState {
     Hidden,
     Pointing,
     Acting,
     WaitingForYou,
+    Sending,
+    YourTurn,
     Watching,
     Paused,
     Done,
@@ -49,6 +68,8 @@ impl EchoState {
             Self::Pointing => "Echo · pointing",
             Self::Acting => "Echo · acting",
             Self::WaitingForYou => "Echo · waiting for you",
+            Self::Sending => "Echo · send this?",
+            Self::YourTurn => "Your turn",
             Self::Watching => "Echo · watching for it",
             Self::Paused => "Want me to continue?",
             Self::Done => "Echo · done",
@@ -61,13 +82,18 @@ impl EchoState {
             Self::Pointing | Self::Acting | Self::WaitingForYou | Self::Watching => {
                 Some("Esc Esc to stop")
             }
-            Self::Hidden | Self::Paused | Self::Done | Self::Stopped => None,
+            Self::YourTurn => Some("Say stop to end"),
+            Self::Hidden | Self::Sending | Self::Paused | Self::Done | Self::Stopped => None,
         }
     }
 
     /// The words on the pill's button, when it has one.
     pub fn button(self) -> Option<&'static str> {
-        (self == Self::Paused).then_some("Continue")
+        match self {
+            Self::Paused => Some("Continue"),
+            Self::YourTurn => Some("Next"),
+            _ => None,
+        }
     }
 
     fn terminal(self) -> bool {
@@ -104,13 +130,15 @@ pub struct EchoOutline {
     pub thickness_px: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EchoFrame {
     pub state: EchoState,
     pub label: &'static str,
     pub detail: Option<&'static str>,
     pub opacity: f32,
     pub show_pill: bool,
+    /// Shown in place of the pill.
+    pub card: Option<Arc<SendCard>>,
     pub outline: Option<EchoOutline>,
 }
 
@@ -119,6 +147,7 @@ pub struct EchoModel {
     config: EchoConfig,
     state: EchoState,
     mode: EchoMode,
+    card: Option<Arc<SendCard>>,
     entered: Instant,
     visible_since: Option<Instant>,
     outline_since: Option<Instant>,
@@ -133,6 +162,7 @@ impl EchoModel {
             config,
             state: EchoState::Hidden,
             mode: EchoMode::Other,
+            card: None,
             entered: now,
             visible_since: None,
             outline_since: None,
@@ -167,6 +197,11 @@ impl EchoModel {
             EchoEvent::Pointing => self.enter_active(EchoState::Pointing, now),
             EchoEvent::Acting => self.enter_active(EchoState::Acting, now),
             EchoEvent::WaitingForYou => self.enter_active(EchoState::WaitingForYou, now),
+            EchoEvent::Sending(card) => {
+                self.enter_active(EchoState::Sending, now);
+                self.card = Some(card);
+            }
+            EchoEvent::YourTurn => self.enter_active(EchoState::YourTurn, now),
             EchoEvent::Watching => self.enter_active(EchoState::Watching, now),
             EchoEvent::Paused => self.enter_active(EchoState::Paused, now),
             EchoEvent::Done => self.enter_terminal(EchoState::Done, now),
@@ -202,7 +237,12 @@ impl EchoModel {
         }
         let opacity = self.opacity(now);
         let outline = self.outline(now);
-        let show_pill = self.config.show_pill && opacity > 0.0;
+        let card = self
+            .card
+            .clone()
+            .filter(|_| self.state == EchoState::Sending);
+        // A question is not an indicator that can be turned off.
+        let show_pill = (self.config.show_pill || card.is_some()) && opacity > 0.0;
         if !show_pill && outline.is_none_or(|outline| outline.opacity <= 0.0) {
             return None;
         }
@@ -212,6 +252,7 @@ impl EchoModel {
             detail: self.state.detail(),
             opacity,
             show_pill,
+            card,
             outline,
         })
     }

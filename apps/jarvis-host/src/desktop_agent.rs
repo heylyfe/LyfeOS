@@ -67,6 +67,12 @@ impl DesktopTask {
         self.is_running() || self.state == "paused"
     }
 
+    /// Echo has a step to do or a message to read on the screen.
+    pub fn waits_for_person(&self) -> bool {
+        self.state == "paused"
+            && self.notes.last().map(String::as_str) == Some(desktop_agent::session::WAITS_FOR_YOU)
+    }
+
     pub fn summary(&self) -> String {
         match (self.state.as_str(), self.outcome.as_deref()) {
             ("running", _) => format!("Desktop Agent task {} is acting", self.id),
@@ -350,7 +356,10 @@ mod tests {
     #[test]
     fn a_task_that_waits_for_continue_is_still_open() {
         let task = json!({"task_id": 1, "state": "paused"});
-        assert!(DesktopTask::from_value(&task).unwrap().is_open());
+        let task = DesktopTask::from_value(&task).unwrap();
+        assert!(task.is_open() && !task.waits_for_person());
+        let step = json!({"task_id": 1, "state": "paused", "notes": ["waiting for you"]});
+        assert!(DesktopTask::from_value(&step).unwrap().waits_for_person());
     }
 
     #[test]

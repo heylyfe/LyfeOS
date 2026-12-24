@@ -8,7 +8,7 @@ use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
 use crate::pc_control::{self, sorry};
 use crate::quick_answers;
-use crate::{timers, weather};
+use crate::{sound_control, timers, weather};
 use chrono::DateTime;
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
@@ -46,6 +46,8 @@ pub struct HostCoreAdapter {
     desktop: Option<DesktopContext>,
     /// False while a game, a full-screen app or the lock screen is in front.
     screen_free: AtomicBool,
+    /// Echo works, so a spoken "stop" ends it, also without the talk key.
+    stoppable: AtomicBool,
     screen_watcher: Option<ScreenWatcher>,
     rest_watcher: Option<ScreenWatcher>,
     at_rest: AtomicBool,
@@ -147,6 +149,7 @@ impl HostCoreAdapter {
             notes,
             desktop: None,
             screen_free: AtomicBool::new(false),
+            stoppable: AtomicBool::new(false),
             screen_watcher: None,
             rest_watcher: None,
             at_rest: AtomicBool::new(true),
@@ -298,7 +301,7 @@ impl HostCoreAdapter {
         if let Some(answer) = weather::answer(text) {
             return Some(answer);
         }
-        if let Some(answer) = pc_control::answer(text) {
+        if let Some(answer) = pc_control::answer(text).or_else(|| sound_control::answer(text)) {
             return Some(answer);
         }
         // Echo does these, but only takes them without its name hands-on.
@@ -360,6 +363,14 @@ impl HostCoreAdapter {
     }
 
     pub fn poll_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
+        let task = self.look_at_desktop_task();
+        // Not while it only watches the screen, which can take an hour.
+        let works = matches!(&task, Ok(Some(task)) if task.is_running() || task.waits_for_person());
+        self.stoppable.store(works, Ordering::Release);
+        task
+    }
+
+    fn look_at_desktop_task(&self) -> VoiceResult<Option<DesktopTask>> {
         let Some(context) = self.desktop.clone() else {
             return Ok(None);
         };
@@ -550,6 +561,19 @@ impl CoreAdapter for HostCoreAdapter {
         // Without it the task only starts a little later.
         let started = desktop.port.prepare(task.trim()).unwrap_or(false);
         !started && desktop_agent::instant::may_open_first(task)
+    }
+
+    fn listens_for_stop(&self) -> bool {
+        self.stoppable.load(Ordering::Acquire)
+    }
+
+    fn heard_without_key(&self, said: &Transcription) {
+        if !is_stop(&said.text) {
+            return;
+        }
+        if let Err(error) = self.cancel_desktop_task() {
+            eprintln!("jarvis-host: could not stop Desktop Agent: {error}");
+        }
     }
 
     fn handle_event(
@@ -784,25 +808,56 @@ fn note_response(command: Result<String, String>, notes: &NoteVault) -> String {
     }
 }
 
-fn is_desktop_cancel(text: &str) -> bool {
+/// "Stop", in any way a person says it.
+fn is_stop(text: &str) -> bool {
+    let said = quick_answers::asked(text);
+    let said = after_echo(&said).unwrap_or(&said);
+    let said = said.strip_suffix(" echo").unwrap_or(said);
     matches!(
-        text.trim()
-            .trim_end_matches(['.', '!', '?'])
-            .to_lowercase()
-            .as_str(),
-        "cancel"
-            | "stop"
-            | "stop echo"
+        said.trim_matches([' ', ',', '.', '!']),
+        "stop"
             | ":stop"
+            | "stop stop"
+            | "stop, stop"
+            | "stop it"
+            | "stop that"
+            | "stop this"
+            | "stop now"
+            | "stop there"
+            | "stop everything"
+            | "stop the task"
+            | "stop the walkthrough"
+            | "stop the guide"
             | "arrête"
             | "arrete"
-            | "annule"
-            | "no"
-            | "non"
-            | "never mind"
-            | "nevermind"
-            | "laisse tomber"
+            | "arrête ça"
+            | "arrête-toi"
+            | "arrête tout"
+            | "arrête la tâche"
+            | "arrête le guide"
+            | "stoppe"
+            | "stoppe tout"
     )
+}
+
+fn is_desktop_cancel(text: &str) -> bool {
+    is_stop(text)
+        || matches!(
+            quick_answers::asked(text).as_str(),
+            "cancel"
+                | "cancel that"
+                | "cancel it"
+                | "cancel the task"
+                | "annule"
+                | "annule ça"
+                | "annule la tâche"
+                | "no"
+                | "non"
+                | "never mind"
+                | "nevermind"
+                | "forget it"
+                | "laisse tomber"
+        )
 }
 
 /// What follows "Echo", also when speech recognition wrote it another way.
@@ -910,5 +965,36 @@ fn map_core_error(error: jarvis_core::CoreError) -> VoiceError {
     match error {
         jarvis_core::CoreError::Cancelled => VoiceError::Cancelled,
         other => VoiceError::Core(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_is_heard_in_many_ways_and_not_inside_other_words() {
+        for said in [
+            "Stop.",
+            "stop",
+            "Echo, stop!",
+            "Jarvis, stop",
+            "stop it please",
+            "Stop the walkthrough.",
+            "Arrête !",
+            "arrête tout",
+        ] {
+            assert!(is_stop(said), "{said}");
+        }
+        for said in [
+            "stop the music",
+            "where is the next bus stop",
+            "don't stop",
+            "arrête la musique",
+            "no",
+        ] {
+            assert!(!is_stop(said), "{said}");
+        }
+        assert!(is_desktop_cancel("never mind") && is_desktop_cancel("annule"));
     }
 }

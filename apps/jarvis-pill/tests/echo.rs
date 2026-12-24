@@ -27,7 +27,7 @@ impl EchoRenderer for FakeRenderer {
     type Error = String;
 
     fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error> {
-        self.frames.push(*frame);
+        self.frames.push(frame.clone());
         Ok(())
     }
 
@@ -246,6 +246,7 @@ fn echo_painters_use_solid_rose_edges_and_a_clear_center() {
         detail: Some("Esc Esc to stop"),
         opacity: 1.0,
         show_pill: true,
+        card: None,
         outline: Some(EchoOutline {
             opacity: 1.0,
             thickness_px: OUTLINE_THICKNESS_PX,

@@ -1,5 +1,5 @@
 use desktop_agent::indicator::run_with;
-use jarvis_pill::{EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoRenderer};
+use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoRenderer, SendCard};
 use notifications_core::{FixedActivity, FixedPresence, PolicyState, SystemPresence};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -17,14 +17,17 @@ enum RenderLog {
 struct FakeRenderer {
     log: Arc<Mutex<Vec<RenderLog>>>,
     refresh: Arc<AtomicBool>,
-    pressed: Arc<AtomicBool>,
+    pressed: Arc<Mutex<Option<usize>>>,
 }
 
 impl EchoRenderer for FakeRenderer {
     type Error = String;
 
     fn show(&mut self, frame: &EchoFrame) -> Result<(), Self::Error> {
-        self.log.lock().unwrap().push(RenderLog::Show(*frame));
+        self.log
+            .lock()
+            .unwrap()
+            .push(RenderLog::Show(frame.clone()));
         Ok(())
     }
 
@@ -37,8 +40,8 @@ impl EchoRenderer for FakeRenderer {
         Ok(self.refresh.swap(false, Ordering::SeqCst))
     }
 
-    fn pressed(&mut self) -> bool {
-        self.pressed.swap(false, Ordering::SeqCst)
+    fn pressed(&mut self) -> Option<usize> {
+        self.pressed.lock().unwrap().take()
     }
 }
 
@@ -46,7 +49,7 @@ struct Harness {
     events: Sender<EchoEvent>,
     stop: Sender<()>,
     renderer: FakeRenderer,
-    continues: Receiver<()>,
+    presses: Receiver<EchoButton>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -56,7 +59,7 @@ impl Harness {
         let (stop, stop_receiver) = channel();
         let renderer = FakeRenderer::default();
         let mut thread_renderer = renderer.clone();
-        let (went_on, continues) = channel();
+        let (pressed, presses) = channel();
         let thread = std::thread::spawn(move || {
             run_with(
                 event_receiver,
@@ -65,8 +68,8 @@ impl Harness {
                 FixedActivity::new(PolicyState::Normal),
                 FixedPresence(SystemPresence::Available),
                 config,
-                move || {
-                    let _ = went_on.send(());
+                move |button| {
+                    let _ = pressed.send(button);
                 },
             )
             .unwrap();
@@ -75,7 +78,7 @@ impl Harness {
             events,
             stop,
             renderer,
-            continues,
+            presses,
             thread: Some(thread),
         }
     }
@@ -227,7 +230,7 @@ fn renderer_refresh_replays_an_unchanged_frame() {
         .unwrap()
         .iter()
         .find_map(|entry| match entry {
-            RenderLog::Show(frame) => Some(*frame),
+            RenderLog::Show(frame) => Some(frame.clone()),
             RenderLog::Hide => None,
         })
         .unwrap();
@@ -242,11 +245,11 @@ fn renderer_refresh_replays_an_unchanged_frame() {
     let frames = log
         .iter()
         .filter_map(|entry| match entry {
-            RenderLog::Show(frame) => Some(*frame),
+            RenderLog::Show(frame) => Some(frame.clone()),
             RenderLog::Hide => None,
         })
         .collect::<Vec<_>>();
-    assert_eq!(frames, vec![first, first]);
+    assert_eq!(frames, vec![first.clone(), first]);
     drop(log);
     harness.finish();
 }
@@ -269,11 +272,45 @@ fn taking_the_mouse_offers_a_button_and_pressing_it_goes_on() {
                 if frame.label == "Want me to continue?" && frame.state.button() == Some("Continue"))
         })
     });
-    assert!(harness.continues.try_recv().is_err());
-    harness.renderer.pressed.store(true, Ordering::SeqCst);
-    assert!(harness
-        .continues
-        .recv_timeout(Duration::from_secs(2))
-        .is_ok());
+    assert!(harness.presses.try_recv().is_err());
+    *harness.renderer.pressed.lock().unwrap() = Some(0);
+    let pressed = harness.presses.recv_timeout(Duration::from_secs(2));
+    assert_eq!(pressed, Ok(EchoButton::GoOn));
+    harness.finish();
+}
+
+#[test]
+fn a_message_card_shows_with_the_pill_off_and_a_quick_click_does_not_count() {
+    let mut harness = Harness::start(EchoConfig {
+        show_pill: false,
+        show_outline: false,
+        ..EchoConfig::default()
+    });
+    let card = SendCard {
+        id: 7,
+        text: "See you at 5".into(),
+        ..SendCard::default()
+    };
+    for event in [
+        EchoEvent::Connected {
+            mode: EchoMode::Drive,
+        },
+        EchoEvent::Acting,
+        EchoEvent::Sending(Arc::new(card)),
+    ] {
+        harness.events.send(event).unwrap();
+    }
+    let has_card =
+        |entry: &RenderLog| matches!(entry, RenderLog::Show(frame) if frame.card.is_some());
+    harness.wait_for(|log| log.iter().any(has_card));
+    let press = |index| *harness.renderer.pressed.lock().unwrap() = Some(index);
+    press(0);
+    let quick = harness.presses.recv_timeout(Duration::from_millis(600));
+    assert!(quick.is_err(), "{quick:?}");
+    for (index, yes) in [(1, false), (0, true)] {
+        press(index);
+        let pressed = harness.presses.recv_timeout(Duration::from_secs(2));
+        assert_eq!(pressed, Ok(EchoButton::Send { card: 7, yes }));
+    }
     harness.finish();
 }

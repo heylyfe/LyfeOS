@@ -12,6 +12,7 @@ default = []
 native-audio = ["lyfe-voice/native-audio"]
 
 [dependencies]
+audio-core = { path = "../audio" }
 chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
 chrono-tz = { version = "=0.10.4", default-features = false, features = ["std"] }
 daily-core = { path = "../daily-core" }

@@ -10,7 +10,7 @@ use windows::Win32::Media::Audio::{
     DEVICE_STATE_UNPLUGGED, DEVICE_STATEMASK_ALL, EDataFlow, ERole, IAudioSessionControl,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, ISimpleAudioVolume, MMDeviceEnumerator,
-    eCapture, eCommunications, eConsole, eRender,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToStringAlloc,
@@ -359,8 +359,13 @@ impl AudioBackend for WindowsAudioBackend {
             unsafe { CoCreateInstance(&POLICY_CONFIG_CLIENT, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|error| map_error("creating audio policy config", error))?;
         let wide_id = wide_null(device_id.as_str());
-        unsafe { policy.set_default_endpoint(PCWSTR(wide_id.as_ptr()), eConsole) }
-            .map_err(|error| map_device_error("setting default output device", device_id, error))
+        // Music and films may follow the other one of these two.
+        for role in [eConsole, eMultimedia] {
+            unsafe { policy.set_default_endpoint(PCWSTR(wide_id.as_ptr()), role) }.map_err(
+                |error| map_device_error("setting default output device", device_id, error),
+            )?;
+        }
+        Ok(())
     }
 
     fn subscribe(&self, listener: EventListener) -> AudioResult<Box<dyn EventSubscription>> {
