@@ -3,7 +3,7 @@
 //! with the timers and the news from Windows and from Session.
 
 use crate::draw::{picture, scaled, CREDIT};
-use crate::{desktop, picker};
+use crate::{desktop, picker, strip};
 use chrono::{NaiveDate, NaiveDateTime};
 use daily_core::app::Config;
 use daily_core::calendar::Calendar;
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant, SystemTime};
 use weather_core::{forecast_path, http, Forecast, Place, FORECAST_HOST};
+use widgets_core::bar::Island;
 use widgets_core::own::{Line, Now, Open, Own, EXAMPLE};
 use widgets_core::{
     appointments, busy, free_place, read_spots, snap, write_spots, Appointment, Area, CalendarFace,
@@ -84,8 +85,8 @@ const REACH: i32 = 10;
 /// A press that moves less than this is a click.
 const STILL: i32 = 4;
 
-const OPEN_METEO: &str = "https://open-meteo.com/";
-const LICENCE: &str = "https://creativecommons.org/licenses/by/4.0/";
+pub const OPEN_METEO: &str = "https://open-meteo.com/";
+pub const LICENCE: &str = "https://creativecommons.org/licenses/by/4.0/";
 
 type Answer = (Place, Result<Forecast, String>);
 
@@ -128,6 +129,16 @@ pub struct App {
     counters: Option<[u64; 3]>,
     parts: [u32; 3],
     wave: Option<usize>,
+    /// What the bar shows, besides what is on the desktop.
+    pub bar: Needs,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Needs {
+    pub on: bool,
+    pub weather: bool,
+    pub calendar: bool,
+    pub pc: bool,
 }
 
 thread_local! {
@@ -179,6 +190,7 @@ pub fn run() -> Result<(), String> {
         counters: None,
         parts: [0; 3],
         wave: None,
+        bar: Needs::default(),
     };
     APP.with(|slot| *slot.borrow_mut() = Some(app));
     let window = host as isize;
@@ -194,14 +206,17 @@ pub fn run() -> Result<(), String> {
     let front = ui::EVENT_SYSTEM_FOREGROUND;
     let how = ui::WINEVENT_OUTOFCONTEXT | ui::WINEVENT_SKIPOWNPROCESS;
     let hook = unsafe { SetWinEventHook(front, front, null_mut(), Some(in_front), 0, 0, how) };
+    strip::start()?;
     with(|app| app.show_all());
-    if with(|app| app.widgets.is_empty()) == Some(true) {
+    strip::refresh();
+    if with(|app| app.is_idle()) == Some(true) {
         picker::open()?;
     }
     let result = win32::message_loop();
     unsafe {
         UnhookWinEvent(hook);
     }
+    strip::stop();
     APP.with(|slot| slot.borrow_mut().take());
     result
 }
@@ -249,7 +264,7 @@ fn watch(folder: PathBuf, window: isize) {
     });
 }
 
-fn popup(class: &str, title: &str, style: u32) -> Result<HWND, String> {
+pub fn popup(class: &str, title: &str, style: u32) -> Result<HWND, String> {
     let (class, title) = (wide(class), wide(title));
     let none = null_mut();
     let hwnd = unsafe {
@@ -289,10 +304,11 @@ unsafe extern "system" fn in_front(
         app.watch_pc();
         ui::SetTimer(app.host, SETTLE, SETTLE_AFTER, None);
         // The city may have been picked just now.
-        if app.is_on(Kind::Weather) && app.place.is_none() {
+        if app.wants_weather() && app.place.is_none() {
             app.look_at_weather();
         }
     });
+    strip::look_soon();
 }
 
 pub fn local_time() -> NaiveDateTime {
@@ -306,7 +322,7 @@ pub fn local_time() -> NaiveDateTime {
     date.and_then(time).unwrap_or_default()
 }
 
-fn screen_scale(at: (i32, i32)) -> f32 {
+pub fn screen_scale(at: (i32, i32)) -> f32 {
     let (monitor, _) = desktop::screen_at(at);
     let (mut across, mut down) = (96, 96);
     unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut across, &mut down) };
@@ -321,27 +337,31 @@ fn window_area(hwnd: HWND) -> Area {
 }
 
 /// A web page, a file or a folder, in the program Windows has for it.
-fn open_outside(address: &str) {
+pub fn open_outside(address: &str) {
     let (verb, address) = (wide("open"), wide(address));
     let (none, show) = (null_mut(), ui::SW_SHOWNORMAL);
     unsafe { ShellExecuteW(none, verb.as_ptr(), address.as_ptr(), null(), null(), show) };
 }
 
 /// Opens an app of LyfeOS by the name Setup knows, where that is installed.
-fn open_app(app: &str, name: &str) {
-    let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let root = root.unwrap_or_default().join(r"Programs\LyfeOS");
-    let own = std::env::current_exe().unwrap_or_default();
-    let own = own.parent().unwrap_or(&own).to_path_buf();
-    let started = session_core::find_app(&root, &own, app).is_some_and(|exe| {
-        unsafe { ui::AllowSetForegroundWindow(ui::ASFW_ANY) };
-        let mut program = std::process::Command::new(exe);
-        program.creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
-    });
-    if !started {
-        let words = format!("{} is not installed. You can add it in Setup.", name);
+pub fn open_app(app: &str, name: &str) {
+    if !try_app(app, &[]) {
+        let words = format!("{name} is not installed. You can add it in Setup.");
         win32::show_error(null_mut(), &words);
     }
+}
+
+/// Whether the app is installed and started.
+pub fn try_app(app: &str, words: &[&str]) -> bool {
+    let root = crate::apps::root();
+    let own = std::env::current_exe().unwrap_or_default();
+    let own = own.parent().unwrap_or(&own).to_path_buf();
+    session_core::find_app(&root, &own, app).is_some_and(|exe| {
+        unsafe { ui::AllowSetForegroundWindow(ui::ASFW_ANY) };
+        let mut program = std::process::Command::new(exe);
+        let program = program.args(words).creation_flags(CREATE_NO_WINDOW);
+        program.spawn().is_ok()
+    })
 }
 
 fn read_counters() -> Option<[u64; 3]> {
@@ -399,8 +419,8 @@ impl App {
         self.show_all();
     }
 
-    /// A file with an example in it, on the desktop. Gives its path.
-    fn new_own(&mut self) -> Result<PathBuf, String> {
+    /// A file with an example in it. Gives its path too.
+    fn new_own(&mut self, on_desktop: bool) -> Result<(Kind, PathBuf), String> {
         if self.own.len() >= MOST_OWN {
             return Err(format!("{MOST_OWN} widgets of your own is the most."));
         }
@@ -422,8 +442,8 @@ impl App {
                     self.read_files();
                     // It may be the name of one that was there before.
                     *self.spot(Kind::own(&name)) = Spot::new(Kind::own(&name));
-                    self.turn(Kind::own(&name), true);
-                    return Ok(path);
+                    self.turn(Kind::own(&name), on_desktop);
+                    return Ok((Kind::own(&name), path));
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(failed(error)),
@@ -486,7 +506,7 @@ impl App {
     }
 
     /// After a start, a pause or news: read and draw all of it.
-    fn everything(&mut self) {
+    pub fn everything(&mut self) {
         self.minute();
         self.watch_pc();
         self.put_down();
@@ -512,10 +532,10 @@ impl App {
         if self.is_quiet() {
             return;
         }
-        if self.is_on(Kind::Weather) {
+        if self.wants_weather() {
             self.look_at_weather();
         }
-        if self.is_on(Kind::Calendar) {
+        if self.is_on(Kind::Calendar) || self.bar.calendar {
             self.look_at_calendar();
         }
         self.draw_all();
@@ -590,13 +610,27 @@ impl App {
         self.read = self.events.is_some().then_some(state);
     }
 
+    fn wants_weather(&self) -> bool {
+        self.is_on(Kind::Weather) || self.bar.weather
+    }
+
+    /// Percent of the processor, the memory and the Windows drive, while they
+    /// are measured.
+    pub fn measured(&self) -> Option<[u32; 3]> {
+        self.counters.map(|_| self.parts)
+    }
+
+    pub fn events(&self) -> Option<&[Appointment]> {
+        self.events.as_deref()
+    }
+
     /// Measures the PC only while someone can see it.
     fn watch_pc(&mut self) {
         let mut measuring = self
             .widgets
             .iter()
             .filter(|widget| self.measures(widget.kind));
-        let seen = measuring.any(|widget| !desktop::is_covered(widget.hwnd));
+        let seen = self.bar.pc || measuring.any(|widget| !desktop::is_covered(widget.hwnd));
         if !seen || self.is_quiet() {
             self.counters = None;
             unsafe { ui::KillTimer(self.host, PC) };
@@ -626,7 +660,7 @@ impl App {
     }
 
     /// Whether a widget shows how busy the PC is.
-    fn measures(&self, kind: Kind) -> bool {
+    pub fn measures(&self, kind: Kind) -> bool {
         let own = self.own.iter().find(|(own, _)| *own == kind);
         let own = own.and_then(|(_, own)| own.as_ref().ok());
         kind == Kind::Pc || own.is_some_and(Own::measures_the_pc)
@@ -795,7 +829,7 @@ impl App {
     }
 
     /// What a click on a widget from a file opens.
-    fn opens(&self, kind: Kind) -> Option<Open> {
+    pub fn opens(&self, kind: Kind) -> Option<Open> {
         let own = self.own.iter().find(|(own, _)| *own == kind)?;
         own.1.as_ref().ok()?.open.clone()
     }
@@ -823,9 +857,9 @@ impl App {
         self.save();
     }
 
-    /// Whether there is any reason left to run.
-    fn is_done(&self) -> bool {
-        self.widgets.is_empty() && !picker::is_open()
+    /// Whether there is nothing of ours on the screen but perhaps the picker.
+    fn is_idle(&self) -> bool {
+        self.widgets.is_empty() && !self.bar.on
     }
 }
 
@@ -879,7 +913,7 @@ fn spoken(kind: Kind, face: &Face) -> String {
     }
 }
 
-fn show(hwnd: HWND, at: (i32, i32), picture: &crate::draw::Picture) -> bool {
+pub fn show(hwnd: HWND, at: (i32, i32), picture: &crate::draw::Picture) -> bool {
     let (width, height) = (picture.width, picture.height);
     let info = gdi::BITMAPINFO {
         bmiHeader: gdi::BITMAPINFOHEADER {
@@ -1033,7 +1067,7 @@ pub fn menu(kind: Kind, at: (i32, i32)) {
     }
 }
 
-fn open(kind: Kind) {
+pub fn open(kind: Kind) {
     match kind {
         Kind::Clock => open_app("clock", kind.name()),
         Kind::Weather => open_app("weather", kind.name()),
@@ -1058,8 +1092,12 @@ pub fn ask_for_new_widget() {
 
 /// Makes a widget to start from and opens its file.
 fn new_widget() {
-    match with(App::new_own) {
-        Some(Ok(file)) => {
+    let for_bar = picker::is_bar();
+    match with(|app| app.new_own(!for_bar)) {
+        Some(Ok((kind, file))) => {
+            if let Some(island) = Island::of(kind).filter(|_| for_bar) {
+                strip::change(|bar| bar.turn(island, true));
+            }
             picker::refresh();
             open_outside(&file.to_string_lossy());
         }
@@ -1068,7 +1106,7 @@ fn new_widget() {
     }
 }
 
-fn open_picker() {
+pub fn open_picker() {
     if let Err(error) = picker::open() {
         win32::show_error(null_mut(), &error);
     }
@@ -1077,7 +1115,7 @@ fn open_picker() {
 
 pub fn stop_if_done() {
     with(App::everything);
-    if with(|app| app.is_done()) == Some(true) {
+    if with(|app| app.is_idle()) == Some(true) && !picker::is_open() {
         unsafe { ui::PostQuitMessage(0) };
     }
 }
@@ -1132,12 +1170,16 @@ unsafe extern "system" fn host_proc(
                 app.theme = win32::system_theme();
                 app.minute();
             });
+            strip::dock();
             picker::refresh();
         }
         // Setup's way to close an app before an update.
         ui::WM_CLOSE => ui::PostQuitMessage(0),
+        // Signing out ends everything, the guard too.
+        ui::WM_ENDSESSION if wparam != 0 => crate::away::restore(),
         _ => return ui::DefWindowProcW(hwnd, message, wparam, lparam),
     }
+    strip::refresh();
     0
 }
 

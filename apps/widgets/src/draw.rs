@@ -1,5 +1,7 @@
 //! Draws the widgets.
 
+pub mod bar;
+
 use design_tokens::ui::art::{art_colors, CAT};
 use design_tokens::ui::win32::canvas::{palette, Canvas, CENTER, LEFT};
 use design_tokens::ui::win32::smooth::{inset, mix};
@@ -423,7 +425,8 @@ impl Painter {
             self.canvas
                 .boxed(jar, radius, line, theme.surface_raised, edge);
             let color = if part >= NEARLY_FULL { "rose" } else { color };
-            self.sea(inset(jar, line), radius - line, part, palette(color));
+            let wave = 11.0 * self.scale;
+            self.sea(inset(jar, line), radius - line, part, palette(color), wave);
             let below = self.part(left, 112, 88, 28);
             let words = format!("{part}%");
             self.text(&words, below, 20, true, theme.text, CENTER);
@@ -493,13 +496,12 @@ impl Painter {
         let (wide, drop) = (full.right - full.left, full.bottom - full.top);
         full.right = full.left + (wide * level as i32 / 100).max(drop);
         if level > 0 {
-            self.sea(full, drop / 2, 100, palette(color));
+            self.sea(full, drop / 2, 100, palette(color), 11.0 * self.scale);
         }
     }
 
     /// Seigaiha waves up to `level` percent, like the sea in Weather's print.
-    fn sea(&mut self, jar: RECT, radius: i32, level: u32, color: Rgb) {
-        let wave = 11.0 * self.scale;
+    fn sea(&mut self, jar: RECT, radius: i32, level: u32, color: Rgb, wave: f32) {
         let high = (jar.bottom - jar.top) as f32;
         let surface = jar.bottom as f32 - high * level.min(100) as f32 / 100.0;
         let line = mix(color, palette("ink"), 0.42);
@@ -524,7 +526,8 @@ impl Painter {
         let radius = radius as f32;
         let pixels = self.canvas.pixels();
         for y in jar.top..jar.bottom {
-            for x in jar.left..jar.right {
+            // Outside the picture while only its width is measured.
+            for x in jar.left..jar.right.min(across) {
                 let from = |at: i32, start: i32, end: i32| {
                     let from_edge = (at - start).min(end - 1 - at) as f32 + 0.5;
                     (radius - from_edge).max(0.0)

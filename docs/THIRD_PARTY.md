@@ -268,6 +268,18 @@ Open-Meteo's server is AGPL-3.0. We only ask it questions over the internet; non
 
 Our own code and drawings; the idea of widgets on the desktop is Rainmeter's (https://www.rainmeter.net/, GPL-2.0-or-later). Its source was not read, and no code, skin or art was copied. No new package. It asks Open-Meteo through Weather's own code, under the terms above, and shows "Weather data by Open-Meteo.com" with links in its menu. The full package list is in [apps/widgets/SBOM.md](../apps/widgets/SBOM.md).
 
+The bar's look, floating islands with round ends, and the idea of putting widgets on a taskbar are from Smooth by fursonek:
+
+| | |
+|---|---|
+| Project | https://github.com/fursonek/smooth, version 0.4.0, commit `bb7839b2af36fa1b388bcac12f394ab8915d536e`, looked at on 2026-12-25 |
+| Licence | The program is GPL-3.0-only. Its crates `motion`, `shapes` and `compose` are MIT OR Apache-2.0 |
+| What we read | Its README, changelog, design notes, package files and pictures, and the MIT/Apache `motion` crate. No GPL source |
+| What we use | Ideas only: no code, art or package, so no obligation. Neither forked nor integrated, because it replaces the whole shell and draws glass |
+| Credit | "Style after Smooth by fursonek" in the bar's menu, in the Widgets window and in the app's README |
+
+`apps/widgets` now also uses the `windows` package (MIT OR Apache-2.0) for the icons of Store apps, and `workspaces-core` of this repository to list the open windows.
+
 ## apps/game-library
 
 Our own code and drawings; nothing forked and no new package. Where each launcher writes down its games is a fact that other projects found first. Read on 2026-12-23, and no code was copied:

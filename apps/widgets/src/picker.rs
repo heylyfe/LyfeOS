@@ -1,6 +1,8 @@
-//! The window to choose widgets in: a small wallpaper for each, with a switch.
+//! The window to choose widgets in, for the desktop and for the bar: a small
+//! wallpaper for each, with a switch.
 
-use crate::draw::picture;
+use crate::draw::{picture, Picture};
+use crate::strip;
 use crate::windows::{ask_for_new_widget, menu, stop_if_done, with};
 use design_tokens::ui::win32::canvas::{
     blend_title_bar, button_face, palette, watch_mouse, Canvas, Look as Face, LEFT,
@@ -9,6 +11,7 @@ use design_tokens::ui::win32::{self, AppClass, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
 use std::cell::{Cell, RefCell};
 use std::ptr::{null, null_mut};
+use widgets_core::bar::Island;
 use widgets_core::{Face as Shown, Kind, Look, WeatherFace};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -19,6 +22,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 
 const CLASS: &str = "LyfeOS.Widgets.Window";
 const EDGE: i32 = 24;
+/// The row with the two pages and the switches of the bar.
+const HEAD: i32 = 56;
+const PAGES: [&str; 2] = ["Desktop", "Bar"];
 const TILE: (i32, i32) = (220, 216);
 const GAP: i32 = 16;
 /// How high the little wallpaper is.
@@ -28,12 +34,67 @@ const IDC_ESCAPE: i32 = 2;
 const IDC_TILE: i32 = 100;
 const IDC_TIDY: i32 = 200;
 const IDC_NEW: i32 = 201;
+const IDC_PAGE: i32 = 210;
+/// Whether there is a bar, and whether the taskbar of Windows hides.
+const IDC_BAR: i32 = 220;
+const IDC_ALONE: i32 = 221;
+const SHOW_BAR: &str = "Show the bar";
+const HIDE_TASKBAR: &str = "Hide the Windows taskbar";
 
 thread_local! {
     static CLASS_MADE: Cell<Option<*const AppClass>> = const { Cell::new(None) };
     /// The kinds that have a tile now.
-    static KINDS: RefCell<Vec<Kind>> = const { RefCell::new(Vec::new()) };
+    static KINDS: RefCell<Vec<Tile>> = const { RefCell::new(Vec::new()) };
+    static ON_BAR: Cell<bool> = const { Cell::new(false) };
     static WINDOW: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tile {
+    Desktop(Kind),
+    Bar(Island),
+}
+
+impl Tile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Desktop(kind) => kind.name(),
+            Self::Bar(island) => island.name(),
+        }
+    }
+
+    fn is_on(self) -> bool {
+        match self {
+            Self::Desktop(kind) => with(|app| app.is_on(kind)) == Some(true),
+            Self::Bar(island) => {
+                let bar = strip::bar();
+                bar.on && bar.has(island)
+            }
+        }
+    }
+}
+
+/// The tiles of the page that is open.
+fn tiles() -> Option<Vec<Tile>> {
+    let kinds = with(|app| app.kinds())?;
+    if !is_bar() {
+        return Some(kinds.into_iter().map(Tile::Desktop).collect());
+    }
+    let built_in = Island::BUILT_IN.into_iter();
+    let built_in = built_in.filter(|island| *island != Island::Apps);
+    let own = kinds.into_iter().filter_map(Island::of);
+    Some(built_in.chain(own).map(Tile::Bar).collect())
+}
+
+/// Whether the page of the bar is open.
+pub fn is_bar() -> bool {
+    ON_BAR.get()
+}
+
+/// The next time it opens, or now.
+pub fn turn_to_bar() {
+    ON_BAR.set(true);
+    refresh();
 }
 
 pub fn register() -> Result<Box<AppClass>, String> {
@@ -77,14 +138,21 @@ pub fn refresh() {
     if let Some(theme) = with(|app| app.theme) {
         blend_title_bar(hwnd, &theme);
     }
-    if with(|app| app.kinds()).is_some_and(|kinds| kinds != KINDS.with_borrow(Vec::clone)) {
+    if tiles().is_some_and(|tiles| tiles != KINDS.with_borrow(Vec::clone)) {
         return fill(hwnd);
     }
-    for (index, kind) in (0..).zip(KINDS.with_borrow(Vec::clone)) {
-        let on = with(|app| app.is_on(kind)) == Some(true);
+    let say = |id: i32, name: &str, on: bool| {
         let state = if on { "on" } else { "off" };
-        let tile = unsafe { ui::GetDlgItem(hwnd, IDC_TILE + index) };
-        win32::set_text(tile, &format!("{}, {state}", kind.name()));
+        let button = unsafe { ui::GetDlgItem(hwnd, id) };
+        win32::set_text(button, &format!("{name}, {state}"));
+    };
+    for (index, tile) in (0..).zip(KINDS.with_borrow(Vec::clone)) {
+        say(IDC_TILE + index, tile.name(), tile.is_on());
+    }
+    if is_bar() {
+        let bar = strip::bar();
+        say(IDC_BAR, SHOW_BAR, bar.on);
+        say(IDC_ALONE, HIDE_TASKBAR, bar.on && bar.alone);
     }
     win32::invalidate_tree(hwnd);
 }
@@ -92,17 +160,18 @@ pub fn refresh() {
 /// Columns and rows for the tiles and the place for words after them.
 fn grid() -> (i32, i32) {
     let places = KINDS.with_borrow(Vec::len) as i32 + 1;
-    let grids = [(3, 2), (4, 2), (3, 3), (4, 3), (5, 3)];
+    let grids = [(3, 2), (4, 2), (5, 2), (4, 3), (5, 3), (6, 3)];
     let fits = grids
         .into_iter()
         .find(|(across, down)| across * down >= places);
-    fits.unwrap_or((6, 3))
+    // Eight islands and twelve files, the most there can be.
+    fits.unwrap_or((7, 3))
 }
 
 fn place(index: i32) -> (i32, i32) {
     let (columns, _) = grid();
     let across = EDGE + index % columns * (TILE.0 + GAP);
-    (across, EDGE + index / columns * (TILE.1 + GAP))
+    (across, HEAD + EDGE + index / columns * (TILE.1 + GAP))
 }
 
 /// The words and buttons are in the last corner.
@@ -111,7 +180,7 @@ fn words_place() -> (i32, i32) {
     place(columns * rows - 1)
 }
 
-fn kind_at(id: i32) -> Option<Kind> {
+fn tile_at(id: i32) -> Option<Tile> {
     let index = usize::try_from(id - IDC_TILE).ok()?;
     KINDS.with_borrow(|kinds| kinds.get(index).copied())
 }
@@ -127,10 +196,10 @@ fn fill(hwnd: HWND) {
             }
         }
     }
-    let Some(kinds) = with(|app| app.kinds()) else {
+    let Some(tiles) = tiles() else {
         return;
     };
-    KINDS.set(kinds.clone());
+    KINDS.set(tiles.clone());
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     let px = |value| Metrics::scale(value, dpi);
     let button = |id: i32, text: &str, at: (i32, i32), size: (i32, i32)| {
@@ -138,18 +207,31 @@ fn fill(hwnd: HWND) {
         let made = win32::button(hwnd, id, text, px(at.0), px(at.1), width, height);
         watch_mouse(made);
     };
-    for (index, kind) in (0..).zip(kinds) {
-        button(IDC_TILE + index, kind.name(), place(index), TILE);
-    }
-    let (left, top) = words_place();
-    let below = top + TILE.1 - 40;
-    button(IDC_NEW, "New widget", (left, below - 48), (TILE.0, 40));
-    button(IDC_TIDY, "Line them up again", (left, below), (TILE.0, 40));
     let (columns, rows) = grid();
     let inside = (
         2 * EDGE + columns * (TILE.0 + GAP) - GAP,
-        2 * EDGE + rows * (TILE.1 + GAP) - GAP,
+        HEAD + 2 * EDGE + rows * (TILE.1 + GAP) - GAP,
     );
+    for (index, page) in (0..).zip(PAGES) {
+        let at = (EDGE + index * 108, EDGE - 4);
+        button(IDC_PAGE + index, page, at, (100, 36));
+    }
+    if is_bar() {
+        let right = inside.0 - EDGE;
+        button(IDC_BAR, SHOW_BAR, (right - 440, EDGE - 4), (164, 36));
+        button(IDC_ALONE, HIDE_TASKBAR, (right - 264, EDGE - 4), (264, 36));
+    }
+    for (index, tile) in (0..).zip(tiles) {
+        button(IDC_TILE + index, tile.name(), place(index), TILE);
+    }
+    let (left, top) = words_place();
+    let below = top + TILE.1 - 40;
+    if is_bar() {
+        button(IDC_NEW, "New widget", (left, below), (TILE.0, 40));
+    } else {
+        button(IDC_NEW, "New widget", (left, below - 48), (TILE.0, 40));
+        button(IDC_TIDY, "Line them up again", (left, below), (TILE.0, 40));
+    }
     unsafe {
         // Nothing in here grows, so the window does not either.
         let style = ui::GetWindowLongPtrW(hwnd, ui::GWL_STYLE);
@@ -175,6 +257,13 @@ fn fill(hwnd: HWND) {
     refresh();
 }
 
+fn behind(island: Island) -> &'static str {
+    let colors = ["sky", "sakura", "lavender", "mint", "peach", "butter"];
+    let built_in = Island::BUILT_IN.into_iter();
+    let place = built_in.take_while(|other| *other != island).count();
+    colors[place % colors.len()]
+}
+
 /// The colour of a tile's little wallpaper: deep where the letters are white.
 fn paper(kind: Kind, look: Look) -> &'static str {
     match look {
@@ -192,20 +281,37 @@ fn paper(kind: Kind, look: Look) -> &'static str {
     }
 }
 
-fn draw_tile(item: &controls::DRAWITEMSTRUCT, kind: Kind, theme: UiTheme, dpi: u32) {
-    let Some((look, on, face)) = with(|app| {
-        let on = app.is_on(kind);
-        let face = app.face(kind);
-        let unknown =
-            matches!(&face, Shown::Weather(face) if !matches!(face, WeatherFace::Known { .. }));
-        let face = if on && !unknown {
-            face
-        } else {
-            app.example(kind)
-        };
-        (app.spot(kind).look, on, face)
-    }) else {
-        return;
+/// The colour behind an island's picture, its size and the picture.
+fn island_tile(island: Island, theme: UiTheme, most: (i32, i32), dpi: u32) -> Option<Picture> {
+    let whole = |scale: f32| strip::preview(island, theme, scale);
+    // A little larger than on the bar, where that fits.
+    let scale = 1.2 * dpi as f32 / 96.0;
+    let first = whole(scale)?;
+    if first.width <= most.0 {
+        return Some(first);
+    }
+    whole(scale * most.0 as f32 / first.width as f32)
+}
+
+fn draw_tile(item: &controls::DRAWITEMSTRUCT, tile: Tile, theme: UiTheme, dpi: u32) {
+    let on = tile.is_on();
+    let (ground, look, face) = match tile {
+        Tile::Desktop(kind) => {
+            let Some((look, face)) = with(|app| {
+                let face = app.face(kind);
+                let unknown = matches!(&face, Shown::Weather(face) if !matches!(face, WeatherFace::Known { .. }));
+                let face = if on && !unknown {
+                    face
+                } else {
+                    app.example(kind)
+                };
+                (app.spot(kind).look, face)
+            }) else {
+                return;
+            };
+            (paper(kind, look), look, Some(face))
+        }
+        Tile::Bar(island) => (behind(island), Look::Card, None),
     };
     let radius = Metrics::standard().radius_large;
     let behind = theme.background;
@@ -224,14 +330,22 @@ fn draw_tile(item: &controls::DRAWITEMSTRUCT, kind: Kind, theme: UiTheme, dpi: u
     let ground = if plain {
         theme.background
     } else {
-        palette(paper(kind, look))
+        palette(ground)
     };
     canvas.round(sheet, canvas.px(radius - 8), ground);
-    let size = face.size();
     let (wide, high) = (sheet.right - sheet.left, sheet.bottom - sheet.top);
     let room = canvas.px(12) * 2;
-    let scale = ((wide - room) as f32 / size.0 as f32).min((high - room) as f32 / size.1 as f32);
-    if let Some(small) = picture(&face, look, theme, scale) {
+    let most = (wide - room, high - room);
+    let small = match (tile, face) {
+        (_, Some(face)) => {
+            let size = face.size();
+            let scale = (most.0 as f32 / size.0 as f32).min(most.1 as f32 / size.1 as f32);
+            picture(&face, look, theme, scale)
+        }
+        (Tile::Bar(island), _) => island_tile(island, theme, most, dpi),
+        _ => None,
+    };
+    if let Some(small) = small {
         let left = sheet.left + (wide - small.width) / 2;
         let top = sheet.top + (high - small.height) / 2;
         let across = canvas.all.right;
@@ -254,7 +368,7 @@ fn draw_tile(item: &controls::DRAWITEMSTRUCT, kind: Kind, theme: UiTheme, dpi: u
         bottom: canvas.all.bottom - canvas.px(2),
     };
     let font = win32::create_font(dpi, 16, true);
-    canvas.text(kind.name(), line, font, words, LEFT);
+    canvas.text(tile.name(), line, font, words, LEFT);
     let center = (
         canvas.all.right - canvas.px(38),
         (line.top + line.bottom) / 2,
@@ -275,15 +389,30 @@ fn draw_item(item: &controls::DRAWITEMSTRUCT) {
     };
     let dpi = unsafe { GetDpiForWindow(item.hwndItem) }.max(96);
     let id = item.CtlID as i32;
-    if let Some(kind) = kind_at(id) {
-        return draw_tile(item, kind, theme, dpi);
+    if let Some(tile) = tile_at(id) {
+        return draw_tile(item, tile, theme, dpi);
     }
     let metrics = Metrics::standard();
-    let (radius, behind) = (metrics.radius, theme.background);
-    if let Some((mut canvas, words)) = button_face(item, Face::Soft, radius, behind, theme, dpi) {
+    let behind = theme.background;
+    // What stands above the tiles is round like the bar itself.
+    let (look, radius) = match id - IDC_PAGE {
+        page @ 0..=1 if (page == 1) == is_bar() => (Face::Primary, 18),
+        0..=1 => (Face::Quiet, 18),
+        _ if [IDC_BAR, IDC_ALONE].contains(&id) => (Face::Quiet, 18),
+        _ => (Face::Soft, metrics.radius),
+    };
+    if let Some((mut canvas, words)) = button_face(item, look, radius, behind, theme, dpi) {
         let font = win32::create_font(dpi, metrics.font_body, true);
         let label = win32::window_text(item.hwndItem);
-        let all = canvas.all;
+        let mut all = canvas.all;
+        if [IDC_BAR, IDC_ALONE].contains(&id) {
+            let (label, state) = label.rsplit_once(", ").unwrap_or((&label, ""));
+            all.left += canvas.px(12);
+            canvas.text(label, all, font, words, LEFT);
+            let center = (all.right - canvas.px(28), all.bottom / 2);
+            canvas.switch(center, state == "on");
+            return present(canvas, item, font);
+        }
         canvas.text(&label, all, font, words, gdi::DT_CENTER);
         present(canvas, item, font);
     }
@@ -309,10 +438,21 @@ fn paint(hwnd: HWND) {
             let bold = win32::create_font(dpi, 16, true);
             let body = win32::create_font(dpi, 14, false);
             let line = part(&canvas, 6, 24);
-            canvas.text("On your desktop", line, bold, theme.text, LEFT);
-            let words = "Drag one to move it. Right-click for its look and size. \
-                         A new one is a small text file.";
-            let lines = part(&canvas, 36, 84);
+            let (title, words) = if is_bar() {
+                (
+                    "On your bar",
+                    "Drag an island to move it. Right-click for more. A new one is a small \
+                     text file. The style is after Smooth by fursonek.",
+                )
+            } else {
+                (
+                    "On your desktop",
+                    "Drag one to move it. Right-click for its look and size. \
+                     A new one is a small text file.",
+                )
+            };
+            canvas.text(title, line, bold, theme.text, LEFT);
+            let lines = part(&canvas, 36, if is_bar() { 126 } else { 84 });
             canvas.lines(words, lines, body, theme.text_muted);
             canvas.present(hdc, 0, 0);
             drop(canvas);
@@ -338,15 +478,31 @@ fn command(id: i32) {
         IDC_TIDY => {
             with(|app| app.tidy());
         }
-        _ => {
-            if let Some(kind) = kind_at(id) {
+        IDC_BAR => strip::change(|bar| bar.on = !bar.on),
+        IDC_ALONE => strip::change(|bar| {
+            // The switch says off while there is no bar.
+            bar.alone = !(bar.on && bar.alone);
+            bar.on |= bar.alone;
+        }),
+        _ if (IDC_PAGE..IDC_PAGE + 2).contains(&id) => {
+            ON_BAR.set(id != IDC_PAGE);
+            refresh();
+        }
+        _ => match tile_at(id) {
+            Some(Tile::Desktop(kind)) => {
                 with(|app| {
                     let on = app.is_on(kind);
                     app.turn(kind, !on);
                 });
                 refresh();
             }
-        }
+            Some(Tile::Bar(island)) => strip::change(|bar| {
+                let on = bar.on && bar.has(island);
+                bar.turn(island, !on);
+                bar.on |= !on;
+            }),
+            None => {}
+        },
     }
 }
 
@@ -370,7 +526,7 @@ unsafe extern "system" fn window_proc(
         ui::WM_PAINT => paint(hwnd),
         ui::WM_CONTEXTMENU => {
             let id = ui::GetDlgCtrlID(wparam as HWND);
-            let Some(kind) = kind_at(id) else {
+            let Some(Tile::Desktop(kind)) = tile_at(id) else {
                 return 0;
             };
             let mut at = (lparam as i16 as i32, (lparam >> 16) as i16 as i32);

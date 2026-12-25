@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
-description = "Small pictures on the desktop: the time, the weather, the month, this PC and a cat"
+description = "Small pictures on the desktop and a floating bar: the time, the weather, the month, this PC and your apps"
 publish = false
 
 [workspace]
@@ -28,10 +28,18 @@ weather = { path = "../weather" }
 [target.'cfg(windows)'.dependencies]
 design-tokens = { path = "../../crates/design-tokens", features = ["win32"] }
 session = { path = "../session" }
+windows = { version = "=0.101.0", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+] }
+workspaces-core = { path = "../workspaces" }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
+    "Win32_System_Com",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_Accessibility",
