@@ -1,0 +1,25 @@
+name: Probe
+on:
+  push:
+    branches: [claude/project-thread-h0o4r1]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - run: rustup toolchain install stable --profile minimal; rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with: {workspaces: "apps/widgets", cache-directories: "D:\\t", cache-on-failure: true}
+      - run: |
+          $env:CARGO_TARGET_DIR = "D:\t"
+          cargo build --locked --release --manifest-path apps/widgets/Cargo.toml
+          cargo test --locked --manifest-path apps/widgets/Cargo.toml
+      - shell: powershell
+        run: $env:CARGO_TARGET_DIR = "D:\t"; ./probe/probe.ps1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: probe, path: "${{ runner.temp }}/probe"}
