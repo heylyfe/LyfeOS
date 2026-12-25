@@ -78,6 +78,7 @@ pub enum Act {
     /// How a game runs now, before or after (`true`) the change.
     Measure(bool),
     AmdPage,
+    Bar,
     /// Calendar from the taskbar clock.
     Clock,
     GetWindhawk,
@@ -349,6 +350,11 @@ impl Builder<'_> {
                 Row::Block(Block::NoTracking) => self.no_tracking(),
                 Row::Block(Block::Senders) => self.senders(),
                 Row::Block(Block::Extras) => self.extras(),
+                Row::Block(Block::Bar) => {
+                    let end = self.switch(Act::Bar, system::bar_is_on());
+                    let hint = "Your apps and widgets in round islands";
+                    self.row("Show the floating bar", hint, false, vec![end]);
+                }
                 Row::Block(Block::Clock) => self.clock(),
                 Row::Block(Block::Checkup) => self.checkup(),
                 Row::Block(Block::Shortcuts(group)) => self.shortcuts(*group),

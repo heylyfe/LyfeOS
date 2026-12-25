@@ -12,8 +12,8 @@ Small pictures on the desktop, behind every window: the time, the weather, the m
 
 The same window has a second page, **Bar**: small round islands in a row at the bottom of the screen, instead of or beside the taskbar of Windows. It is off until you switch it on.
 
-- Switch on what you want there: the weather, processor, memory, disk, your next event, the clock, your pet, and every widget of your own. **Show the bar** turns all of it on or off.
-- The island in the middle has Launcher, the apps you keep there and the open ones. Click to open, bring to the front or minimise; with more windows open, a list asks which. Right-click for "Keep on the bar" and "Close window".
+- Switch on what you want there: the weather, processor, memory, disk, your next event, the clock, your pet, and every widget of your own. **Show the bar** turns all of it on or off, as does the switch in LyfeOS Settings, Desktop and taskbar (`widgets.exe bar-on` and `bar-off`).
+- The island in the middle has Launcher, the apps you keep there and the open ones. Click to open, bring to the front or minimise; with more windows open, a list asks which. Right-click any app, of LyfeOS or not, for "Pin to the bar" and "Close window".
 - Drag an island to move it. Right-click one to take it off.
 - The last island opens Control Centre, and its arrow shows the icons that Windows keeps beside its clock.
 - **Hide the Windows taskbar** uses Windows' own switch "Automatically hide the taskbar". So it still comes out when the mouse touches the screen's bottom edge beside the islands, and for the Windows key, and then stands in front of them.

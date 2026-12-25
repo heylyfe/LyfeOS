@@ -1,5 +1,6 @@
 //! What the Settings window shows: names, search, and values as text.
 
+pub mod bar;
 pub mod capture;
 pub mod checkup;
 pub mod clock;

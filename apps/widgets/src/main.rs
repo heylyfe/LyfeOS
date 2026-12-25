@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(windows)]
     let result = {
         let words: Vec<String> = std::env::args().skip(1).collect();
-        away::command(&words).unwrap_or_else(windows::run)
+        away::command(&words).unwrap_or_else(|| windows::run(&words))
     };
     #[cfg(not(windows))]
     let result: Result<(), String> = Err("Widgets needs Windows".into());

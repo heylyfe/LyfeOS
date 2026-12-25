@@ -55,6 +55,8 @@ const WM_ANSWER: u32 = ui::WM_APP + 2;
 /// Something changed in the folder of own widgets.
 const WM_FILES: u32 = ui::WM_APP + 3;
 const WM_NEW_WIDGET: u32 = ui::WM_APP + 4;
+/// From the switch in Settings; `wparam` is 1 to show the bar.
+const WM_SHOW_BAR: u32 = ui::WM_APP + 5;
 const NEWS: usize = 0;
 const AWAY: usize = 1;
 const BACK: usize = 2;
@@ -151,15 +153,27 @@ pub fn with<T>(work: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|app| app.try_borrow_mut().ok()?.as_mut().map(work))
 }
 
-pub fn run() -> Result<(), String> {
+/// `bar-on` and `bar-off` are the switch in Settings.
+pub fn run(words: &[String]) -> Result<(), String> {
+    let bar = match words.first().map(String::as_str) {
+        Some("bar-on") => Some(true),
+        Some("bar-off") => Some(false),
+        _ => None,
+    };
     let class_name = wide(CLASS);
     let existing = unsafe { ui::FindWindowW(class_name.as_ptr(), null()) };
     if !existing.is_null() {
         unsafe {
             ui::AllowSetForegroundWindow(ui::ASFW_ANY);
-            ui::PostMessageW(existing, WM_OPEN_PICKER, 0, 0);
+            match bar {
+                Some(on) => ui::PostMessageW(existing, WM_SHOW_BAR, on.into(), 0),
+                None => ui::PostMessageW(existing, WM_OPEN_PICKER, 0, 0),
+            };
         }
         return Ok(());
+    }
+    if bar == Some(false) {
+        return strip::stay_off();
     }
     let folder = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
     let file = PathBuf::from(folder).join(r"LyfeOS\Widgets\widgets.json");
@@ -207,6 +221,9 @@ pub fn run() -> Result<(), String> {
     let how = ui::WINEVENT_OUTOFCONTEXT | ui::WINEVENT_SKIPOWNPROCESS;
     let hook = unsafe { SetWinEventHook(front, front, null_mut(), Some(in_front), 0, 0, how) };
     strip::start()?;
+    if bar == Some(true) {
+        strip::change(|bar| bar.on = true);
+    }
     with(|app| app.show_all());
     strip::refresh();
     if with(|app| app.is_idle()) == Some(true) {
@@ -1128,6 +1145,10 @@ unsafe extern "system" fn host_proc(
 ) -> isize {
     match message {
         WM_OPEN_PICKER => open_picker(),
+        WM_SHOW_BAR => {
+            strip::change(|bar| bar.on = wparam != 0);
+            stop_if_done();
+        }
         WM_ANSWER => {
             let answer = Box::from_raw(lparam as *mut Answer);
             with(|app| app.answered(*answer));
