@@ -1,6 +1,7 @@
 //! What each widget says, where it stands and what is remembered of it. No
 //! window and no drawing in here.
 
+pub mod bar;
 pub mod own;
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, Utc};
