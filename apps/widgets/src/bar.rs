@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(App::Ours("control-centre".into()).name(), "Control centre");
         assert_eq!(
             App::Store("Microsoft.Paint_8wek!App".into()).name(),
-            "Microsoft.Paint"
+            "Paint"
         );
     }
 
