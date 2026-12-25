@@ -34,6 +34,8 @@ pub enum Block {
     Senders,
     /// Apps that come with Windows, to remove or get back.
     Extras,
+    /// The floating bar of Widgets.
+    Bar,
     /// Calendar from the taskbar clock, with Windhawk.
     Clock,
     /// Memory, screens and the graphics card below their speed. Only reads.
@@ -123,6 +125,7 @@ pub const PLACES: &[Place] = &[
         "Desktop and taskbar",
         IconKind::Window,
         &[
+            card("Floating bar", &[Part(B::Bar)]),
             card(
                 "Taskbar",
                 &[
@@ -555,6 +558,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "Remove extras that came with Windows",
         "uninstall bloat edge copilot widgets news teams outlook office clipchamp solitaire",
         "Apps",
+    ),
+    (
+        "Show the floating bar",
+        "widgets dock islands pin apps round smooth barre flottante",
+        "Desktop and taskbar",
     ),
     (
         "Open my Calendar from the taskbar clock",

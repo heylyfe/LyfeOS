@@ -5,6 +5,7 @@
 #![allow(unsafe_code)]
 
 use design_tokens::ui::win32::{self, tell_settings_changed, wide};
+use settings_app::bar;
 use settings_app::checkup::{self, Finding, Stick, Trouble, CRASH_DAYS, TROUBLES};
 use settings_app::clock;
 use settings_app::extras::{Extra, EXTRAS};
@@ -687,6 +688,34 @@ pub fn open_address(address: &str) -> std::io::Result<()> {
         .arg(address)
         .spawn();
     opened.map(drop)
+}
+
+/// Widgets has to run as well: without it, no bar is on the screen.
+pub fn bar_is_on() -> bool {
+    let runs = unsafe { !ui::FindWindowW(wide(bar::WINDOW).as_ptr(), null()).is_null() };
+    let folder = std::env::var_os("APPDATA").unwrap_or_default();
+    let saved = std::fs::read_to_string(Path::new(&folder).join(bar::FILE));
+    runs && bar::is_on(&saved.unwrap_or_default())
+}
+
+pub fn show_bar(on: bool) -> Result<(), String> {
+    let folder = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    let widgets = Path::new(&folder).join(bar::WIDGETS);
+    if !widgets.is_file() {
+        return Err("Widgets is not installed. Add it with LyfeOS Setup first.".into());
+    }
+    let started = std::process::Command::new(widgets)
+        .arg(bar::word(on))
+        .spawn();
+    started.map_err(|error| error.to_string())?;
+    // It answers by writing its file, most often within half a second.
+    for _ in 0..30 {
+        if bar_is_on() == on {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err("Widgets did not answer. Try again.".into())
 }
 
 pub fn clock_opens_calendar() -> bool {

@@ -128,10 +128,26 @@ fn on_strip<T>(work: impl FnOnce(&mut Strip) -> T) -> Option<T> {
     STRIP.with(|strip| strip.try_borrow_mut().ok()?.as_mut().map(work))
 }
 
+fn file() -> Result<PathBuf, String> {
+    let folder = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
+    Ok(PathBuf::from(folder).join(r"LyfeOS\Widgets\bar.json"))
+}
+
+/// Keeps the bar off the next time, while Widgets does not run.
+pub fn stay_off() -> Result<(), String> {
+    let file = file()?;
+    let Ok(saved) = std::fs::read_to_string(&file) else {
+        return Ok(());
+    };
+    let mut bar = Bar::read(&saved);
+    bar.on = false;
+    daily_core::storage::atomic_write(&file, bar.write().as_bytes())
+        .map_err(|error| error.to_string())
+}
+
 /// Shows the bar when it was on the last time.
 pub fn start() -> Result<(), String> {
-    let folder = std::env::var_os("APPDATA").ok_or("APPDATA is not set")?;
-    let file = PathBuf::from(folder).join(r"LyfeOS\Widgets\bar.json");
+    let file = file()?;
     let saved = std::fs::read_to_string(&file);
     let mut bar = Bar::read(saved.as_deref().unwrap_or_default());
     if saved.is_err() {
@@ -1106,7 +1122,7 @@ fn context(island: Island, part: Option<Part>) {
         add(start, Start(button.app.clone()));
         let kept = bar.kept.iter().any(|app| app.is(&button.app));
         let tick = if kept { "✓" } else { "" };
-        add(&format!("{tick}Keep on the bar"), Keep(button.app, !kept));
+        add(&format!("{tick}Pin to the bar"), Keep(button.app, !kept));
         let all: Vec<isize> = button.windows.iter().map(|(window, _)| *window).collect();
         match all.len() {
             0 => {}

@@ -933,6 +933,16 @@ impl State {
                     self.say(format!("The page did not open: {error}"), Vec::new());
                 }
             }
+            Act::Bar => {
+                let on = !self.page.parts[index].on;
+                let words = match system::show_bar(on) {
+                    Ok(()) if on => "On. To have it after every sign-in, tick \"Start Widgets with Windows\" in Setup.".into(),
+                    Ok(()) => "Off. The Windows taskbar is as it was.".into(),
+                    Err(error) => format!("Nothing changed: {error}"),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
             Act::Clock => {
                 let on = !self.page.parts[index].on;
                 let here = system::windhawk().is_some();

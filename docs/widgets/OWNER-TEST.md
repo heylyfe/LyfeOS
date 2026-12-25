@@ -26,4 +26,5 @@ About 5 minutes. If the taskbar ever stays away: press the Windows key, type "ta
 6. Play a video full screen, then start a game with anti-cheat. Expect: the bar is not over it, and comes back after.
 7. Sign out and in, then restart. Expect: the taskbar is as you chose, and there is no moment without any bar for more than a few seconds.
 8. In Task Manager, look at Widgets for a minute with the bar on. Write down memory and processor.
-9. Turn the bar off with a right-click. Expect: the Windows taskbar is exactly as before step 1.
+9. Right-click a non-LyfeOS app and press "Pin to the bar", then close the app. Expect: its icon stays, and a click opens it.
+10. In LyfeOS Settings, Desktop and taskbar, switch "Show the floating bar" off and on. Expect: the bar goes and comes, and off leaves the Windows taskbar exactly as before step 1.
