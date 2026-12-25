@@ -21,6 +21,7 @@ use widgets_core::bar::{buttons, over, row, App, Bar, Button, Click, Content, Is
 use widgets_core::{Face, Kind, WeatherFace, EXAMPLE_PC};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
+use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse as input;
 use windows_sys::Win32::UI::Shell as shell;
@@ -107,6 +108,8 @@ struct Strip {
     /// The part of the screen that Windows keeps free for the bar.
     place: RECT,
     docked: bool,
+    /// Tells when the taskbar of Windows moves.
+    watch: HWINEVENTHOOK,
     /// Something fills the whole screen.
     covered: bool,
     /// 0 is below the edge of the screen, 1 is up.
@@ -156,6 +159,7 @@ pub fn start() -> Result<(), String> {
         scale: 1.0,
         place: RECT::default(),
         docked: false,
+        watch: null_mut(),
         covered: false,
         up: Spring::new(0.0),
         hover: None,
@@ -181,7 +185,11 @@ fn folders() -> App {
 
 /// Before the program ends.
 pub fn stop() {
-    on_strip(Strip::undock);
+    on_strip(|strip| {
+        strip.undock();
+        strip.bar.on = false;
+        strip.watch_taskbar();
+    });
     away::restore();
     STRIP.with(|strip| strip.borrow_mut().take());
 }
@@ -196,6 +204,7 @@ fn apply() -> Result<(), String> {
         Ok(())
     };
     dock();
+    on_strip(Strip::watch_taskbar);
     look();
     // Asks for the forecast and the events when they are new here.
     with(Widgets::everything);
@@ -261,11 +270,27 @@ fn look() {
         let (before, kept) = (&strip.buttons, &strip.bar.kept);
         strip.buttons = buttons(before, kept, &open, front, &strip.calling);
         strip.cover(covered);
-        // The taskbar of Windows wants to be on top as well.
-        let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
-        unsafe { ui::SetWindowPos(strip.hwnd, ui::HWND_TOPMOST, 0, 0, 0, 0, how) };
+        strip.stand();
     });
     refresh();
+}
+
+fn taskbar() -> HWND {
+    unsafe { ui::FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null()) }
+}
+
+unsafe extern "system" fn moved(
+    _: HWINEVENTHOOK,
+    _: u32,
+    hwnd: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
+    if !hwnd.is_null() && hwnd == taskbar() {
+        on_strip(|strip| strip.stand());
+    }
 }
 
 /// Draws what is new. Cheap when nothing is.
@@ -433,6 +458,37 @@ impl Strip {
         self.hover = None;
         self.hide_bubble();
         unsafe { ui::ShowWindow(self.hwnd, ui::SW_HIDE) };
+    }
+
+    /// In front of every window, but behind the taskbar of Windows while that
+    /// is out in the same place: then somebody wants to use it.
+    fn stand(&self) {
+        let (taskbar, mut its) = (taskbar(), RECT::default());
+        let known = !taskbar.is_null() && unsafe { ui::GetWindowRect(taskbar, &mut its) } != 0;
+        let is_out =
+            known && its.top < self.place.bottom - self.px(8) && its.bottom > self.place.top;
+        let after = if is_out { taskbar } else { ui::HWND_TOPMOST };
+        let how = ui::SWP_NOMOVE | ui::SWP_NOSIZE | ui::SWP_NOACTIVATE;
+        unsafe { ui::SetWindowPos(self.hwnd, after, 0, 0, 0, 0, how) };
+    }
+
+    /// Looks at the thread of the taskbar only, which rests most of the time.
+    fn watch_taskbar(&mut self) {
+        let what = ui::EVENT_OBJECT_LOCATIONCHANGE;
+        unsafe {
+            if !self.watch.is_null() {
+                UnhookWinEvent(self.watch);
+                self.watch = null_mut();
+            }
+            let taskbar = taskbar();
+            if self.bar.on && !taskbar.is_null() {
+                let mut process = 0;
+                let thread = ui::GetWindowThreadProcessId(taskbar, &mut process);
+                let how = ui::WINEVENT_OUTOFCONTEXT;
+                let none = null_mut();
+                self.watch = SetWinEventHook(what, what, none, Some(moved), process, thread, how);
+            }
+        }
     }
 
     /// Gives the screen to a film or a game, and comes back after it.

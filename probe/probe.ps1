@@ -31,7 +31,8 @@ public static class P {
   public static void Screen(string f){ var s=System.Windows.Forms.Screen.PrimaryScreen.Bounds; using(var b=new Bitmap(s.Width,s.Height)){ using(var g=Graphics.FromImage(b)) g.CopyFromScreen(0,0,0,0,b.Size); b.Save(f);} }
   [StructLayout(LayoutKind.Sequential)] struct AB { public int cb; public IntPtr h; public uint m; public uint e; public R r; public IntPtr l; }
   [DllImport("shell32.dll")] static extern IntPtr SHAppBarMessage(uint m, ref AB d);
-  public static string Taskbar(){ var d=new AB(); d.cb=Marshal.SizeOf(typeof(AB)); var s=SHAppBarMessage(4,ref d).ToInt64(); R r; var w=FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null); GetWindowRect(w,out r); var a=System.Windows.Forms.Screen.PrimaryScreen.WorkingArea; return "state="+s+" (1=hides) taskbar="+w+" "+r.T+"-"+r.B+" work area "+a.Width+"x"+a.Height; }
+  public static string Taskbar(){ var d=new AB(); d.cb=Marshal.SizeOf(typeof(AB)); var s=SHAppBarMessage(4,ref d).ToInt64(); R r; var w=FindWindowEx(IntPtr.Zero,IntPtr.Zero,"Shell_TrayWnd",null); GetWindowRect(w,out r); var a=new R(); SPIR(0x30,0,ref a,0); return "state="+s+" (1=hides) taskbar="+w+" "+r.T+"-"+r.B+" work area "+(a.Ri-a.L)+"x"+(a.B-a.T); }
+  [DllImport("user32.dll",EntryPoint="SystemParametersInfoW")] static extern bool SPIR(uint a,uint b,ref R c,uint d);
   public static IntPtr Class(string c){ return FindWindowEx(IntPtr.Zero,IntPtr.Zero,c,null); }
   public static string Bar(){ var w=Class("LyfeOS.Widgets.Bar"); R r; GetWindowRect(w,out r); return "bar "+w+" visible="+IsWindowVisible(w)+" "+r.L+","+r.T+" "+(r.Ri-r.L)+"x"+(r.B-r.T); }
   public static void At(int x,int y,bool right){ SetCursorPos(x-3,y); System.Threading.Thread.Sleep(60); SetCursorPos(x,y); System.Threading.Thread.Sleep(500); uint d=right?8u:2u; mouse_event(d,0,0,0,IntPtr.Zero); mouse_event(d*2,0,0,0,IntPtr.Zero); System.Threading.Thread.Sleep(900);}
@@ -51,39 +52,25 @@ function Bar($on, $alone) { [IO.File]::WriteAllText("$d\bar.json", ('{"on":' + $
 function Say($what) { "{0,-34} {1} | {2} | note {3} | {4} running" -f $what, [P]::Taskbar(), [P]::Bar(), (Test-Path "$d\taskbar.txt"), @(Get-Process widgets -ErrorAction SilentlyContinue).Count }
 function Launch { $script:p = Start-Process $exe -PassThru; $null = $p.Handle; Start-Sleep 5 }
 function Main { Get-CimInstance Win32_Process -Filter "Name='widgets.exe'" | Where-Object { $_.CommandLine -notmatch 'guard' } | ForEach-Object { $_.ProcessId } }
-[P]::Screen("$o\00-before.png"); Say "before"
-"== bar beside the taskbar"
-Bar "true" "false"; Start-Process notepad; Start-Process ms-settings:about; Start-Sleep 6; Launch
-Say "beside"; [P]::Screen("$o\01-beside.png"); [P]::List()
+
+"== beside"
+Bar "true" "false"; Start-Process notepad; Start-Sleep 5; Say "before"; Launch; Say "beside"
 Stop-Process -Id (Main) -Force; Start-Sleep 2; Say "killed"
-"== taskbar away, then killed"
-Bar "true" "true"; Launch; Start-Sleep 2; Say "away"; [P]::Screen("$o\02-away.png")
-Get-CimInstance Win32_Process -Filter "Name='widgets.exe'" | ForEach-Object { "$($_.ProcessId) parent $($_.ParentProcessId) $($_.CommandLine)" }
-Stop-Process -Id (Main) -Force; Start-Sleep 3; Say "killed"; [P]::Screen("$o\03-killed.png")
-"== away, then the whole tree killed"
-Launch; Say "away"; taskkill /T /F /PID (Main) | Out-Host; Start-Sleep 3; Say "tree killed"
-"== away, then everything called widgets killed, then started again and the bar is off"
-Launch; Say "away"; taskkill /F /IM widgets.exe | Out-Host; Start-Sleep 2; Say "all killed"
-Start-Process $exe restore-taskbar -Wait; Start-Sleep 2; Say "restore-taskbar"
-"== away, then Explorer killed"
-Launch; Say "away"; Stop-Process -Name explorer -Force; Start-Sleep 12; Say "explorer again"; [P]::Screen("$o\04-explorer-again.png")
-if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer; Start-Sleep 8; Say "explorer started by hand" }
-"== clicks"
-$b = [P]::Bar(); if ($b -match ' (-?\d+),(-?\d+) (\d+)x(\d+)') { $left=[int]$Matches[1]; $top=[int]$Matches[2]; $w=[int]$Matches[3]; $h=[int]$Matches[4] }
-$y = $top + [int]($h/2)
-[P]::Over($left + [int]($w/2), $y); [P]::Screen("$o\05-hover.png")
-[P]::At($left + [int]($w/2), $y, $true); [P]::Screen("$o\06-menu.png"); [P]::Key(0x1B)
-"== Windows icons"
-[P]::keybd_event(0x5B,0,0,[IntPtr]::Zero); [P]::Key(0x42); [P]::keybd_event(0x5B,0,2,[IntPtr]::Zero); Start-Sleep 1; Say "Win+B"; [P]::Screen("$o\07-win-b.png"); [P]::Key(0x1B)
-"== full screen"
-$full = Start-Process powershell -PassThru -ArgumentList '-NoProfile','-WindowStyle','Hidden','-Command',"Add-Type -AssemblyName System.Windows.Forms; `$f=New-Object Windows.Forms.Form; `$f.FormBorderStyle='None'; `$f.BackColor='DarkGreen'; `$f.WindowState='Maximized'; `$f.TopMost=`$false; `$f.Add_Shown({`$f.Activate()}); [Windows.Forms.Application]::Run(`$f)"
-Start-Sleep 8; Say "full screen"; [P]::Screen("$o\08-full.png"); taskkill /T /F /PID $full.Id | Out-Null; Start-Sleep 3; Say "after it"
-"== cost"
-$m = Get-Process -Id (Main); $c = $m.CPU; [P]::Over(10,10); Start-Sleep 20; $m.Refresh(); "cpu in 20 s: {0:n0} ms, private {1:n1} MB, working set {2:n1} MB" -f (($m.CPU-$c)*1000), ($m.PrivateMemorySize64/1MB), ($m.WorkingSet64/1MB)
-"== high contrast"
-[P]::Contrast($true); Start-Sleep 6; [P]::Screen("$o\09-contrast.png"); [P]::Contrast($false); Start-Sleep 5
-"== the window"
-Start-Process $exe; Start-Sleep 4; [P]::Screen("$o\10-window.png")
-"== quit as Setup and sign-out do"
-$host1 = [P]::Class("LyfeOS.Widgets.Host"); "host $host1"; [P]::PostMessage($host1, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep 3; Say "quit"
-[P]::Screen("$o\11-quit.png")
+"== away"
+Bar "true" "true"; Launch; Say "away"; [P]::Screen("$o\20-away.png")
+"== clicks on Notepad: minimise, back"
+$x = 0; foreach ($try in 660) { $x = $try }
+[P]::List() -split "`n" | Select-String "notepad"
+[P]::At(658, 738, $false); [P]::Screen("$o\21-click1.png"); [P]::At(658, 738, $false); [P]::Screen("$o\22-click2.png")
+"== mouse at the edge under an island, then between two"
+[P]::Over(400, 767); Start-Sleep 1; Say "under an island"; [P]::Screen("$o\23-under.png")
+[P]::Over(20, 767); Start-Sleep 1; Say "beside the islands"; [P]::Screen("$o\24-edge.png")
+[P]::Over(300, 300); Start-Sleep 3; Say "mouse away"; [P]::Screen("$o\25-gone.png")
+"== the arrow"
+[P]::At(898, 738, $false); Start-Sleep 1; Say "arrow"; [P]::Screen("$o\26-arrow.png"); [P]::Key(0x1B); [P]::Key(0x1B); [P]::Over(300, 300); Start-Sleep 3; [P]::Screen("$o\27-after.png")
+"== maximised window"
+$n = Get-Process notepad | Select-Object -First 1; [P]::ShowWindow([P]::Win($n.Id), 3) | Out-Null; Start-Sleep 2; Say "maximised"; [P]::Screen("$o\28-max.png"); [P]::ShowWindow([P]::Win($n.Id), 9) | Out-Null
+"== Bar page"
+Start-Process $exe; Start-Sleep 4; $w = [P]::Class("LyfeOS.Widgets.Window"); "window $w"; [P]::Click([P]::Win((Main)), 180, 70); Start-Sleep 2; [P]::Screen("$o\29-page.png")
+$m = Get-Process -Id (Main); $c = $m.CPU; Start-Sleep 20; $m.Refresh(); "cpu in 20 s with the window: {0:n0} ms, private {1:n1} MB" -f (($m.CPU-$c)*1000), ($m.PrivateMemorySize64/1MB)
+[P]::PostMessage([P]::Class("LyfeOS.Widgets.Host"), 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; Start-Sleep 3; Say "quit"

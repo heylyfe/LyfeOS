@@ -217,7 +217,10 @@ impl App {
     pub fn name(&self) -> String {
         let id = match self {
             Self::Ours(id) => id,
-            Self::Store(id) => id.split(['_', '!']).next().unwrap_or(id),
+            Self::Store(id) => {
+                let id = id.split(['_', '!']).next().unwrap_or(id);
+                id.rsplit('.').next().unwrap_or(id)
+            }
             Self::File(exe) => {
                 let name = exe.rsplit('\\').next().unwrap_or(exe);
                 name.strip_suffix(".exe").unwrap_or(name)

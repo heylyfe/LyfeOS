@@ -180,6 +180,7 @@ You should see "Preview sandbox parent self-test passed" and `0`. Anything else:
 | Mail | Add one Gmail address with the steps on screen | Your newest mail, in tabs |
 | Weather | Type your city | The forecast |
 | Widgets | Switch on Clock and Weather, press Win+D | Both stay on the desktop |
+| Widgets, page Bar | Switch on "Show the bar" | Round islands with your open apps stand above the taskbar |
 | Monitor (your own app) | Start it as you always do | It still works |
 
 **15. Play for 10 minutes.** First a game without anti-cheat, then one with it, with LyfeOS running. You should see both start as usual, and no LyfeOS pop-up over them. If one complains, close the game, exit Helper, Launcher and Session, and tell me which game.

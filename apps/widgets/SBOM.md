@@ -9,6 +9,7 @@ Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`
 | `clipboard-config` | 0.1.0 | MIT | `crates/clipboard-config` |
 | `daily-core` | 0.1.0 | Undeclared | `apps/daily-core` |
 | `design-tokens` | 0.1.0 | Undeclared | `crates/design-tokens` |
+| `hotkeys` | 0.1.0 | MIT | `crates/hotkeys` |
 | `notifications-core` | 0.1.0 | Undeclared | `apps/notifications` |
 | `resource-engine` | 0.1.0 | Undeclared | `apps/resource-engine` |
 | `screenshot-config` | 0.1.0 | MIT | `crates/screenshot-config` |
@@ -17,6 +18,7 @@ Every package in `Cargo.lock`, from `cargo metadata --locked --format-version 1`
 | `setup-launcher` | 0.1.0 | MIT | `apps/setup/launcher` |
 | `weather` | 0.1.0 | MIT OR Apache-2.0 | `apps/weather` |
 | `widgets` | 0.1.0 | MIT OR Apache-2.0 | `apps/widgets` |
+| `workspaces-core` | 0.1.0 | Undeclared | `apps/workspaces` |
 
 ## Third party
 
@@ -80,15 +82,19 @@ Where a licence offers a choice, a permissive option is available. Keep the upst
 | `serde_core` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_derive` | 1.0.230 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| `serde_spanned` | 1.1.3 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `shlex` | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `siphasher` | 1.0.5 | MIT OR Apache-2.0 | https://github.com/jedisct1/rust-siphash |
 | `slab` | 0.4.12 | MIT | https://github.com/tokio-rs/slab |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `syn` | 3.0.10 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | https://github.com/Stebalien/tempfile |
+| `toml` | 0.9.12+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
+| `toml_datetime` | 0.7.5+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_datetime` | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_edit` | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `toml_parser` | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
+| `toml_writer` | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | https://github.com/dtolnay/unicode-ident |
 | `wasi` | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi |
 | `wasip2` | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi-rs |
@@ -116,6 +122,7 @@ Where a licence offers a choice, a permissive option is available. Keep the upst
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-threading` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows-time` | 0.101.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `winnow` | 0.7.15 | MIT | https://github.com/winnow-rs/winnow |
 | `winnow` | 1.0.5 | MIT | https://github.com/winnow-rs/winnow |
 | `wit-bindgen` | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wit-bindgen |
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | https://github.com/google/zerocopy |

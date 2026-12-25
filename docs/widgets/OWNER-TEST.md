@@ -13,3 +13,17 @@ About 10 minutes, on the real PC. Install Widgets, Clock, Weather, Calendar and 
 9. In Task Manager, look at Widgets for a minute with nothing going on. Write down memory and processor.
 10. Tick "Start Widgets with Windows" in Setup, sign out and in. Expect: the widgets are where you left them and the Widgets window does not open.
 11. Remove Widgets in Setup. Expect: they go away and nothing starts at the next sign-in.
+
+## The bar
+
+About 5 minutes. If the taskbar ever stays away: press the Windows key, type "taskbar settings", and switch off "Automatically hide the taskbar".
+
+1. Open Widgets, press **Bar**, switch on "Show the bar". Expect: round islands at the bottom, above the Windows taskbar, and a maximised window ends above them.
+2. Open Explorer, Brave and a Store app such as Calculator. Expect: each has its own icon on the bar with a dot. Click one twice: it comes to the front, then minimises.
+3. Drag the weather to the other side of the apps, then right-click it and pick "Take Weather off the bar". Switch it on again in the window.
+4. Switch on "Hide the Windows taskbar". Expect: only the islands are left. Move the mouse to the bottom edge between two islands: the Windows taskbar comes out. Press the arrow on the last island: your tray icons are there.
+5. In Task Manager, end Widgets with "End process tree". Expect: the Windows taskbar is back within a few seconds. Open Widgets: the bar is back too.
+6. Play a video full screen, then start a game with anti-cheat. Expect: the bar is not over it, and comes back after.
+7. Sign out and in, then restart. Expect: the taskbar is as you chose, and there is no moment without any bar for more than a few seconds.
+8. In Task Manager, look at Widgets for a minute with the bar on. Write down memory and processor.
+9. Turn the bar off with a right-click. Expect: the Windows taskbar is exactly as before step 1.

@@ -8,6 +8,20 @@ Small pictures on the desktop, behind every window: the time, the weather, the m
 - Click one to open Clock, Weather, Calendar or Task Manager. The cat waves.
 - To have them after every sign-in, tick "Start Widgets with Windows" in Setup.
 
+## The bar
+
+The same window has a second page, **Bar**: small round islands in a row at the bottom of the screen, instead of or beside the taskbar of Windows. It is off until you switch it on.
+
+- Switch on what you want there: the weather, processor, memory, disk, your next event, the clock, your pet, and every widget of your own. **Show the bar** turns all of it on or off.
+- The island in the middle has Launcher, the apps you keep there and the open ones. Click to open, bring to the front or minimise; with more windows open, a list asks which. Right-click for "Keep on the bar" and "Close window".
+- Drag an island to move it. Right-click one to take it off.
+- The last island opens Control Centre, and its arrow shows the icons that Windows keeps beside its clock.
+- **Hide the Windows taskbar** uses Windows' own switch "Automatically hide the taskbar". So it still comes out when the mouse touches the screen's bottom edge between two islands, and for the Windows key.
+
+**The way back.** How the taskbar was is written down before it is hidden. It comes back when you turn the bar off, close Widgets, sign out, or when Widgets crashes or is ended: a second small `widgets.exe` only waits for that. If both are gone, open Widgets again, or run `widgets.exe restore-taskbar`, or use the switch in Windows' settings.
+
+Nothing is loaded into Explorer or any other program, and no Windows file or setting beside that one switch changes.
+
 ## Add your own
 
 Press **New widget**. A text file opens and the widget is on the desktop already. Change the file and save it: the widget follows at once.
@@ -28,7 +42,7 @@ A widget that needs code (new data, its own drawing) is a new `Kind` in `src/lib
 
 ## What it keeps
 
-Its places and looks are in `%APPDATA%\LyfeOS\Widgets\widgets.json`. The weather is for the city chosen in Weather, and the month shows the events of Calendar.
+Its places and looks are in `%APPDATA%\LyfeOS\Widgets\widgets.json`, those of the bar in `bar.json` beside it. The weather is for the city chosen in Weather, and the month shows the events of Calendar.
 
 ## How it sits on the desktop
 
@@ -42,9 +56,14 @@ Ordinary windows of this program, kept at the bottom of the pile. "Show desktop"
 | Weather | One question to Open-Meteo every 30 minutes at most, 10 minutes after a failure |
 | This PC | One reading every 3 seconds, only while the widget can be seen |
 | Cat | Nothing until clicked |
+| The bar | Nothing at rest. A look at the open windows when one opens, closes or comes to the front, and the work above for what is on it |
 | Your own | One drawing a minute when something in it changed, or as This PC when it shows the PC's load |
 
 With [Session](../../docs/session/DESIGN.md) running, everything stops during a game, while the PC is locked and while it sleeps. Without Session, only This PC notices a window that covers it. In the performance mode Minimal the widgets are away until you pick another mode, except while the Widgets window is open; in Saver, This PC reads every 15 seconds.
+
+## Where the bar's look comes from
+
+Its floating round islands, and putting widgets on a taskbar, are ideas of [Smooth](https://github.com/fursonek/smooth) by fursonek, which you should look at if you want a whole new shell. Smooth's program is GPL-3.0, so its source was not read and nothing of it is here. [What was looked at](../../docs/THIRD_PARTY.md#appswidgets).
 
 ## Terms
 
@@ -52,7 +71,7 @@ The forecast is [Open-Meteo.com](https://open-meteo.com/)'s, under [CC BY 4.0](h
 
 ## Not here
 
-Photos, music, web feeds and weather in your own widgets, skins, more than one of a built-in kind, a 12-hour clock.
+Photos, music, web feeds and weather in your own widgets, skins, more than one of a built-in kind, a 12-hour clock. On the bar: small previews of windows, dragging files onto an app, a second screen, and using it with the keyboard (Win+T and Win+B still reach the taskbar of Windows, also when it hides).
 
 ## Checked
 

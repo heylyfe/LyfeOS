@@ -160,11 +160,12 @@ pub fn refresh() {
 /// Columns and rows for the tiles and the place for words after them.
 fn grid() -> (i32, i32) {
     let places = KINDS.with_borrow(Vec::len) as i32 + 1;
-    let grids = [(3, 2), (4, 2), (5, 2), (4, 3), (5, 3)];
+    let grids = [(3, 2), (4, 2), (5, 2), (4, 3), (5, 3), (6, 3)];
     let fits = grids
         .into_iter()
         .find(|(across, down)| across * down >= places);
-    fits.unwrap_or((6, 3))
+    // Eight islands and twelve files, the most there can be.
+    fits.unwrap_or((7, 3))
 }
 
 fn place(index: i32) -> (i32, i32) {
