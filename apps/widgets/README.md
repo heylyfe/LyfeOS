@@ -16,7 +16,7 @@ The same window has a second page, **Bar**: small round islands in a row at the 
 - The island in the middle has Launcher, the apps you keep there and the open ones. Click to open, bring to the front or minimise; with more windows open, a list asks which. Right-click for "Keep on the bar" and "Close window".
 - Drag an island to move it. Right-click one to take it off.
 - The last island opens Control Centre, and its arrow shows the icons that Windows keeps beside its clock.
-- **Hide the Windows taskbar** uses Windows' own switch "Automatically hide the taskbar". So it still comes out when the mouse touches the screen's bottom edge between two islands, and for the Windows key.
+- **Hide the Windows taskbar** uses Windows' own switch "Automatically hide the taskbar". So it still comes out when the mouse touches the screen's bottom edge beside the islands, and for the Windows key, and then stands in front of them.
 
 **The way back.** How the taskbar was is written down before it is hidden. It comes back when you turn the bar off, close Widgets, sign out, or when Widgets crashes or is ended: a second small `widgets.exe` only waits for that. If both are gone, open Widgets again, or run `widgets.exe restore-taskbar`, or use the switch in Windows' settings.
 
@@ -75,4 +75,8 @@ Photos, music, web feeds and weather in your own widgets, skins, more than one o
 
 ## Checked
 
-Twelve tests cover the saved file, placing, snapping, the words, the month and your own files. Tried in Wine 9 at 200% scale with a real forecast: about 51 MB of memory, 40 ms of processor time in 7 seconds at rest and none in Game mode. **Never run on Windows**: [owner test](../../docs/widgets/OWNER-TEST.md).
+Nineteen tests cover the saved files, placing, snapping, the words, the month, your own files, and the bar: its order, its buttons and what a click does. Tried in Wine 9 at 200% scale with a real forecast.
+
+The bar was tried on GitHub's Windows Server 2025 on 2026-12-25. The taskbar of Windows came back after closing Widgets, after ending it, after "End process tree", and with `restore-taskbar` when both processes were ended at once; it stayed hidden, with the bar there, when Explorer restarted. A maximised window ended above the bar, a full-screen one hid it, and high contrast and the icons of Store apps were right. With nothing going on it took 16 ms of processor time in 20 seconds and about 42 MB of memory (8 MB private).
+
+**Never run on a real PC**, nor with a game: [owner test](../../docs/widgets/OWNER-TEST.md).

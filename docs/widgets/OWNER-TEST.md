@@ -21,7 +21,7 @@ About 5 minutes. If the taskbar ever stays away: press the Windows key, type "ta
 1. Open Widgets, press **Bar**, switch on "Show the bar". Expect: round islands at the bottom, above the Windows taskbar, and a maximised window ends above them.
 2. Open Explorer, Brave and a Store app such as Calculator. Expect: each has its own icon on the bar with a dot. Click one twice: it comes to the front, then minimises.
 3. Drag the weather to the other side of the apps, then right-click it and pick "Take Weather off the bar". Switch it on again in the window.
-4. Switch on "Hide the Windows taskbar". Expect: only the islands are left. Move the mouse to the bottom edge between two islands: the Windows taskbar comes out. Press the arrow on the last island: your tray icons are there.
+4. Switch on "Hide the Windows taskbar". Expect: only the islands are left. Move the mouse to the bottom edge beside the islands: the Windows taskbar comes out in front of them, and goes away again. Press the arrow on the last island: the same, with your tray icons.
 5. In Task Manager, end Widgets with "End process tree". Expect: the Windows taskbar is back within a few seconds. Open Widgets: the bar is back too.
 6. Play a video full screen, then start a game with anti-cheat. Expect: the bar is not over it, and comes back after.
 7. Sign out and in, then restart. Expect: the taskbar is as you chose, and there is no moment without any bar for more than a few seconds.
