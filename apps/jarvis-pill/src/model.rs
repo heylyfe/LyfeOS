@@ -115,7 +115,8 @@ impl Shape {
             PillState::Acting => (136.0, 1.0),
             PillState::Speaking => (248.0, 1.0),
             PillState::Done => (96.0, 1.0),
-            PillState::Error => (136.0, 1.0),
+            // Wide enough for the reason.
+            PillState::Error => (280.0, 1.0),
         };
         let height = if state == PillState::Hidden {
             16.0

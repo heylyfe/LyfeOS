@@ -11,6 +11,7 @@ mod hotkey;
 mod media_control;
 mod model_keeper;
 mod notes;
+mod own_memory;
 mod pc_control;
 mod quick_answers;
 mod resource;
@@ -29,5 +30,8 @@ pub use host::{run_host, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
 pub use hotkey::WindowsHotkey;
 pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
+#[cfg(windows)]
+pub use own_memory::engines_memory;
+pub use own_memory::{OwnEngines, SeenMemory};
 pub use resource::{ActivityPoll, FixedActivity, ResourceEngineActivity, WithSession};
 pub use supervision::RestartingTtsProvider;
