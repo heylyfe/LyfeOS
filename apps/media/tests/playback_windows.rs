@@ -71,6 +71,8 @@ fn a_song_and_a_video_open_and_play() {
         (&song, MediaKind::Audio),
         (&video, MediaKind::Video),
         (&long_song, MediaKind::Audio),
+        // Twice, as one video straight after another.
+        (&long_video, MediaKind::Video),
         (&long_video, MediaKind::Video),
     ] {
         // Media Foundation refuses a song (error 4) on a PC without a sound output,

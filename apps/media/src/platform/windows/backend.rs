@@ -103,7 +103,7 @@ impl WindowsMediaBackend {
     fn create_engine(
         &self,
         path: &Path,
-    ) -> Result<(IMFMediaEngineEx, IMFMediaEngineNotify), BackendError> {
+    ) -> Result<(IMFMediaEngineEx, IMFMediaEngineNotify, IMFByteStream, BSTR), BackendError> {
         use std::os::windows::ffi::OsStrExt;
 
         let wide: Vec<u16> = path
@@ -152,21 +152,16 @@ impl WindowsMediaBackend {
                 return Err(map_error("accessing Media Engine extensions", error));
             }
         };
-        let setup = (|| -> Result<(), BackendError> {
-            unsafe { engine.SetAutoPlay(false) }
-                .map_err(|error| map_error("disabling automatic playback", error))?;
-            // The URL may not be null, as `BSTR::new()` is (E_POINTER). This call starts
-            // the load: `Load()` afterwards would drop the stream and reopen the URL.
-            let url = BSTR::from_wide(&wide[..wide.len() - 1]);
-            unsafe { engine.SetSourceFromByteStream(&stream, &url) }
-                .map_err(|error| map_error("assigning the local media source", error))?;
-            Ok(())
-        })();
-        if let Err(error) = setup {
+        if let Err(error) = unsafe { engine.SetAutoPlay(false) } {
             let _ = unsafe { engine.Shutdown() };
-            return Err(error);
+            return Err(map_error("disabling automatic playback", error));
         }
-        Ok((engine, notify))
+        Ok((
+            engine,
+            notify,
+            stream,
+            BSTR::from_wide(&wide[..wide.len() - 1]),
+        ))
     }
 
     fn shutdown(&mut self) {
@@ -208,8 +203,15 @@ impl MediaBackend for WindowsMediaBackend {
                 "saved volume or playback speed is outside its supported range",
             ));
         }
-        let (engine, notify) = self.create_engine(path)?;
+        let (engine, notify, stream, url) = self.create_engine(path)?;
+        // Before the new source starts to load: two engines cannot draw in the same window,
+        // and a video opened while another still holds it fails with error 4.
+        self.shutdown();
         let configuration = (|| -> Result<(), BackendError> {
+            // The URL may not be null, as `BSTR::new()` is (E_POINTER). This call starts
+            // the load: `Load()` afterwards would drop the stream and reopen the URL.
+            unsafe { engine.SetSourceFromByteStream(&stream, &url) }
+                .map_err(|error| map_error("assigning the local media source", error))?;
             unsafe { engine.SetVolume(volume) }
                 .map_err(|error| map_error("applying the saved volume", error))?;
             unsafe { engine.SetPlaybackRate(rate) }
@@ -220,7 +222,6 @@ impl MediaBackend for WindowsMediaBackend {
             let _ = unsafe { engine.Shutdown() };
             return Err(error);
         }
-        self.shutdown();
         self.generation = self.generation.wrapping_add(1);
         self.engine = Some(engine);
         self.notify = Some(notify);
