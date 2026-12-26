@@ -1,3 +1,5 @@
 /apps/preview/design-tokens.json text eol=lf
 # Built into the apps line by line, also when Windows checks them out.
 /crates/design-tokens/art/*.txt text eol=lf
+# Sent to llama.cpp as it is.
+/apps/desktop-agent/src/echo.gbnf text eol=lf

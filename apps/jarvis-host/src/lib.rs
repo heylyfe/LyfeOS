@@ -5,6 +5,7 @@ mod desktop_agent;
 mod early_speech;
 mod engine_updates;
 mod gemma;
+mod gpu_answer;
 mod host;
 mod hotkey;
 mod media_control;

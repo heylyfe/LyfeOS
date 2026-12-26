@@ -471,7 +471,7 @@ dependencies = [
 [[package]]
 name = "freefall-client-core"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "data-encoding",
  "freefall-lines",
@@ -495,7 +495,7 @@ dependencies = [
 [[package]]
 name = "freefall-lines"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "freefall-pycompat",
  "serde_json",
@@ -504,7 +504,7 @@ dependencies = [
 [[package]]
 name = "freefall-protocol"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "serde",
  "serde_json",
@@ -513,7 +513,7 @@ dependencies = [
 [[package]]
 name = "freefall-pycompat"
 version = "0.3.0"
-source = "git+https://github.com/deegolol/echo?rev=e0195b65d5f128a620db471ea1a7adeadbde3153#e0195b65d5f128a620db471ea1a7adeadbde3153"
+source = "git+https://github.com/deegolol/echo?rev=7b57c7d4aa9463981968cca895da0ef5b35f9e6d#7b57c7d4aa9463981968cca895da0ef5b35f9e6d"
 dependencies = [
  "fancy-regex",
 ]
@@ -1634,7 +1634,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

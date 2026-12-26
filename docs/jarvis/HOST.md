@@ -27,6 +27,7 @@ What you say goes to the first of these that knows it:
    - **Timers, alarms and reminders** (`src/timers.rs`): "set a timer for 10 minutes", "remind me to call Sam at 5 PM", "wake me up at 7", "how much time is left", "cancel the timer", the stopwatch. They go into Clock's own `clock.json`, which an open Clock reads again every second, and to Windows, which rings them with Clock closed. Only today and tomorrow. JARVIS always says the time it understood, and asks for a time instead of guessing.
    - **The weather** (`src/weather.rs`): "what's the weather", "weather tomorrow", "do I need an umbrella", "weather in Lyon". Same source (Open-Meteo, credited in the Weather app) and city as the Weather app. The city's place, or the city name you say, goes to Open-Meteo.
    - **The PC** (`src/pc_control.rs`): "lock my PC", "put the PC to sleep" (after 5 seconds), and the five performance modes, such as "gaming mode" and "back to normal mode". Modes need [Session](../session/DESIGN.md).
+   - **What fills the graphics card** (`src/gpu_answer.rs`): "what's eating my GPU", "what is using my VRAM", "qu'est-ce qui utilise ma carte graphique". It names the three programs with the most graphics memory, from Windows' own counters. That is memory, not how busy the card is.
    - **Volume and sound output** (`src/sound_control.rs`): "volume 30 percent", "mets le volume à 30", "switch to headphones", "play the sound on (device name)". An app that uses a separate device for calls keeps it.
 2. **Echo's command library**, see [voice control](../desktop-agent/VOICE-CONTROL.md). Without hands-on control, JARVIS tells you to say "Echo" first.
 3. **LFM 3**, for the rest. The first sentence is spoken while the model still writes the next one. After "summon Gemma", Gemma 4 answers instead, see [Summon Gemma](#summon-gemma).
@@ -55,6 +56,8 @@ Say **"summon Gemma"** ("invoque Gemma") and the bigger model takes over the con
 ```
 
 `llama-server.exe --list-devices` prints the name for `--llama-gpu`; the 9600X has a small graphics chip too, so pick the RX 9060 XT. Without `--llama-gpu` the model runs on the processor. If the graphics card fails, or its memory cannot be measured, it falls back to the processor. The context is 8192 tokens, because the host's own instructions took about 4,500 with our small test model.
+
+**Ordinary questions get an answer.** On 2026-12-26 the instructions got two examples and three sentences that say when not to use a tool. Tried with the real LFM 3 1.7B (Q4_K_M, llama.cpp 1.2.0, Linux processor, typed): of 15 ordinary questions, asked fresh and again after a short talk, 30 of 30 were answered, against 19 of 30 before, when "tell me a fun fact about cats" tried to save a note. Commands: 24 of 26, against 23 of 26. When a talk gets too long for the model, JARVIS says so, forgets it and keeps listening.
 
 **DFlash2, off by default.** [DFlash2](https://huggingface.co/LiquidAI/LFM3-1.7B-DFlash2-GGUF) is a small second model that guesses the next words, and LFM 3 checks them in one go. To use it:
 
@@ -344,7 +347,7 @@ Start the live command with the extra options from [the setup above](#quick-answ
 7. Start JARVIS while an engine is out of date. Expected: one notification that names your version and the new one, and nothing installed.
 8. Say "set a timer for 1 minute" with Clock closed, then again with it open. Expected: Windows shows both, and the open Clock lists the second one at once. Then "remind me to stretch in 2 minutes", "how much time is left" and "cancel all timers".
 9. Load Gemma once in Magnitude, pick it as the bigger model in Settings, then say "summon Gemma". Expected: the pill gets a gold edge and the name Gemma, and "Gemma is here". Ask something, then ask about it again without naming it. Say "back to LFM". Expected: the pill without gold, and Magnitude shows the model as stopped. Then close Magnitude and summon again. Expected: JARVIS says that its program is closed, and stays.
-10. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage" and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
+10. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage", "what's eating my GPU" (compare with Dedicated GPU memory in Task Manager, Details) and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
 
 ### 10. Clean up and paste back
 

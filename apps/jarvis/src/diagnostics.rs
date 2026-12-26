@@ -44,6 +44,46 @@ pub fn process_gpu_memory(pid: u32) -> Option<GpuMemory> {
     platform_gpu_memory(pid)
 }
 
+/// One process and its dedicated graphics memory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GpuProcess {
+    pub name: Option<String>,
+    pub pid: u32,
+    pub dedicated_bytes: u64,
+}
+
+/// Every process with graphics memory of its own, the biggest first. None when
+/// it cannot be measured, and always off Windows.
+pub fn gpu_processes() -> Option<Vec<GpuProcess>> {
+    platform_gpu_processes()
+}
+
+/// The process in a counter's name, such as `pid_1234_luid_0x0_0x1_phys_0`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn gpu_row_pid(name: &str) -> Option<u32> {
+    name.strip_prefix("pid_")?.split('_').next()?.parse().ok()
+}
+
+/// Adds up the graphics cards of each process.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn most_first(rows: Vec<(u32, Option<u64>)>) -> Vec<GpuProcess> {
+    let mut sums = std::collections::BTreeMap::new();
+    for (pid, bytes) in rows {
+        *sums.entry(pid).or_insert(0) += bytes.unwrap_or(0);
+    }
+    let mut processes: Vec<_> = sums
+        .into_iter()
+        .filter(|(_, bytes)| *bytes > 0)
+        .map(|(pid, dedicated_bytes)| GpuProcess {
+            name: None,
+            pid,
+            dedicated_bytes,
+        })
+        .collect();
+    processes.sort_by_key(|process| std::cmp::Reverse(process.dedicated_bytes));
+    processes
+}
+
 pub fn process_cpu_time(pid: u32) -> Option<ProcessCpuTime> {
     platform_cpu_time(pid)
 }
@@ -296,7 +336,12 @@ fn platform_memory(pid: u32) -> ProcessMemory {
 }
 
 #[cfg(windows)]
-fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
+type GpuRow = (u32, Option<u64>);
+
+/// What Windows counts of `\\GPU Process Memory` for each kind: one row for a
+/// process on a graphics card, without bytes where Windows has no valid value.
+#[cfg(windows)]
+fn gpu_rows<const N: usize>(kinds: [&str; N]) -> Option<[Vec<GpuRow>; N]> {
     use std::{ffi::c_void, mem::size_of, ptr::null_mut};
 
     const PDH_MORE_DATA: u32 = 0x8000_07D2;
@@ -338,8 +383,7 @@ fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
         }
     }
 
-    /// The sum over the graphics cards of this process, None if it has no row.
-    unsafe fn sum(counter: *mut c_void, owner: &str) -> Option<u64> {
+    unsafe fn rows(counter: *mut c_void) -> Option<Vec<GpuRow>> {
         let (mut bytes, mut count) = (0, 0);
         let status = PdhGetFormattedCounterArrayW(
             counter,
@@ -358,25 +402,22 @@ fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
         {
             return None;
         }
-        let mut total = None;
+        let mut rows = Vec::new();
         for item in std::slice::from_raw_parts(items, count as usize) {
             if item.name.is_null() {
                 continue;
             }
             let length = (0..512).take_while(|&at| *item.name.add(at) != 0).count();
             let name = String::from_utf16_lossy(std::slice::from_raw_parts(item.name, length));
-            if name.starts_with(owner) {
-                if item.status > 1 {
-                    return None;
-                }
-                total = Some(total.unwrap_or(0) + u64::try_from(item.value).ok()?);
+            if let Some(pid) = gpu_row_pid(&name) {
+                let valid = item.status <= 1;
+                rows.push((pid, valid.then(|| u64::try_from(item.value).ok()).flatten()));
             }
         }
-        total
+        Some(rows)
     }
 
     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let owner = format!("pid_{pid}_");
     // SAFETY: every pointer is to a live local, each status is checked, and the
     // buffer has the size PDH asked for and the alignment of its items.
     unsafe {
@@ -385,8 +426,8 @@ fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
             return None;
         }
         let query = Query(query);
-        let mut counters = [null_mut(); 2];
-        for (counter, kind) in counters.iter_mut().zip(["Dedicated Usage", "Shared Usage"]) {
+        let mut counters = [null_mut(); N];
+        for (counter, kind) in counters.iter_mut().zip(kinds) {
             let path = wide(&format!("\\GPU Process Memory(*)\\{kind}"));
             if PdhAddEnglishCounterW(query.0, path.as_ptr(), 0, counter) != 0 {
                 return None;
@@ -395,11 +436,75 @@ fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
         if PdhCollectQueryData(query.0) != 0 {
             return None;
         }
-        Some(GpuMemory {
-            dedicated_bytes: sum(counters[0], &owner)?,
-            shared_bytes: sum(counters[1], &owner)?,
-        })
+        let mut found = [const { Vec::new() }; N];
+        for (rows_of, counter) in found.iter_mut().zip(counters) {
+            *rows_of = rows(counter)?;
+        }
+        Some(found)
     }
+}
+
+#[cfg(windows)]
+fn platform_gpu_memory(pid: u32) -> Option<GpuMemory> {
+    /// The sum over the graphics cards of this process, None if it has no row.
+    fn sum(rows: &[GpuRow], pid: u32) -> Option<u64> {
+        let mut own = rows.iter().filter(|row| row.0 == pid).peekable();
+        own.peek()?;
+        own.map(|row| row.1).sum()
+    }
+    let [dedicated, shared] = gpu_rows(["Dedicated Usage", "Shared Usage"])?;
+    Some(GpuMemory {
+        dedicated_bytes: sum(&dedicated, pid)?,
+        shared_bytes: sum(&shared, pid)?,
+    })
+}
+
+#[cfg(windows)]
+fn platform_gpu_processes() -> Option<Vec<GpuProcess>> {
+    let [rows] = gpu_rows(["Dedicated Usage"])?;
+    let mut processes = most_first(rows);
+    for process in &mut processes {
+        process.name = process_name(process.pid);
+    }
+    Some(processes)
+}
+
+#[cfg(not(windows))]
+fn platform_gpu_processes() -> Option<Vec<GpuProcess>> {
+    None
+}
+
+/// The program's file name. None for processes that Windows keeps to itself.
+#[cfg(windows)]
+fn process_name(pid: u32) -> Option<String> {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+    }
+    let mut name = [0u16; 1024];
+    let mut size = name.len() as u32;
+    // SAFETY: the buffer is as long as `size` says, and the handle is closed once.
+    unsafe {
+        let handle = OpenProcess(0x1000, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let found = QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut size);
+        CloseHandle(handle);
+        if found == 0 {
+            return None;
+        }
+    }
+    let path = String::from_utf16_lossy(&name[..size as usize]);
+    Some(path.rsplit('\\').next()?.to_string())
 }
 
 #[cfg(not(windows))]
@@ -507,5 +612,15 @@ mod tests {
         assert_eq!(partial.resident_bytes, Some(30 * 1024));
         assert_eq!(partial.private_resident_bytes, Some(30 * 1024));
         assert_eq!(partial.shared_resident_bytes, None);
+    }
+
+    #[test]
+    fn gpu_rows_become_one_sum_for_each_process() {
+        assert_eq!(gpu_row_pid("pid_42_luid_0x0_0x1_phys_0"), Some(42));
+        assert_eq!(gpu_row_pid("pid__luid"), None);
+        assert_eq!(gpu_row_pid("other"), None);
+        let found = most_first(vec![(1, Some(5)), (2, Some(8)), (1, Some(6)), (3, None)]);
+        let found: Vec<_> = found.iter().map(|it| (it.pid, it.dedicated_bytes)).collect();
+        assert_eq!(found, [(1, 11), (2, 8)]);
     }
 }

@@ -9,7 +9,7 @@ use crate::model_keeper::ModelKeeper;
 use crate::notes::{parse_note_command, NoteVault};
 use crate::pc_control::{self, sorry};
 use crate::quick_answers;
-use crate::{sound_control, timers, weather};
+use crate::{gpu_answer, sound_control, timers, weather};
 use chrono::DateTime;
 use daily_core::time::{system_now, system_zone};
 use jarvis_core::adapters::LauncherPort;
@@ -389,7 +389,7 @@ impl HostCoreAdapter {
                 ));
             }
         }
-        if let Some(answer) = weather::answer(text) {
+        if let Some(answer) = weather::answer(text).or_else(|| gpu_answer::answer(text)) {
             return Some(answer);
         }
         if let Some(answer) = pc_control::answer(text).or_else(|| sound_control::answer(text)) {
@@ -904,6 +904,19 @@ impl CoreAdapter for HostCoreAdapter {
                             &self.next_request_id,
                         ));
                     }
+                    // Too long, for example: say it, keep listening.
+                    Err(
+                        ref error @ (CoreError::ContextExceeded(_) | CoreError::InvalidInput(_)),
+                    ) => {
+                        eprintln!("jarvis-host: {error}");
+                        return Ok(speech_response_directive(
+                            refused_words(error, fallback_language).to_string(),
+                            language,
+                            fallback_language,
+                            transcription.segment_id,
+                            &self.next_request_id,
+                        ));
+                    }
                     turn => {
                         let turn = turn.map_err(map_core_error)?;
                         match hands_on_task(&turn)
@@ -1096,6 +1109,20 @@ fn to_voice_language(language: CoreLanguage) -> Language {
         CoreLanguage::Unknown => Language::Auto,
         CoreLanguage::English => Language::English,
         CoreLanguage::French => Language::French,
+    }
+}
+
+fn refused_words(error: &CoreError, language: CoreLanguage) -> &'static str {
+    let french = language == CoreLanguage::French;
+    match error {
+        CoreError::ContextExceeded(_) if french => {
+            "Cette conversation est trop longue pour moi. J'ai oublié le début, redemandez."
+        }
+        CoreError::ContextExceeded(_) => {
+            "This conversation got too long for me. I forgot the start of it, so please ask again."
+        }
+        _ if french => "Je n'ai pas pu utiliser ça. Essayez avec moins de mots.",
+        _ => "I could not use that. Try it with fewer words.",
     }
 }
 
