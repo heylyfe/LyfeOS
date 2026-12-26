@@ -465,6 +465,10 @@ impl<H: Host, R: Releases> App<'_, H, R> {
         for p in &report.problems {
             self.ui.say(format!("Could not tidy up: {p}"));
         }
+        // An older Updates window may have switched an app to a renamed program.
+        if let Err(e) = self.setup.relink_all() {
+            self.ui.say(format!("Could not tidy up: {e}"));
+        }
         if !report.interrupted.is_empty() {
             self.ui.say(format!(
                 "Setup was interrupted last time while installing {}. What it had written is removed.",

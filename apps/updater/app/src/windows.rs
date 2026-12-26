@@ -95,7 +95,11 @@ fn try_work(
     let paths = paths()?;
     let root = paths.root.clone();
     let open_again = |name: &str| step(format!("Closing {name}. It may ask you something"));
-    let setup = Setup::new(SystemHost, UpdaterReleases::built_in()?, paths);
+    let mut setup = Setup::new(SystemHost, UpdaterReleases::built_in()?, paths);
+    // An older version of this window left `launch.json` as it was.
+    if let Err(error) = setup.relink_all() {
+        out.problem = Some(("An app may not start", error.to_string()));
+    }
     match job {
         Job::Check => {}
         Job::Update(apps, reopen) => {

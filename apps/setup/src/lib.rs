@@ -23,7 +23,7 @@ mod update;
 
 pub use catalogue::{Catalogue, Component, Feature, FeatureKind, CATALOGUE_FORMAT, CORE};
 pub use check::Finding;
-pub use engine::{Broken, Installed, Phase, Progress, Report, Setup, LAUNCHER, LOGO_FILE};
+pub use engine::{Broken, Installed, Phase, Progress, Report, Setup, LAUNCHER, LOGO_FILE, RENAMED};
 pub use error::SetupError;
 pub use host::{FakeHost, Host, RegValue};
 pub use plan::{human_size, Action, Op, Paths, Plan, Source, Unit};

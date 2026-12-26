@@ -97,6 +97,7 @@ pub const MB_YESNO: u32 = 0x0004;
 pub const MB_ICONERROR: u32 = 0x0010;
 pub const MB_ICONWARNING: u32 = 0x0030;
 pub const MB_ICONQUESTION: u32 = 0x0020;
+pub const MB_DEFBUTTON2: u32 = 0x0100;
 pub const IDYES: i32 = 6;
 
 pub const SRCCOPY: u32 = 0x00CC_0020;

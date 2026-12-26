@@ -2,6 +2,6 @@
   "id": "explorer",
   "name": "Explorer",
   "depends": [],
-  "exe": "explorer/explorer.exe",
+  "exe": "explorer/explorer-app.exe",
   "features": []
 }
