@@ -17,6 +17,16 @@ pub const LAUNCHER: &str = "bin/launch.exe";
 /// The app logo beside the launcher, used by its Start menu shortcut.
 pub const LOGO_FILE: &str = "logo.ico";
 
+/// Programs that were named like a program of Windows, and their names now, as
+/// `(before, now)` payload paths. Installs made before still say the old name
+/// in `launch.json`, and going back to an older version needs it again.
+pub const RENAMED: [(&str, &str); 4] = [
+    ("calculator/calculator.exe", "calculator/calculator-app.exe"),
+    ("explorer/explorer.exe", "explorer/explorer-app.exe"),
+    ("notepad/notepad.exe", "notepad/notepad-app.exe"),
+    ("widgets/widgets.exe", "widgets/widgets-app.exe"),
+];
+
 /// One journalled unit on this machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
@@ -138,6 +148,79 @@ impl<H: Host, R: Releases> Setup<H, R> {
             .collect())
     }
 
+    /// The `launch.json` a renamed app must have now, for the release that is
+    /// active. `None` for every other unit.
+    fn launch_config(&self, name: &str, journal: &Journal) -> Option<(PathBuf, String)> {
+        let app = self.paths.app_root(name);
+        let path = app.join("launch.json");
+        let installed = journal.actions().into_iter().find_map(|a| match a {
+            Action::WriteFile {
+                path: written,
+                source: Source::Text(text),
+                ..
+            } if written == path => Some(text),
+            _ => None,
+        })?;
+        let value: serde_json::Value = serde_json::from_str(&installed).ok()?;
+        let exe = value["exe"].as_str()?;
+        let other = RENAMED.iter().find_map(|&(before, now)| match exe {
+            e if e == before => Some(now),
+            e if e == now => Some(before),
+            _ => None,
+        })?;
+        // A release that can't be read is for the Updater's check to report.
+        let in_release = |wanted: &str| {
+            let pointer = self.host.read(&app.join("current.json")).ok()?;
+            let release = release_of(&pointer)?;
+            let file = app.join("releases").join(release).join("release.json");
+            let (_, info) = self.release_at(&file, name).ok()?;
+            Some(info.files.iter().any(|f| f.path == wanted))
+        };
+        let config = if in_release(exe) == Some(false) && in_release(other) == Some(true) {
+            serde_json::json!({ "exe": other }).to_string()
+        } else {
+            installed
+        };
+        Some((path, config))
+    }
+
+    /// Makes `launch.json` name the program of the active release, after an
+    /// update or going back renamed it. Shortcuts and startup entries point at
+    /// `launch.exe`, so they keep working. `true` when it was written.
+    pub fn relink(&mut self, name: &str) -> Result<bool, SetupError> {
+        let journals = self.journals()?;
+        let Some(journal) = journals
+            .get(name)
+            .filter(|j| j.committed && j.removing.is_none())
+        else {
+            return Ok(false);
+        };
+        let Some((path, config)) = self.launch_config(name, journal) else {
+            return Ok(false);
+        };
+        match self.host.read(&path) {
+            Ok(bytes) if bytes == config.as_bytes() => return Ok(false),
+            Ok(_) => self.host.remove_file(&path).map_err(|e| io_err(&path, e))?,
+            Err(_) => {}
+        }
+        self.host
+            .write_new(&path, config.as_bytes())
+            .map_err(|e| io_err(&path, e))?;
+        Ok(true)
+    }
+
+    /// [`Setup::relink`] for every installed app, for those an older Updates
+    /// window switched. Returns the ones it changed.
+    pub fn relink_all(&mut self) -> Result<Vec<String>, SetupError> {
+        let mut changed = Vec::new();
+        for name in self.journals()?.into_keys() {
+            if !name.contains('.') && self.relink(&name)? {
+                changed.push(name);
+            }
+        }
+        Ok(changed)
+    }
+
     pub(crate) fn committed(&self) -> Result<BTreeMap<String, Journal>, SetupError> {
         let journals = self.journals()?;
         let pending: Vec<String> = journals
@@ -190,11 +273,8 @@ impl<H: Host, R: Releases> Setup<H, R> {
             .host
             .read(&app.join("current.json"))
             .map_err(|e| io_err(&app.join("current.json"), e))?;
-        let release = serde_json::from_slice::<serde_json::Value>(&pointer)
-            .ok()
-            .and_then(|v| v["release"].as_str().map(str::to_owned))
-            .filter(|r| r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()))
-            .ok_or_else(|| SetupError::NotInstalled(CORE.to_owned()))?;
+        let release =
+            release_of(&pointer).ok_or_else(|| SetupError::NotInstalled(CORE.to_owned()))?;
         let dir = app.join("releases").join(release);
         self.catalogue_at(&dir.join("release.json"), &dir.join("payload"))
     }
@@ -690,6 +770,8 @@ impl<H: Host, R: Releases> Setup<H, R> {
         for (name, j) in self.committed()? {
             let app = self.paths.app_root(&name);
             let feature = name.contains('.');
+            // A renamed program: what it must say depends on the active release.
+            let renamed = self.launch_config(&name, &j);
             let mut problems: Vec<String> = j
                 .intents
                 .iter()
@@ -698,6 +780,11 @@ impl<H: Host, R: Releases> Setup<H, R> {
                     _ => None,
                 })
                 .filter(|a| {
+                    if let (Some((config, _)), Action::WriteFile { path, .. }) = (&renamed, a) {
+                        if path == config {
+                            return false;
+                        }
+                    }
                     // Release files and the pointer belong to the Updater after install.
                     feature
                         || !matches!(a, Action::WriteFile { path, .. }
@@ -705,6 +792,11 @@ impl<H: Host, R: Releases> Setup<H, R> {
                 })
                 .filter_map(|a| self.present_problem(a))
                 .collect();
+            if let Some((path, config)) = &renamed {
+                if self.host.read(path).ok().as_deref() != Some(config.as_bytes()) {
+                    problems.push(format!("{} names another program", path.display()));
+                }
+            }
             if !feature {
                 if let Err(e) = self.releases.inspect(&app, &name) {
                     problems.push(format!("Updater check failed: {e}"));
@@ -1218,6 +1310,14 @@ impl<H: Host, R: Releases> Setup<H, R> {
         };
         (!ok).then(|| format!("still present after removal: {action:?}"))
     }
+}
+
+/// The release id in a `current.json`.
+fn release_of(pointer: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(pointer)
+        .ok()
+        .and_then(|v| v["release"].as_str().map(str::to_owned))
+        .filter(|r| r.len() == 64 && r.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Setup's and the Updater's own names in an app folder (see the

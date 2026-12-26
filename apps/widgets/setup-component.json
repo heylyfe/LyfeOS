@@ -2,7 +2,7 @@
   "id": "widgets",
   "name": "Widgets",
   "depends": [],
-  "exe": "widgets/widgets.exe",
+  "exe": "widgets/widgets-app.exe",
   "features": [
     {
       "id": "startup",

@@ -7,7 +7,7 @@ fn daily_app_fragments_are_independent_per_user_components() {
             include_str!("../../calculator/setup-component.json"),
             "calculator",
             "Calculator",
-            "calculator/calculator.exe",
+            "calculator/calculator-app.exe",
         ),
         (
             include_str!("../../clock/setup-component.json"),

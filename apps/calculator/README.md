@@ -11,7 +11,7 @@ cargo build --locked --release --manifest-path apps/calculator/Cargo.toml
 .\apps\calculator\target\release\calculator.exe
 ```
 
-`setup-component.json` installs `calculator.exe` as the independent per-user `calculator` component with no optional shell features.
+`setup-component.json` installs it as `calculator-app.exe` (Windows has a `calculator.exe`), as the independent per-user `calculator` component with no optional shell features.
 
 ## Sums page
 

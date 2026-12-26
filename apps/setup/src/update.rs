@@ -85,27 +85,36 @@ impl<H: Host, R: Releases> Setup<H, R> {
     }
 
     /// Updates one installed app from `media` through the Updater.
-    pub fn update_app(&self, id: &str, media: &Path) -> Result<String, SetupError> {
-        self.switch_app(id, |root| self.releases.update(root, id, &media.join(id)))
+    pub fn update_app(&mut self, id: &str, media: &Path) -> Result<String, SetupError> {
+        let root = self.paths.app_root(id);
+        self.check_installed(id)?;
+        let switched = self.releases.update(&root, id, &media.join(id));
+        self.switched(id, switched)
     }
 
     /// Goes back to the version an app had before its last update.
-    pub fn go_back(&self, id: &str) -> Result<String, SetupError> {
-        self.switch_app(id, |root| self.releases.go_back(root, id))
+    pub fn go_back(&mut self, id: &str) -> Result<String, SetupError> {
+        let root = self.paths.app_root(id);
+        self.check_installed(id)?;
+        let switched = self.releases.go_back(&root, id);
+        self.switched(id, switched)
     }
 
-    fn switch_app(
-        &self,
-        id: &str,
-        switch: impl FnOnce(&Path) -> Result<String, String>,
-    ) -> Result<String, SetupError> {
+    fn check_installed(&self, id: &str) -> Result<(), SetupError> {
         if !self.committed()?.contains_key(id) || id.contains('.') {
             return Err(SetupError::NotInstalled(id.to_owned()));
         }
-        switch(&self.paths.app_root(id)).map_err(|message| SetupError::Release {
+        Ok(())
+    }
+
+    fn switched(&mut self, id: &str, result: Result<String, String>) -> Result<String, SetupError> {
+        let version = result.map_err(|message| SetupError::Release {
             component: id.to_owned(),
             message,
-        })
+        })?;
+        // The new version may have given its program another name.
+        self.relink(id)?;
+        Ok(version)
     }
 }
 

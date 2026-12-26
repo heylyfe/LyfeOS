@@ -93,9 +93,13 @@ foreach ($app in $apps) {
     # Preview's window is optional in its crate, and it reads files in a second, sandboxed program.
     $features = if ($id -eq "preview") { @("--features", "ui") } else { @() }
     Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "$crate/Cargo.toml") @features
+    $component = Get-Content -Raw (Join-Path $repo "$crate/setup-component.json")
     $dir = Join-Path $payloads "$id/$id"
     New-Item -ItemType Directory -Force $dir | Out-Null
-    Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir "$id.exe")
+    # The component says the installed name: <id>.exe, or <id>-app.exe where
+    # Windows has a program called <id>.exe.
+    $name = Split-Path -Leaf ($component | ConvertFrom-Json).exe
+    Copy-Item (Join-Path $release "$exe.exe") (Join-Path $dir $name)
     if ($id -eq "preview") { Copy-Item (Join-Path $release "preview-worker.exe") $dir }
     # Agents start the first at each event; the second shows the cards.
     if ($id -eq "workspaces") { Copy-Item (Join-Path $release "workspaces-hook.exe"), (Join-Path $release "workspaces-cards.exe") $dir }
@@ -108,7 +112,7 @@ foreach ($app in $apps) {
         Invoke-Cargo build --locked --release --manifest-path (Join-Path $repo "apps/automation/Cargo.toml") --bin automation-worker
         Copy-Item (Join-Path $release "automation-worker.exe") $dir
     }
-    $components += Get-Content -Raw (Join-Path $repo "$crate/setup-component.json")
+    $components += $component
 }
 
 Write-Host "Building setup"
@@ -118,6 +122,12 @@ $bin = Join-Path $payloads "setup/bin"
 New-Item -ItemType Directory -Force $bin | Out-Null
 Copy-Item (Join-Path $release "setup.exe"), (Join-Path $release "launch.exe") $bin
 Write-Utf8 (Join-Path $payloads "setup/catalogue.json") ('{"format":"lyfeos-catalogue-v1","components":[' + ($components -join ",") + "]}")
+
+# No program of ours may be named like a program of Windows (setup.exe excepted:
+# every installer is called that).
+$windows = Get-Content (Join-Path $repo "apps/setup/windows-exe-names.txt") | Where-Object { $_ -notlike "#*" }
+$clashes = @(Get-ChildItem $payloads -Recurse -Filter *.exe | Where-Object { $_.Name -ne "setup.exe" -and $windows -contains $_.Name })
+if ($clashes) { throw "Named like programs of Windows: $($clashes.Name -join ', ')" }
 
 foreach ($id in @("setup") + @($apps | ForEach-Object { $_[0] })) {
     Invoke-Cargo run --locked --release --manifest-path $packManifest '--' add $Key $pack $id $Version (Join-Path $payloads $id)

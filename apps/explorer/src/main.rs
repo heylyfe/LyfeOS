@@ -434,6 +434,8 @@ fn journal_entry_from_committed(c: &fileops::Committed, is_move: bool) -> Journa
 /// messages and would otherwise re-enter the locked WndProc).
 enum PendingOp {
     Delete(Vec<PathBuf>),
+    /// Delete without the Recycle Bin (Shift+Delete).
+    DeleteForever(Vec<PathBuf>),
     Copy(Vec<PathBuf>, PathBuf),
     Move(Vec<PathBuf>, PathBuf),
     NewFolder(PathBuf),
@@ -452,6 +454,7 @@ const M_RENAME: usize = 6;
 const M_DELETE: usize = 7;
 const M_NEW: usize = 8;
 const M_REFRESH: usize = 9;
+const M_DELETE_FOREVER: usize = 10;
 
 #[derive(Clone, Default)]
 struct MenuCtx {
@@ -464,6 +467,7 @@ impl PendingOp {
     fn describe(&self) -> String {
         match self {
             PendingOp::Delete(v) => format!("Send {} item(s) to the Recycle Bin?", v.len()),
+            PendingOp::DeleteForever(v) => permanent_question(v),
             PendingOp::Copy(v, d) => format!("Copy {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::Move(v, d) => format!("Move {} item(s) to '{}'?", v.len(), d.display()),
             PendingOp::NewFolder(d) => format!("Create a new folder in '{}'?", d.display()),
@@ -474,6 +478,41 @@ impl PendingOp {
             PendingOp::Undo => "Undo the last operation?".to_string(),
             PendingOp::Help => "Explorer help".to_string(),
         }
+    }
+}
+
+/// Names listed in the question before "and N more".
+const NAMED: usize = 10;
+
+fn permanent_question(paths: &[PathBuf]) -> String {
+    let name = |p: &PathBuf| {
+        p.file_name()
+            .unwrap_or(p.as_os_str())
+            .to_string_lossy()
+            .into_owned()
+    };
+    let what = match paths {
+        [one] => format!("Permanently delete '{}'?", name(one)),
+        _ => {
+            let mut list: Vec<String> = paths.iter().take(NAMED).map(name).collect();
+            if paths.len() > NAMED {
+                list.push(format!("and {} more", paths.len() - NAMED));
+            }
+            format!(
+                "Permanently delete these {} items?\n\n{}",
+                paths.len(),
+                list.join("\n")
+            )
+        }
+    };
+    format!("{what}\n\nFolders are deleted with everything in them. This cannot be undone.")
+}
+
+fn delete_op(paths: Vec<PathBuf>, permanent: bool) -> PendingOp {
+    if permanent {
+        PendingOp::DeleteForever(paths)
+    } else {
+        PendingOp::Delete(paths)
     }
 }
 
@@ -2405,6 +2444,7 @@ impl App {
             M_PASTE => self.clipboard_paste(),
             M_RENAME => self.rename_selected(),
             M_DELETE => self.delete_selected(),
+            M_DELETE_FOREVER => self.delete_selection(true),
             M_NEW => self.new_folder(),
             M_REFRESH => {
                 let (tab, pane) = (self.active_tab, self.tab().active);
@@ -2530,14 +2570,21 @@ impl App {
             .collect()
     }
 
-    /// Queues a Recycle Bin operation. The confirmation and shell call run in
-    /// the message loop, outside the App lock (they pump messages).
+    /// The Delete key, button and menu entry: the Recycle Bin, or with Shift
+    /// held a permanent delete, as in Windows.
     fn delete_selected(&mut self) {
+        let shift = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
+        self.delete_selection(shift);
+    }
+
+    /// Queues the delete. The confirmation and shell call run in the message
+    /// loop, outside the App lock (they pump messages).
+    fn delete_selection(&mut self, permanent: bool) {
         let paths = self.selected_paths();
         if paths.is_empty() {
             return;
         }
-        self.pending = Some(PendingOp::Delete(paths));
+        self.pending = Some(delete_op(paths, permanent));
     }
 
     fn transfer(&mut self, copy: bool) {
@@ -4758,6 +4805,11 @@ fn show_context_menu(hwnd: HWND, ctx: &MenuCtx) -> usize {
         if ctx.has_sel {
             add(MF_STRING, M_RENAME, "Rename");
             add(MF_STRING, M_DELETE, "Delete");
+            add(
+                MF_STRING,
+                M_DELETE_FOREVER,
+                "Delete permanently\tShift+Delete",
+            );
         }
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, M_NEW, "New folder");
@@ -4794,7 +4846,8 @@ fn show_help(hwnd: HWND) {
          F2                rename\n\
          F3 / F4           preview / view mode\n\
          F5 / F6           copy / move to other pane\n\
-         F7 / Delete       new folder / Recycle Bin\n\n\
+         F7 / Delete       new folder / Recycle Bin\n\
+         Shift+Delete      delete permanently\n\n\
          Preview, dual pane and treemap are optional toggles.\n\
          Administrator storage mode is not implemented.",
     );
@@ -4802,19 +4855,28 @@ fn show_help(hwnd: HWND) {
     unsafe { MessageBoxW(hwnd, text.as_ptr(), caption.as_ptr(), MB_OK) };
 }
 
-fn confirm(hwnd: HWND, text: &str) -> bool {
-    let m = wide(text);
+fn confirm(hwnd: HWND, op: &PendingOp) -> bool {
+    let m = wide(&op.describe());
     let c = wide("Explorer");
-    (unsafe { MessageBoxW(hwnd, m.as_ptr(), c.as_ptr(), MB_YESNO | MB_ICONWARNING) }) == IDYES
+    let mut flags = MB_YESNO | MB_ICONWARNING;
+    // Enter must not destroy anything for good.
+    if matches!(op, PendingOp::DeleteForever(_)) {
+        flags |= MB_DEFBUTTON2;
+    }
+    (unsafe { MessageBoxW(hwnd, m.as_ptr(), c.as_ptr(), flags) }) == IDYES
 }
 
-fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
-    let (func, paths, to, flags) = match op {
+/// What the shell is asked to do: function, sources, destination and flags.
+/// `None` for operations that are not the shell's.
+fn shell_params(op: &PendingOp) -> Option<(u32, &[PathBuf], Option<&Path>, u16)> {
+    Some(match op {
         PendingOp::Help
         | PendingOp::NewFolder(_)
         | PendingOp::Rename(_, _)
         | PendingOp::Open(_)
-        | PendingOp::Undo => return (0, false),
+        | PendingOp::Undo => return None,
+        // Without FOF_ALLOWUNDO nothing goes to the Recycle Bin.
+        PendingOp::DeleteForever(v) => (FO_DELETE, v.as_slice(), None, FOF_NOCONFIRMATION),
         PendingOp::Delete(v) => (
             FO_DELETE,
             v.as_slice(),
@@ -4823,8 +4885,14 @@ fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
         ),
         PendingOp::Copy(v, d) => (FO_COPY, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
         PendingOp::Move(v, d) => (FO_MOVE, v.as_slice(), Some(d.as_path()), FOF_ALLOWUNDO),
-    };
-    shell_op_raw(hwnd, func, paths, to, flags)
+    })
+}
+
+fn shell_op_ui(hwnd: HWND, op: &PendingOp) -> (i32, bool) {
+    match shell_params(op) {
+        Some((func, paths, to, flags)) => shell_op_raw(hwnd, func, paths, to, flags),
+        None => (0, false),
+    }
 }
 
 /// Reads the dropped paths from an HDROP and frees it. The drop point is in
@@ -5187,8 +5255,12 @@ fn run_pending(hwnd: HWND) {
             }
             _ => {}
         }
-        let desc = op.describe();
-        if !confirm(hwnd, &desc) {
+        let desc = match &op {
+            // The status bar is one line; the question is not.
+            PendingOp::DeleteForever(v) => format!("permanently delete {} item(s)", v.len()),
+            _ => op.describe(),
+        };
+        if !confirm(hwnd, &op) {
             set_status_and_reload(hwnd, "Operation cancelled".to_string());
             continue;
         }
@@ -6851,5 +6923,76 @@ mod datasafety_tests {
         assert!(!wait_for_job(&never, std::time::Duration::from_millis(120)));
         let elapsed = t0.elapsed().as_millis();
         assert!(elapsed >= 100 && elapsed < 1000, "elapsed {elapsed} ms");
+    }
+}
+
+#[cfg(test)]
+mod permanent_delete_tests {
+    use super::*;
+
+    const SILENT: u16 = FOF_SILENT | FOF_NOERRORUI | FOF_NOCONFIRMATION;
+
+    fn fixture(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("explorer-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_shift_makes_a_delete_permanent() {
+        let paths = vec![PathBuf::from(r"C:\a\one.txt")];
+        assert!(matches!(delete_op(paths.clone(), false), PendingOp::Delete(_)));
+        assert!(matches!(delete_op(paths, true), PendingOp::DeleteForever(_)));
+    }
+
+    #[test]
+    fn a_permanent_delete_never_goes_to_the_recycle_bin() {
+        let paths = vec![PathBuf::from(r"C:\a\one.txt")];
+        let (func, _, _, flags) = shell_params(&delete_op(paths.clone(), true)).unwrap();
+        assert_eq!(func, FO_DELETE);
+        assert_eq!(flags & FOF_ALLOWUNDO, 0);
+        // Explorer asks itself, so Windows must not ask a second time.
+        assert_ne!(flags & FOF_NOCONFIRMATION, 0);
+        let (_, _, _, flags) = shell_params(&delete_op(paths, false)).unwrap();
+        assert_ne!(flags & FOF_ALLOWUNDO, 0);
+    }
+
+    #[test]
+    fn the_question_names_the_items_and_says_there_is_no_way_back() {
+        let one = delete_op(vec![PathBuf::from(r"C:\a\one.txt")], true).describe();
+        assert!(one.contains("one.txt") && one.contains("cannot be undone"), "{one}");
+        let many = (0..14).map(|i| PathBuf::from(format!(r"C:\a\file{i}.txt"))).collect();
+        let many = delete_op(many, true).describe();
+        assert!(many.contains("14 items") && many.contains("file0.txt"), "{many}");
+        assert!(many.contains("file9.txt") && !many.contains("file10.txt"), "{many}");
+        assert!(many.contains("and 4 more") && many.contains("cannot be undone"), "{many}");
+    }
+
+    #[test]
+    fn deletes_files_and_folders_but_not_what_a_junction_points_at() {
+        let _ = unsafe { CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED) };
+        let root = fixture("forever");
+        let outside = root.join("outside");
+        let folder = root.join("folder");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        std::fs::write(folder.join("inner").join("x.txt"), b"x").unwrap();
+        std::fs::write(root.join("file.txt"), b"x").unwrap();
+        let linked = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(folder.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(linked.status.success(), "{linked:?}");
+        let op = delete_op(vec![root.join("file.txt"), folder.clone()], true);
+        let (func, paths, to, flags) = shell_params(&op).unwrap();
+        assert_eq!(shell_op_raw(0, func, paths, to, flags | SILENT), (0, false));
+        assert!(!root.join("file.txt").exists() && !folder.exists());
+        assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&root);
+        unsafe { CoUninitialize() };
     }
 }

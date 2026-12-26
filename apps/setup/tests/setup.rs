@@ -1390,3 +1390,121 @@ fn update_from_a_pack_goes_through_the_real_updater() {
     // And the update can be had again.
     assert_eq!(real.update(&app, "explorer", &pack).unwrap(), "2.0.0");
 }
+
+const OLD_EXPLORER: &str = "explorer/explorer.exe";
+const NEW_EXPLORER: &str = "explorer/explorer-app.exe";
+
+fn explorer_catalogue(exe: &str) -> String {
+    CATALOGUE.replace("bin/explorer.exe", exe)
+}
+
+/// Explorer as installed before its program was renamed, with its shortcut and
+/// startup entry, then switched to the renamed release the way the Updater does
+/// it: a new release folder and pointer, `launch.json` left as it was.
+fn installed_before_the_rename() -> (Setup<FakeHost, TestReleases>, Catalogue, String) {
+    let (mut setup, _, key) = fixture_with_key();
+    let files = |app: &str, files: Vec<(&str, Vec<u8>)>, host: &mut FakeHost| {
+        host.remove_tree(&bundle().join(app)).unwrap();
+        add_release(host, &key, app, files);
+    };
+    let text = explorer_catalogue(OLD_EXPLORER);
+    files(
+        "setup",
+        vec![
+            ("bin/launch.exe", b"launcher".to_vec()),
+            ("bin/setup.exe", b"setup".to_vec()),
+            ("catalogue.json", text.into_bytes()),
+        ],
+        &mut setup.host,
+    );
+    files(
+        "explorer",
+        vec![(OLD_EXPLORER, b"old".to_vec())],
+        &mut setup.host,
+    );
+    let catalogue = setup.load_catalogue(&bundle()).unwrap();
+    assert!(install(&mut setup, &catalogue, &["explorer"]).ok());
+    let plan = setup
+        .plan_features(&catalogue, "explorer", &["startup"], &[])
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+
+    let renamed = envelope_v(
+        &key,
+        "explorer",
+        "1.1.0",
+        &[(NEW_EXPLORER, b"new".to_vec())],
+    );
+    let release = setup
+        .releases
+        .verify(&renamed, "explorer")
+        .unwrap()
+        .release_id;
+    (setup, catalogue, {
+        String::from_utf8(renamed).unwrap() + "\n" + &release
+    })
+}
+
+fn switch_to(setup: &mut Setup<FakeHost, TestReleases>, renamed: &str) {
+    let (envelope, release) = renamed.split_once('\n').unwrap();
+    let app = paths().app_root("explorer");
+    let dir = app.join("releases").join(release);
+    setup
+        .host
+        .write_new(&dir.join("release.json"), envelope.as_bytes())
+        .unwrap();
+    setup
+        .host
+        .write_new(&dir.join("payload").join(NEW_EXPLORER), b"new")
+        .unwrap();
+    let pointer = format!(r#"{{"format":"app-current-v1","release":"{release}"}}"#);
+    setup.host.remove_file(&app.join("current.json")).unwrap();
+    setup
+        .host
+        .write_new(&app.join("current.json"), pointer.as_bytes())
+        .unwrap();
+}
+
+#[test]
+fn a_renamed_program_is_followed_and_shortcuts_keep_working() {
+    let (mut setup, _, renamed) = installed_before_the_rename();
+    let app = paths().app_root("explorer");
+    let config = app.join("launch.json");
+    let registry = setup.host.registry.clone();
+    let shortcut = paths().start_menu.join("Explorer.lnk");
+    let target = setup.host.files[&shortcut].clone();
+    // Nothing to do while the old release is the active one.
+    assert_eq!(setup.relink_all().unwrap(), Vec::<String>::new());
+
+    switch_to(&mut setup, &renamed);
+    // Before the repair the checker says so.
+    assert!(setup.verify().unwrap().iter().any(|b| b.name == "explorer"));
+    assert_eq!(setup.relink_all().unwrap(), ["explorer"]);
+    assert_eq!(
+        setup.host.files[&config],
+        format!(r#"{{"exe":"{NEW_EXPLORER}"}}"#).into_bytes()
+    );
+    assert_eq!(setup.verify().unwrap(), vec![]);
+    assert_eq!(setup.relink_all().unwrap(), Vec::<String>::new());
+    // Both point at launch.exe, which did not move.
+    assert_eq!(setup.host.registry, registry);
+    assert_eq!(setup.host.files[&shortcut], target);
+
+    // A journal from before the rename still removes everything.
+    let catalogue = setup.load_catalogue(&bundle()).unwrap();
+    let plan = setup
+        .plan_uninstall(&catalogue, &["explorer", "storage", "setup"], false)
+        .unwrap();
+    assert!(setup.apply(&plan, &plan.hash()).unwrap().ok());
+    assert!(!setup.host.exists(&app));
+}
+
+#[test]
+fn a_lost_launch_json_of_a_renamed_program_is_written_again() {
+    let (mut setup, _, renamed) = installed_before_the_rename();
+    switch_to(&mut setup, &renamed);
+    let config = paths().app_root("explorer").join("launch.json");
+    setup.host.remove_file(&config).unwrap();
+    assert_eq!(setup.relink_all().unwrap(), ["explorer"]);
+    assert!(setup.host.exists(&config));
+}
