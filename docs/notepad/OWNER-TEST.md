@@ -413,6 +413,20 @@ above.
 7. With Narrator on, move by character and line. Expected: it reads the text
    and says it is an edit field.
 
+## Test 16: Tabs
+
+1. Open three text files. Press **Ctrl+T**, **Ctrl+Tab**, **Ctrl+Shift+Tab**,
+   **Ctrl+1**, **Ctrl+9** and **Ctrl+W**. Expected: each does what it does in
+   Windows Notepad.
+2. Type in one tab. Expected: a dot on that tab. Drag it to the front, close the
+   window and start again. Expected: same tabs, same order, the text is there.
+3. Rest the pointer on a tab. Expected: the full path.
+4. Close tabs with the cross and with the middle button; double-click the empty
+   strip. Expected: an unsaved tab asks first.
+5. With Narrator on, move through the tabs. Expected: it reads each name, says
+   which is selected and which are unsaved, and choosing one switches to it.
+6. At 150% display scaling, and with a contrast theme, the strip stays readable.
+
 ## Test 15: Board
 
 1. Open a `TODO.md` with a few `- [ ]` lines and press **Ctrl+Shift+B**.

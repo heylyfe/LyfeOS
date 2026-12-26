@@ -36,6 +36,7 @@ mod graph;
 mod palette;
 mod settings;
 pub mod single;
+mod tabs;
 mod typing;
 
 use crate::editor::App;
@@ -63,6 +64,11 @@ type LRESULT = isize;
 type COLORREF = u32;
 
 const WM_DESTROY: u32 = 0x0002;
+const WM_NOTIFY: u32 = 0x004E;
+const WM_DRAWITEM: u32 = 0x002B;
+const WM_LBUTTONDBLCLK: u32 = 0x0203;
+const CS_DBLCLKS: u32 = 0x0008;
+const WS_CLIPCHILDREN: u32 = 0x0200_0000;
 const WM_SIZE: u32 = 0x0005;
 const WM_SETFOCUS: u32 = 0x0007;
 const WM_CLOSE: u32 = 0x0010;
@@ -112,6 +118,8 @@ const VK_F: i32 = 0x46;
 const VK_H: i32 = 0x48;
 const VK_W: i32 = 0x57;
 const VK_F3: i32 = 0x72;
+const VK_1: WPARAM = 0x31;
+const VK_9: WPARAM = 0x39;
 const VK_B: i32 = 0x42;
 const VK_G: i32 = 0x47;
 const VK_O: i32 = 0x4F;
@@ -293,6 +301,7 @@ struct UiState {
     instance: HINSTANCE,
     edit: HWND,
     shown: typing::Shown,
+    strip: tabs::Strip,
     status: HWND,
     palette: palette::PalettePanel,
     find: find::FindPanel,
@@ -357,6 +366,8 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         CreateSolidBrush(colorref(Theme::by_name(syntax_theme_name).background()));
     let class_name = wide(single::CLASS);
     let mut class: WNDCLASSW = std::mem::zeroed();
+    // Double-clicking the empty end of the tab strip opens a tab.
+    class.style = CS_DBLCLKS;
     class.lpfnWndProc = Some(window_proc);
     class.hInstance = instance;
     class.hbrBackground = background;
@@ -376,7 +387,7 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         0,
         class_name.as_ptr(),
         title.as_ptr(),
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
         0x8000_0000u32 as i32,
         0x8000_0000u32 as i32,
         900,
@@ -400,12 +411,14 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
         .unwrap_or(settings.wrap);
     let edit = create_edit(hwnd, instance, edit_wrap);
     let status = create_status(hwnd, instance);
+    let strip = tabs::create(hwnd as _);
     let palette = palette::PalettePanel::new(hwnd, instance);
     let state = Box::new(UiState {
         app: app as *mut App,
         instance,
         edit,
         shown: Default::default(),
+        strip,
         status,
         palette,
         find: find::FindPanel::new(),
@@ -486,6 +499,8 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
             && GetKeyState(VK_MENU) >= 0
             && (msg.wParam == VK_S as usize
                 || msg.wParam == VK_TAB as usize
+                || msg.wParam == VK_N as usize
+                || (VK_1..=VK_9).contains(&msg.wParam)
                 || (msg.wParam == VK_B as usize && GetKeyState(VK_SHIFT) < 0)
                 || msg.wParam == VK_G as usize
                 || msg.wParam == VK_O as usize
@@ -498,7 +513,6 @@ unsafe fn run_window(app: &mut App) -> Result<(), FrontendError> {
                 || msg.wParam == VK_OEM_COMMA as usize
                 || (in_text
                     && (msg.wParam == VK_A as usize
-                        || msg.wParam == VK_N as usize
                         || msg.wParam == VK_Y as usize
                         || msg.wParam == VK_Z as usize
                         || (msg.wParam == VK_V as usize && !typing::clipboard_has_text()))));
@@ -615,6 +629,7 @@ unsafe fn refresh(hwnd: HWND) {
     }
     ensure_font(hwnd, state);
     typing::render(state, id);
+    tabs::sync(hwnd as _, state);
     let status = match app.status_line(id) {
         Ok(s) => s,
         Err(_) => return,
@@ -624,18 +639,7 @@ unsafe fn refresh(hwnd: HWND) {
         .as_ref()
         .map(|message| format!(" | {message}"))
         .unwrap_or_else(|| " | Ctrl+Shift+P: all commands".to_string());
-    let tabs = app.tabs();
-    let title = if tabs.len() > 1 {
-        let index = tabs.iter().position(|tab| tab.id == id).unwrap_or(0);
-        format!(
-            "{} ({} of {}) - Notepad",
-            status.title,
-            index + 1,
-            tabs.len()
-        )
-    } else {
-        format!("{} - Notepad", status.title)
-    };
+    let title = format!("{} - Notepad", status.title);
     if title != state.title {
         SendMessageW(hwnd, WM_SETTEXT, 0, wide(&title).as_ptr() as LPARAM);
         state.title = title;
@@ -672,13 +676,15 @@ unsafe fn layout(hwnd: HWND, state: &UiState) {
     GetClientRect(hwnd, &mut rect);
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let palette_height = palette::layout(state, width, height - STATUS_HEIGHT);
+    tabs::place(hwnd as _, state);
+    let top = tabs::height(hwnd as _);
+    let palette_height = palette::layout(state, top, width, height - top - STATUS_HEIGHT);
     MoveWindow(
         state.edit,
         0,
-        palette_height,
+        top + palette_height,
         width,
-        (height - palette_height - STATUS_HEIGHT).max(1),
+        (height - top - palette_height - STATUS_HEIGHT).max(1),
         1,
     );
     MoveWindow(
@@ -802,6 +808,10 @@ unsafe fn apply_settings(hwnd: HWND, settings: NotepadSettings) {
         DeleteObject(old_edit_brush);
     }
     InvalidateRect(hwnd, std::ptr::null(), 1);
+    // Children are not redrawn with their parent.
+    InvalidateRect(state.edit, std::ptr::null(), 1);
+    InvalidateRect(state.status, std::ptr::null(), 1);
+    tabs::repaint(state);
     refresh(hwnd);
 }
 
@@ -893,7 +903,11 @@ unsafe fn run_command(hwnd: HWND, state: &mut UiState, command: CommandId) {
     match command {
         CommandId::Find => find::show(hwnd, state, false),
         CommandId::Replace => find::show(hwnd, state, true),
-        CommandId::CloseTab => typing::close_tab(hwnd, state),
+        CommandId::CloseTab => {
+            if let Some(id) = (*state.app).active_tab_id() {
+                typing::close_tab(hwnd, state, id);
+            }
+        }
         CommandId::OpenFile => typing::open(hwnd, state),
         _ => {}
     }
@@ -940,8 +954,39 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
+        WM_NOTIFY => {
+            if let Some(state) = state_of(hwnd) {
+                tabs::notify(hwnd as _, state, lparam);
+            }
+            0
+        }
+        WM_DRAWITEM => {
+            let item = &*(lparam as *const windows_sys::Win32::UI::Controls::DRAWITEMSTRUCT);
+            match state_of(hwnd) {
+                Some(state) if std::ptr::eq(item.hwndItem, state.strip.plus) => {
+                    tabs::draw_plus(state, item);
+                    1
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            }
+        }
+        WM_LBUTTONDBLCLK => {
+            let y = i32::from((lparam >> 16) as i16);
+            if let Some(state) = state_of(hwnd).filter(|_| y < tabs::height(hwnd as _)) {
+                tabs::switch(hwnd as _, state, |app| {
+                    app.new_tab();
+                });
+            }
+            0
+        }
         WM_COMMAND => {
             if let Some(state) = state_of(hwnd) {
+                if std::ptr::eq(lparam as HWND, state.strip.plus) {
+                    tabs::switch(hwnd as _, state, |app| {
+                        app.new_tab();
+                    });
+                    return 0;
+                }
                 if lparam as HWND == state.edit {
                     if (wparam >> 16) == EN_CHANGE {
                         state.shown.changed();
@@ -1000,10 +1045,18 @@ unsafe extern "system" fn window_proc(
                     typing::select_all(state.edit);
                 }
                 0
-            } else if ctrl && wparam == VK_N as usize {
+            } else if ctrl && (wparam == VK_N as usize || (!shift && wparam == VK_T as usize)) {
                 if let Some(state) = state_of(hwnd) {
-                    (*state.app).new_tab();
-                    refresh(hwnd);
+                    tabs::switch(hwnd as _, state, |app| {
+                        app.new_tab();
+                    });
+                }
+                0
+            } else if ctrl && (VK_1..=VK_9).contains(&wparam) {
+                if let Some(state) = state_of(hwnd) {
+                    tabs::switch(hwnd as _, state, |app| {
+                        app.activate_number(wparam - VK_1 + 1)
+                    });
                 }
                 0
             } else if ctrl && (wparam == VK_Z as usize || wparam == VK_Y as usize) {
@@ -1024,8 +1077,13 @@ unsafe extern "system" fn window_proc(
                 0
             } else if ctrl && wparam == VK_TAB as usize {
                 if let Some(state) = state_of(hwnd) {
-                    (*state.app).cycle_tab();
-                    refresh(hwnd);
+                    tabs::switch(hwnd as _, state, |app| {
+                        if shift {
+                            app.cycle_tab_back();
+                        } else {
+                            app.cycle_tab();
+                        }
+                    });
                 }
                 0
             } else if ctrl && shift && wparam == VK_P as usize {

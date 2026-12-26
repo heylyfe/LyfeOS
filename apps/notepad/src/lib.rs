@@ -35,6 +35,7 @@ pub mod palette;
 pub mod recent;
 pub mod session;
 pub mod settings;
+pub mod tab_strip;
 pub mod text_view;
 pub mod theme;
 pub mod undo;

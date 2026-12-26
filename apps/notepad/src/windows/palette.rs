@@ -144,18 +144,18 @@ pub(super) unsafe fn hide(hwnd: HWND, state: &mut UiState) {
 }
 
 /// `height` is the room above the status bar. Tasks takes all of it.
-pub(super) unsafe fn layout(state: &UiState, width: i32, height: i32) -> i32 {
+pub(super) unsafe fn layout(state: &UiState, top: i32, width: i32, height: i32) -> i32 {
     if !state.palette.visible {
         return 0;
     }
-    super::MoveWindow(state.palette.label, 0, 0, width, 24, 1);
-    super::MoveWindow(state.palette.query, 0, 24, width, 28, 1);
+    super::MoveWindow(state.palette.label, 0, top, width, 24, 1);
+    super::MoveWindow(state.palette.query, 0, top + 24, width, 28, 1);
     let panel = if state.palette.core.mode() == PaletteMode::Tasks {
         height.max(PALETTE_HEIGHT)
     } else {
         PALETTE_HEIGHT
     };
-    super::MoveWindow(state.palette.list, 0, 52, width, panel - 52, 1);
+    super::MoveWindow(state.palette.list, 0, top + 52, width, panel - 52, 1);
     panel
 }
 
