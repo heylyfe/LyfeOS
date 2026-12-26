@@ -10,13 +10,13 @@
 //! independent of how many files a query returns.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}};
 
 use search_core::model::{Action, SearchHit, Source};
 
 use super::icon_tone::{self, Tone};
 use super::icons::{extract, IconKey};
+use super::present;
 use super::win32::*;
 
 pub const MAX_ICONS: usize = 128;
@@ -24,6 +24,7 @@ pub const MAX_PENDING: usize = 64;
 
 struct IconRequest {
     key: IconKey,
+    size: i32,
 }
 
 /// Owned by the UI thread when an extracted icon arrives.
@@ -43,6 +44,8 @@ pub struct IconEntry {
 
 pub struct IconCache {
     hwnd: HWND,
+    /// Edge length in pixels of the icons to extract.
+    size: i32,
     retired: Arc<AtomicBool>,
     entries: HashMap<String, IconEntry>,
     order: VecDeque<String>,
@@ -55,12 +58,21 @@ impl IconCache {
     pub fn new(hwnd: HWND) -> Self {
         Self {
             hwnd,
+            size: 32,
             retired: Arc::new(AtomicBool::new(false)),
             entries: HashMap::new(),
             order: VecDeque::new(),
             pending: HashSet::new(),
             sender: None,
             worker: None,
+        }
+    }
+
+    /// Set the pixel size; a change drops the cache so icons stay sharp.
+    pub fn set_size(&mut self, size: i32) {
+        if size != self.size {
+            self.suspend();
+            self.size = size;
         }
     }
 
@@ -81,7 +93,7 @@ impl IconCache {
                 }
                 while let Ok(request) = receiver.recv() {
                     if retired.load(Ordering::Acquire) { break; }
-                    let icon = extract(&request.key);
+                    let icon = extract(&request.key, request.size);
                     if retired.load(Ordering::Acquire) {
                         if icon != 0 { unsafe { DestroyIcon(icon); } }
                         break;
@@ -157,7 +169,7 @@ impl IconCache {
         let Some(sender) = &self.sender else {
             return;
         };
-        if sender.send(IconRequest { key }).is_ok() {
+        if sender.send(IconRequest { key, size: self.size }).is_ok() {
             self.pending.insert(cache_key);
         }
     }
@@ -202,7 +214,9 @@ impl IconCache {
         self.retired.store(true, Ordering::Release);
         self.sender = None;
         self.worker.take();
+        let size = self.size;
         *self = Self::new(self.hwnd);
+        self.size = size;
     }
 
     /// True while the worker still has a live channel.
@@ -292,17 +306,12 @@ fn icon_pixels(icon: HICON) -> Option<Vec<u8>> {
     }
 }
 
-/// Settings pages use the real Settings app icon when it exists.
-fn settings_icon() -> Option<PathBuf> {
-    let path = PathBuf::from(r"C:\Windows\ImmersiveControlPanel\SystemSettings.exe");
-    path.exists().then_some(path)
-}
-
-/// The icon key for a result. Apps and settings are per-path, files are
-/// per-extension, folders share one icon.
+/// The icon key for a result. Apps are per-path, files are per-extension,
+/// folders share one icon. Settings pages draw a glyph per category instead:
+/// the one Settings app icon would look the same on every row.
 fn key_for_hit(hit: &SearchHit) -> Option<IconKey> {
     match hit.source() {
-        Source::Search => None,
+        Source::Search | Source::Setting => None,
         Source::App => hit
             .item
             .path
@@ -311,8 +320,11 @@ fn key_for_hit(hit: &SearchHit) -> Option<IconKey> {
                 Action::OpenPath(path) => Some(path.clone()),
                 Action::OpenUri(_) | Action::SetQuery(_) => None,
             })
-            .map(IconKey::Path),
-        Source::Setting => settings_icon().map(IconKey::Path),
+            .map(if present::is_command(hit) {
+                IconKey::Command
+            } else {
+                IconKey::Path
+            }),
         Source::Folder => Some(IconKey::Folder),
         Source::File => Some(
             hit.item

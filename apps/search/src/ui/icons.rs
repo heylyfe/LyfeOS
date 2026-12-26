@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::win32::{
-    wide, HICON, SHFILEINFOW, SHGetFileInfoW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    shell_image_icon, wide, ExtractIconExW, HICON, SHFILEINFOW, SHGetFileInfoW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SHELLICONSIZE, SHGFI_USEFILEATTRIBUTES,
 };
 
@@ -18,6 +18,8 @@ use super::win32::{
 pub enum IconKey {
     /// A real shell object: shortcut, executable, settings app.
     Path(PathBuf),
+    /// A program found on `PATH`: only its own icon is worth showing.
+    Command(PathBuf),
     /// A file type by extension (no leading dot required).
     Extension(String),
     /// The standard folder icon.
@@ -31,6 +33,9 @@ impl IconKey {
         match self {
             IconKey::Path(path) => {
                 format!("p:{}", path.to_string_lossy().to_ascii_lowercase())
+            }
+            IconKey::Command(path) => {
+                format!("c:{}", path.to_string_lossy().to_ascii_lowercase())
             }
             IconKey::Extension(ext) => {
                 format!("e:{}", ext.trim_start_matches('.').to_ascii_lowercase())
@@ -73,13 +78,38 @@ fn shget_icon(path: &str, attrs: u32, flags: u32) -> HICON {
     }
 }
 
-/// Extract a 32x32 shell icon. Returns 0 on failure. The caller owns the
-/// handle and must call `DestroyIcon` when evicting it from the cache.
-pub fn extract(key: &IconKey) -> HICON {
+/// Extract an icon `size` pixels square. Apps and programs come from the
+/// shell's image factory, which is sharp at any scaling; file types, folders
+/// and any factory failure use `SHGetFileInfoW`. Returns 0 on failure, and for
+/// a command with no icon of its own. The caller owns the handle and must call
+/// `DestroyIcon` when evicting it from the cache.
+pub fn extract(key: &IconKey, size: i32) -> HICON {
     let base_flags = SHGFI_ICON | SHGFI_LARGEICON | SHGFI_SHELLICONSIZE;
 
     match key {
+        IconKey::Command(path) => {
+            // Without icon resources the shell hands out the same generic
+            // window for every tool; the caller draws a command glyph instead.
+            let own = unsafe {
+                ExtractIconExW(
+                    wide(&path.to_string_lossy()).as_ptr(),
+                    -1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+            if own == 0 {
+                0
+            } else {
+                extract(&IconKey::Path(path.clone()), size)
+            }
+        }
         IconKey::Path(path) => {
+            let sharp = shell_image_icon(path, size);
+            if sharp != 0 {
+                return sharp;
+            }
             let path_str = path.to_string_lossy();
             // First try the real path (so .lnk shortcuts resolve to their target icon).
             let h = shget_icon(&path_str, 0, base_flags);
@@ -148,7 +178,7 @@ mod tests {
         let _guard = ICO_LOCK.lock().unwrap();
         init_com();
         let key = IconKey::Path(PathBuf::from(r"C:\Windows\explorer.exe"));
-        let h = extract(&key);
+        let h = extract(&key, 32);
         assert_ne!(h, 0, "explorer.exe should yield an icon");
         unsafe { DestroyIcon(h) };
     }
@@ -158,7 +188,7 @@ mod tests {
         let _guard = ICO_LOCK.lock().unwrap();
         init_com();
         let key = IconKey::Extension("pdf".to_string());
-        let h = extract(&key);
+        let h = extract(&key, 32);
         assert_ne!(h, 0, "pdf extension should yield an icon");
         unsafe { DestroyIcon(h) };
     }
@@ -167,7 +197,7 @@ mod tests {
     fn extract_folder() {
         let _guard = ICO_LOCK.lock().unwrap();
         init_com();
-        let h = extract(&IconKey::Folder);
+        let h = extract(&IconKey::Folder, 32);
         assert_ne!(h, 0, "folder should yield an icon");
         unsafe { DestroyIcon(h) };
     }
@@ -176,7 +206,7 @@ mod tests {
     fn extract_file() {
         let _guard = ICO_LOCK.lock().unwrap();
         init_com();
-        let h = extract(&IconKey::File);
+        let h = extract(&IconKey::File, 32);
         assert_ne!(h, 0, "generic file should yield an icon");
         unsafe { DestroyIcon(h) };
     }
@@ -191,7 +221,7 @@ mod tests {
             return;
         }
         let key = IconKey::Path(PathBuf::from(lnk_path));
-        let h = extract(&key);
+        let h = extract(&key, 32);
         assert_ne!(h, 0, "shortcut should yield an icon");
         unsafe { DestroyIcon(h) };
     }

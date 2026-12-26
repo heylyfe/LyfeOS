@@ -158,7 +158,7 @@ fn main() -> std::process::ExitCode {
             120,
             120,
             760,
-            520,
+            580,
             0,
             0,
             instance,

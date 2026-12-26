@@ -186,9 +186,9 @@ Decided per query before any work starts (`FileSearcher::source`):
    and reports `partial` status honestly when the budget cut it short.
 5. **Off** - empty query or files filtered out: no file work at all.
 
-The footer always shows which backend answered (`Everything index`,
-`quick scan`, `path`, `off`) plus status (`idle/searching/partial/ready/
-error/no index`).
+The footer says when file search is still running, incomplete, missing or
+failed; `--debug` adds the backend (`Everything index`, `quick scan`, `path`),
+the number of entries scanned and the time taken.
 
 ## Privacy
 

@@ -11,6 +11,7 @@ use search_core::model::{SearchHit, Source};
 use super::glyph::Raster;
 use super::icon_cache::IconEntry;
 use super::icon_tone;
+use super::present;
 use super::win32::*;
 
 pub const PAPER: u32 = rgb(0xF5, 0xF5, 0xF2);
@@ -57,6 +58,8 @@ pub struct Palette {
     pub rule: u32,
     /// Inactive chips and small controls.
     pub chip_bg: u32,
+    /// Row or chip under the pointer.
+    pub hover: u32,
 }
 
 impl Palette {
@@ -67,12 +70,12 @@ impl Palette {
             surface_alt: rgb(0xEF, 0xEF, 0xEA),
             border: rgb(0xE2, 0xE2, 0xDB),
             text: INK,
-            muted: rgb(0x6B, 0x6B, 0x72),
+            muted: rgb(0x5C, 0x5C, 0x66),
             accent: COBALT,
             accent_text: rgb(0xFF, 0xFF, 0xFF),
             sky: SKY,
             lilac: LILAC,
-            selection: mix(rgb(0xE9, 0xEE, 0xFD), LILAC, 0.28),
+            selection: mix(PAPER, LILAC, 0.42),
             selection_bar: COBALT,
             badge_app_bg: rgb(0xE4, 0xEA, 0xFE),
             badge_set_bg: rgb(0xEF, 0xE9, 0xFA),
@@ -86,6 +89,7 @@ impl Palette {
             shadow: rgb(0x00, 0x00, 0x00),
             rule: mix(rgb(0xE2, 0xE2, 0xDB), SKY, 0.45),
             chip_bg: mix(rgb(0xEF, 0xEF, 0xEA), SKY, 0.30),
+            hover: mix(PAPER, INK, 0.05),
         }
     }
 
@@ -96,12 +100,12 @@ impl Palette {
             surface_alt: rgb(0x24, 0x24, 0x2B),
             border: rgb(0x32, 0x32, 0x3A),
             text: PAPER,
-            muted: rgb(0xA0, 0xA0, 0xA8),
+            muted: rgb(0xAE, 0xAE, 0xB8),
             accent: rgb(0x7C, 0x93, 0xFF),
             accent_text: rgb(0x10, 0x10, 0x14),
             sky: rgb(0x5B, 0x7F, 0xC4),
             lilac: LILAC,
-            selection: rgb(0x2A, 0x2E, 0x4E),
+            selection: mix(INK, LILAC, 0.22),
             selection_bar: rgb(0x7C, 0x93, 0xFF),
             badge_app_bg: rgb(0x2A, 0x2F, 0x4A),
             badge_set_bg: rgb(0x33, 0x2B, 0x45),
@@ -115,6 +119,7 @@ impl Palette {
             shadow: rgb(0x00, 0x00, 0x00),
             rule: mix(rgb(0x32, 0x32, 0x3A), LILAC, 0.30),
             chip_bg: mix(rgb(0x24, 0x24, 0x2B), LILAC, 0.18),
+            hover: mix(INK, PAPER, 0.06),
         }
     }
 
@@ -148,6 +153,7 @@ impl Palette {
             shadow: text,
             rule: text,
             chip_bg: sys_color(COLOR_BTNFACE),
+            hover: window,
         }
     }
 
@@ -207,6 +213,8 @@ pub struct Fonts {
     pub footer: HFONT,
     pub mono: HFONT,
     pub section: HFONT,
+    /// Segoe Fluent Icons, a Windows 11 system font.
+    pub glyph: HFONT,
 }
 
 fn muldiv(number: i32, numerator: i32, denominator: i32) -> i32 {
@@ -239,14 +247,15 @@ fn font(size_pt: i32, weight: i32, face: &str, dpi: i32) -> HFONT {
 impl Fonts {
     pub fn create(dpi: i32) -> Self {
         Self {
-            input: font(19, FW_NORMAL, "Segoe UI Variable Display", dpi),
-            title: font(11, FW_SEMIBOLD, "Segoe UI Variable Text", dpi),
+            input: font(17, FW_NORMAL, "Segoe UI Variable Display", dpi),
+            title: font(11, FW_NORMAL, "Segoe UI Variable Text", dpi),
             title_strong: font(11, FW_BOLD, "Segoe UI Variable Text", dpi),
             subtitle: font(9, FW_NORMAL, "Segoe UI Variable Text", dpi),
             badge: font(7, FW_BOLD, "Segoe UI Variable Text", dpi),
             footer: font(9, FW_NORMAL, "Segoe UI Variable Text", dpi),
             mono: font(9, FW_NORMAL, "Cascadia Mono", dpi),
-            section: font(8, FW_BOLD, "Segoe UI Variable Text", dpi),
+            section: font(9, FW_SEMIBOLD, "Segoe UI Variable Text", dpi),
+            glyph: font(12, FW_NORMAL, "Segoe Fluent Icons", dpi),
         }
     }
 }
@@ -263,6 +272,7 @@ impl Drop for Fonts {
                 self.footer,
                 self.mono,
                 self.section,
+                self.glyph,
             ] {
                 if handle != 0 {
                     DeleteObject(handle);
@@ -403,6 +413,10 @@ impl Paint {
     }
 
     pub fn text(&self, font: HFONT, text: &str, rect: RECT, color: u32, format: u32) {
+        // DrawTextW faults on an empty buffer when asked for an ellipsis.
+        if text.is_empty() {
+            return;
+        }
         let units: Vec<u16> = text.encode_utf16().collect();
         let mut rect = rect;
         unsafe {
@@ -431,70 +445,44 @@ impl Paint {
         }
     }
 
-    /// Draw a title with matched ranges highlighted, ellipsized to `max_x`.
-    pub fn title_with_ranges(
+    /// Draw a title on one line, the marked runs in a heavier weight, with an
+    /// ellipsis where it does not fit.
+    pub fn title_with_marks(
         &self,
         font: HFONT,
+        strong: HFONT,
         text: &str,
-        ranges: &[Range<u32>],
-        x: i32,
-        y: i32,
-        max_x: i32,
+        marks: &[Range<u32>],
+        rect: RECT,
         color: u32,
-        match_color: u32,
     ) {
+        let marked = |i: usize| marks.iter().any(|r| r.contains(&(i as u32)));
         let chars: Vec<char> = text.chars().collect();
-        let mut index = 0usize;
-        let mut cursor_x = x;
-        unsafe {
-            let old_font = SelectObject(self.hdc, font);
-            SetTextColor(self.hdc, color);
-            SetBkMode(self.hdc, TRANSPARENT);
-            while index < chars.len() {
-                let matched = ranges
-                    .iter()
-                    .any(|r| (r.start as usize) <= index && index < r.end as usize);
-                let mut end = index + 1;
-                while end < chars.len() {
-                    let next = ranges
-                        .iter()
-                        .any(|r| (r.start as usize) <= end && end < r.end as usize);
-                    if next != matched {
-                        break;
-                    }
-                    end += 1;
-                }
-                let segment: String = chars[index..end].iter().collect();
-                let units: Vec<u16> = segment.encode_utf16().collect();
-                let mut size = SIZE::default();
-                GetTextExtentPoint32W(self.hdc, units.as_ptr(), units.len() as i32, &mut size);
-                if cursor_x + size.cx > max_x {
-                    // Ellipsis for the remainder.
-                    let ellipsis: Vec<u16> = "…".encode_utf16().collect();
-                    let mut ellipsis_size = SIZE::default();
-                    GetTextExtentPoint32W(
-                        self.hdc,
-                        ellipsis.as_ptr(),
-                        ellipsis.len() as i32,
-                        &mut ellipsis_size,
-                    );
-                    if max_x - cursor_x > ellipsis_size.cx {
-                        TextOutW(
-                            self.hdc,
-                            cursor_x,
-                            y,
-                            ellipsis.as_ptr(),
-                            ellipsis.len() as i32,
-                        );
-                    }
-                    break;
-                }
-                SetTextColor(self.hdc, if matched { match_color } else { color });
-                TextOutW(self.hdc, cursor_x, y, units.as_ptr(), units.len() as i32);
-                cursor_x += size.cx;
-                index = end;
+        let mut x = rect.left;
+        let mut index = 0;
+        while index < chars.len() && x < rect.right {
+            let heavy = marked(index);
+            let mut end = index + 1;
+            while end < chars.len() && marked(end) == heavy {
+                end += 1;
             }
-            SelectObject(self.hdc, old_font);
+            let run: String = chars[index..end].iter().collect();
+            let face = if heavy { strong } else { font };
+            let width = self.text_width(face, &run);
+            let fits = x + width <= rect.right;
+            self.text(
+                face,
+                &run,
+                RECT::new(x, rect.top, if fits { width } else { rect.right - x }, rect.h()),
+                color,
+                if fits {
+                    DT_LEFT | DT_SINGLELINE
+                } else {
+                    DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS
+                },
+            );
+            x += width;
+            index = end;
         }
     }
 }
@@ -555,30 +543,6 @@ pub fn draw_raster(paint: &Paint, raster: &Raster, rect: RECT) {
             0,
             SRCCOPY,
         );
-    }
-}
-
-/// Same as [`draw_raster`] but clipped to a rounded rectangle, so a raster
-/// whose background matches a rounded tile cannot square off its corners.
-pub fn draw_raster_clipped_round(paint: &Paint, raster: &Raster, rect: RECT, radius: i32) {
-    unsafe {
-        let saved = SaveDC(paint.hdc);
-        let region = CreateRoundRectRgn(
-            rect.left,
-            rect.top,
-            rect.right + 1,
-            rect.bottom + 1,
-            radius,
-            radius,
-        );
-        if region != 0 {
-            SelectClipRgn(paint.hdc, region);
-        }
-        draw_raster(paint, raster, rect);
-        RestoreDC(paint.hdc, saved);
-        if region != 0 {
-            DeleteObject(region);
-        }
     }
 }
 
@@ -666,30 +630,64 @@ fn ellipse_outline(paint: &Paint, rect: RECT, color: u32, width: i32) {
     }
 }
 
-pub fn draw_row(
-    paint: &Paint,
-    fonts: &Fonts,
-    rect: RECT,
-    hit: &SearchHit,
-    selected: bool,
-    focused: bool,
-    shell: Option<IconEntry>,
-) {
-    let s = |v: i32| paint.s(v);
-    if selected {
-        paint.fill_round(rect, s(8), paint.palette.selection);
-        paint.fill_round(
-            RECT::new(rect.left, rect.top + s(6), s(3), rect.h() - s(12)),
-            s(2),
-            paint.palette.selection_bar,
-        );
+/// A small outlined key with its name on it, for hints. Returns its width.
+pub fn draw_keycap(paint: &Paint, fonts: &Fonts, x: i32, center_y: i32, label: &str) -> i32 {
+    let width = keycap_width(paint, fonts, label);
+    let rect = RECT::new(x, center_y - paint.s(10), width, paint.s(20));
+    if paint.theme != Theme::HighContrast {
+        paint.fill_round(rect, paint.s(10), paint.palette.surface);
     }
-    if selected && focused {
-        paint.stroke_round(rect.inset(1), s(8), paint.palette.accent, 1);
+    paint.stroke_round(rect, paint.s(10), paint.palette.border, 1);
+    paint.text(
+        fonts.footer,
+        label,
+        rect,
+        paint.palette.muted,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
+    width
+}
+
+pub fn keycap_width(paint: &Paint, fonts: &Fonts, label: &str) -> i32 {
+    (paint.text_width(fonts.footer, label) + paint.s(12)).max(paint.s(22))
+}
+
+/// What one result row shows besides the hit itself.
+pub struct RowView<'a> {
+    pub selected: bool,
+    /// The list, not the query box, has keyboard focus.
+    pub focused: bool,
+    pub hovered: bool,
+    /// Unbroken runs of the query in the title.
+    pub marks: &'a [Range<u32>],
+    pub subtitle: &'a str,
+    pub icon: Option<IconEntry>,
+}
+
+pub fn draw_row(paint: &Paint, fonts: &Fonts, rect: RECT, hit: &SearchHit, view: RowView) {
+    let s = |v: i32| paint.s(v);
+    let body = RECT::new(rect.left, rect.top + s(1), rect.w(), rect.h() - s(2));
+    if view.selected {
+        paint.fill_round(body, s(16), paint.palette.selection);
+        if view.focused {
+            // The focus mark: a short cobalt pill at the leading edge.
+            paint.fill_round(
+                RECT::new(body.left, body.top + s(14), s(3), body.h() - s(28)),
+                s(3),
+                paint.palette.selection_bar,
+            );
+        }
+    } else if view.hovered {
+        if paint.theme == Theme::HighContrast {
+            paint.stroke_round(body, s(16), paint.palette.text, 1);
+        } else {
+            paint.fill_round(body, s(16), paint.palette.hover);
+        }
     }
 
-    let icon = RECT::new(rect.left + s(14), rect.top + (rect.h() - s(26)) / 2, s(26), s(26));
-    match shell.filter(|entry| entry.icon != 0) {
+    let size = s(32);
+    let icon = RECT::new(rect.left + s(14), rect.top + (rect.h() - size) / 2, size, size);
+    match view.icon.filter(|entry| entry.icon != 0) {
         Some(entry) => {
             let well = if paint.theme == Theme::HighContrast {
                 None
@@ -704,8 +702,8 @@ pub fn draw_row(
             };
             let target = match well {
                 Some(color) => {
-                    paint.fill_round(icon, s(7), color);
-                    icon.inset(s(3))
+                    paint.fill_round(icon, s(16), color);
+                    icon.inset(s(4))
                 }
                 None => icon,
             };
@@ -723,69 +721,92 @@ pub fn draw_row(
                 );
             }
         }
+        None if hit.source() == Source::Setting => draw_glyph_tile(
+            paint,
+            fonts,
+            icon,
+            hit.source(),
+            present::setting_glyph(&hit.item.subtitle),
+        ),
+        None if present::is_command(hit) => {
+            draw_glyph_tile(paint, fonts, icon, hit.source(), '\u{E756}')
+        }
         None => draw_source_icon(paint, fonts, icon, hit.source(), &hit.item.title),
     }
 
-    let badge_text = hit.source().badge();
-    let badge_w = paint.text_width(fonts.badge, badge_text) + s(14);
-    let badge_h = s(16);
-    let badge = RECT::new(
-        rect.right - s(14) - badge_w,
-        rect.top + (rect.h() - badge_h) / 2,
-        badge_w,
-        badge_h,
-    );
-    let (badge_bg, badge_fg) = paint.palette.badge(hit.source());
-    paint.fill_round(badge, s(8), badge_bg);
-    paint.text(
-        fonts.badge,
-        badge_text,
-        badge,
-        badge_fg,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
-
-    let text_x = icon.right + s(12);
-    let title_y = rect.top + s(7);
     // High contrast uses the system highlight colors, so text drawn on the
     // selection must switch to the highlight-text color to stay readable.
-    let on_highlight = selected && paint.theme == Theme::HighContrast;
-    let title_color = if on_highlight {
-        paint.palette.accent_text
+    let on_highlight = view.selected && paint.theme == Theme::HighContrast;
+    let (title_color, muted) = if on_highlight {
+        (paint.palette.accent_text, paint.palette.accent_text)
     } else {
-        paint.palette.text
+        (paint.palette.text, paint.palette.muted)
     };
-    let match_color = if on_highlight {
-        paint.palette.accent_text
-    } else {
-        paint.palette.accent
-    };
-    paint.title_with_ranges(
+
+    // Only the selected row says what Enter will do.
+    let mut text_right = rect.right - s(16);
+    if view.selected {
+        let verb = if hit.source() == Source::Search { "Search" } else { "Open" };
+        let key_w = keycap_width(paint, fonts, "Enter");
+        let verb_w = paint.text_width(fonts.footer, verb);
+        let key_x = text_right - key_w;
+        let verb_x = key_x - s(8) - verb_w;
+        paint.text(
+            fonts.footer,
+            verb,
+            RECT::new(verb_x, rect.top, verb_w, rect.h()),
+            muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
+        if on_highlight {
+            paint.text(
+                fonts.footer,
+                "Enter",
+                RECT::new(key_x, rect.top, key_w, rect.h()),
+                muted,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        } else {
+            draw_keycap(paint, fonts, key_x, rect.top + rect.h() / 2, "Enter");
+        }
+        text_right = verb_x - s(12);
+    }
+
+    let text_x = icon.right + s(14);
+    let title_h = paint.text_height(fonts.title);
+    let sub_h = paint.text_height(fonts.subtitle);
+    let top = rect.top + (rect.h() - title_h - sub_h) / 2;
+    paint.title_with_marks(
         fonts.title,
+        fonts.title_strong,
         &hit.item.title,
-        &hit.ranges,
-        text_x,
-        title_y,
-        badge.left - s(10),
+        view.marks,
+        RECT::new(text_x, top, text_right - text_x, title_h),
         title_color,
-        match_color,
-    );
-    let subtitle_rect = RECT::new(
-        text_x,
-        rect.top + s(25),
-        badge.left - s(10) - text_x,
-        rect.bottom - s(6),
     );
     paint.text(
         fonts.subtitle,
-        &hit.item.subtitle,
-        subtitle_rect,
-        if on_highlight {
-            paint.palette.accent_text
-        } else {
-            paint.palette.muted
-        },
+        view.subtitle,
+        RECT::new(text_x, top + title_h, text_right - text_x, sub_h),
+        muted,
         DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
+}
+
+/// A tinted tile with a Segoe Fluent Icons glyph, for results with no picture
+/// of their own.
+fn draw_glyph_tile(paint: &Paint, fonts: &Fonts, rect: RECT, source: Source, glyph: char) {
+    let (bg, fg) = paint.palette.badge(source);
+    paint.fill_round(rect, paint.s(16), bg);
+    if paint.theme == Theme::HighContrast {
+        paint.stroke_round(rect, 0, fg, 1);
+    }
+    paint.text(
+        fonts.glyph,
+        &glyph.to_string(),
+        rect,
+        fg,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
     );
 }
 #[cfg(test)]
@@ -820,8 +841,17 @@ mod smoke_tests {
                     palette: Palette::for_theme(theme),
                     theme,
                 };
-                draw_row(&paint, &fonts, RECT::new(0, 0, 500, 46), &hit, true, true, None);
-                draw_row(&paint, &fonts, RECT::new(0, 0, 500, 46), &hit, false, false, None);
+                for (selected, hovered) in [(true, false), (false, true), (false, false)] {
+                    let view = RowView {
+                        selected,
+                        focused: selected,
+                        hovered,
+                        marks: std::slice::from_ref(&(0..7)),
+                        subtitle: "Settings · Display",
+                        icon: None,
+                    };
+                    draw_row(&paint, &fonts, RECT::new(0, 0, 500, 52), &hit, view);
+                }
             }
             SelectObject(hdc, old);
             DeleteObject(bitmap);
@@ -831,7 +861,7 @@ mod smoke_tests {
     }
 }
 
-pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool) {
+pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool, query: &str) {
     let s = |v: i32| paint.s(v);
     let lines = [
         r" /\_/\ ",
@@ -851,7 +881,16 @@ pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool) {
             paint.palette.muted,
         );
     }
-    let title = "Search apps, files and settings";
+    let title = if query.is_empty() {
+        "Search apps, files and settings".to_string()
+    } else {
+        let mut short: String = query.chars().take(40).collect();
+        if short.len() < query.len() {
+            short.push('…');
+        }
+        format!("No results for “{short}”")
+    };
+    let title = title.as_str();
     let title_w = paint.text_width(fonts.title_strong, title);
     paint.text_at(
         fonts.title_strong,
@@ -860,7 +899,9 @@ pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool) {
         center_y + art_h + s(14),
         paint.palette.text,
     );
-    let hint = if everything {
+    let hint = if !query.is_empty() {
+        "Try fewer letters, or Ctrl+1 to search everything"
+    } else if everything {
         "Everything index detected · file search is instant"
     } else {
         "Type to search · Enter to open · Tab for actions"
@@ -873,6 +914,9 @@ pub fn draw_empty(paint: &Paint, fonts: &Fonts, area: RECT, everything: bool) {
         center_y + art_h + s(38),
         paint.palette.muted,
     );
+    if !query.is_empty() {
+        return;
+    }
     let samples = "try: display · wifi · report.pdf";
     let samples_w = paint.text_width(fonts.subtitle, samples);
     paint.text_at(

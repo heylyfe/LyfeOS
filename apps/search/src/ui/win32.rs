@@ -54,6 +54,12 @@ pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_MOUSEMOVE: u32 = 0x0200;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const TME_LEAVE: u32 = 0x0000_0002;
+pub const LB_ITEMFROMPOINT: u32 = 0x01A9;
+pub const EM_SETMARGINS: u32 = 0x00D3;
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+pub const DWMWCP_ROUND: u32 = 2;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_CONTEXTMENU: u32 = 0x007B;
 pub const WM_DPICHANGED: u32 = 0x02E0;
@@ -418,6 +424,14 @@ pub struct HIGHCONTRASTW {
     pub lpszDefaultScheme: *const u16,
 }
 
+#[repr(C)]
+pub struct TRACKMOUSEEVENT {
+    pub cbSize: u32,
+    pub dwFlags: u32,
+    pub hwndTrack: HWND,
+    pub dwHoverTime: u32,
+}
+
 /// Matches SHFILEINFOW from shellapi.h (x64 layout: pointer first).
 #[repr(C)]
 pub struct SHFILEINFOW {
@@ -485,8 +499,138 @@ pub fn mix(a: u32, b: u32, t: f32) -> u32 {
     )
 }
 
+#[repr(C)]
+struct BITMAP {
+    bmType: i32,
+    bmWidth: i32,
+    bmHeight: i32,
+    bmWidthBytes: i32,
+    bmPlanes: u16,
+    bmBitsPixel: u16,
+    bmBits: *mut c_void,
+}
+
+#[repr(C)]
+struct GUID(u32, u16, u16, [u8; 8]);
+
+const IID_ISHELLITEMIMAGEFACTORY: GUID = GUID(
+    0xbcc1_8b79,
+    0xba16,
+    0x442f,
+    [0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b],
+);
+const SIIGBF_ICONONLY: u32 = 0x4;
+
+#[repr(C)]
+struct ImageFactoryVtbl {
+    query_interface: usize,
+    add_ref: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
+    get_image: unsafe extern "system" fn(*mut c_void, SIZE, u32, *mut HBITMAP) -> i32,
+}
+
+/// The shell's own picture of `path` at `size` pixels, as an icon the caller
+/// owns; 0 on any failure. Call from a thread with COM initialised.
+pub fn shell_image_icon(path: &std::path::Path, size: i32) -> HICON {
+    let path = wide(&path.to_string_lossy());
+    let mut factory: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        if SHCreateItemFromParsingName(
+            path.as_ptr(),
+            std::ptr::null_mut(),
+            &IID_ISHELLITEMIMAGEFACTORY,
+            &mut factory,
+        ) < 0
+            || factory.is_null()
+        {
+            return 0;
+        }
+        let vtbl = &**(factory as *mut *const ImageFactoryVtbl);
+        let mut bitmap: HBITMAP = 0;
+        let result = (vtbl.get_image)(
+            factory,
+            SIZE { cx: size, cy: size },
+            SIIGBF_ICONONLY,
+            &mut bitmap,
+        );
+        (vtbl.release)(factory);
+        if result < 0 || bitmap == 0 {
+            return 0;
+        }
+        let icon = icon_from_bitmap(bitmap);
+        DeleteObject(bitmap);
+        icon
+    }
+}
+
+/// Turn a 32-bit premultiplied bitmap into an icon (which wants straight alpha).
+unsafe fn icon_from_bitmap(source: HBITMAP) -> HICON {
+    let mut info: BITMAP = std::mem::zeroed();
+    let bytes = std::mem::size_of::<BITMAP>() as i32;
+    if GetObjectW(source, bytes, &mut info as *mut _ as *mut c_void) == 0 {
+        return 0;
+    }
+    let (w, h) = (info.bmWidth, info.bmHeight.abs());
+    if w <= 0 || h <= 0 || w > 512 || h > 512 {
+        return 0;
+    }
+    let mut bmi = BITMAPINFO::default();
+    bmi.bmiHeader = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w,
+        biHeight: -h,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..Default::default()
+    };
+    let screen = GetDC(0);
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let color = CreateDIBSection(screen, &bmi, 0, &mut bits, 0, 0);
+    let mut icon = 0;
+    if color != 0 && !bits.is_null() {
+        if GetDIBits(screen, source, 0, h as u32, bits, &mut bmi, 0) != 0 {
+            let pixels = std::slice::from_raw_parts_mut(bits as *mut u8, (w * h * 4) as usize);
+            unpremultiply(pixels);
+            let mask_bytes = vec![0u8; (((w + 15) / 16) * 2 * h) as usize];
+            let mask = CreateBitmap(w, h, 1, 1, mask_bytes.as_ptr() as *const c_void);
+            icon = CreateIconIndirect(&ICONINFO {
+                fIcon: 1,
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: mask,
+                hbmColor: color,
+            });
+            DeleteObject(mask);
+        }
+    }
+    if color != 0 {
+        DeleteObject(color);
+    }
+    ReleaseDC(0, screen);
+    icon
+}
+
+/// BGRA premultiplied to straight alpha. A bitmap with no alpha at all is
+/// opaque.
+fn unpremultiply(pixels: &mut [u8]) {
+    let opaque = pixels.chunks_exact(4).all(|p| p[3] == 0);
+    for p in pixels.chunks_exact_mut(4) {
+        if opaque {
+            p[3] = 255;
+        } else if p[3] != 0 && p[3] != 255 {
+            let alpha = p[3] as u32;
+            for channel in &mut p[..3] {
+                *channel = (*channel as u32 * 255 / alpha).min(255) as u8;
+            }
+        }
+    }
+}
+
 #[link(name = "user32")]
 extern "system" {
+    pub fn ChildWindowFromPoint(parent: HWND, point: POINT) -> HWND;
+    pub fn TrackMouseEvent(event: *mut TRACKMOUSEEVENT) -> i32;
     pub fn RegisterClassW(class: *const WNDCLASSW) -> u16;
     pub fn CreateWindowExW(
         ex_style: u32,
@@ -587,6 +731,16 @@ extern "system" {
 
 #[link(name = "gdi32")]
 extern "system" {
+    fn GetObjectW(object: isize, bytes: i32, out: *mut c_void) -> i32;
+    fn GetDIBits(
+        hdc: HDC,
+        bitmap: HBITMAP,
+        start: u32,
+        lines: u32,
+        bits: *mut c_void,
+        bmi: *mut BITMAPINFO,
+        usage: u32,
+    ) -> i32;
     pub fn CreateCompatibleDC(hdc: HDC) -> HDC;
     pub fn CreateCompatibleBitmap(hdc: HDC, w: i32, h: i32) -> HBITMAP;
     pub fn CreateBitmap(w: i32, h: i32, planes: u32, bits: u32, data: *const c_void) -> HBITMAP;
@@ -671,8 +825,26 @@ extern "system" {
     pub fn SetStretchBltMode(hdc: HDC, mode: i32) -> i32;
 }
 
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const c_void, size: u32) -> i32;
+}
+
 #[link(name = "shell32")]
 extern "system" {
+    fn SHCreateItemFromParsingName(
+        path: *const u16,
+        bind: *mut c_void,
+        iid: *const GUID,
+        out: *mut *mut c_void,
+    ) -> i32;
+    pub fn ExtractIconExW(
+        file: *const u16,
+        index: i32,
+        large: *mut HICON,
+        small: *mut HICON,
+        count: u32,
+    ) -> u32;
     pub fn ShellExecuteW(
         hwnd: HWND,
         op: *const u16,

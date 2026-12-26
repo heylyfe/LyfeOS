@@ -138,6 +138,19 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
                 }
                 None => Err(format!("unknown key {rest:?}")),
             },
+            // `hover x y` / `click x y`, in main-window pixels; a point over
+            // the result list goes to the list, as real pointer input would.
+            "hover" | "click" => match point(rest) {
+                Some((x, y)) => {
+                    let message = if command == "hover" { WM_MOUSEMOVE } else { WM_LBUTTONDOWN };
+                    let (to, x, y) = under(target.main, x, y);
+                    let lparam = ((y << 16) | (x & 0xFFFF)) as isize;
+                    unsafe { PostMessageW(to, message, 0, lparam) };
+                    flush(to);
+                    Ok(true)
+                }
+                None => Err(format!("bad point {rest:?}")),
+            },
             "filter" => {
                 let code = match rest.to_ascii_lowercase().as_str() {
                     "all" => 0,
@@ -242,6 +255,26 @@ fn run(script: &std::path::Path, target: ScriptTarget, log: &Log, failed: &Arc<A
             log.write(format!("FAIL line {}: {error}", number + 1));
             failed.store(true, Ordering::SeqCst);
         }
+    }
+}
+
+fn point(text: &str) -> Option<(i32, i32)> {
+    let (x, y) = text.split_once(char::is_whitespace)?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+/// The window real pointer input at this main-window point would reach, and
+/// the point in that window's coordinates.
+fn under(main: HWND, x: i32, y: i32) -> (HWND, i32, i32) {
+    unsafe {
+        let child = ChildWindowFromPoint(main, POINT { x, y });
+        if child == 0 || child == main {
+            return (main, x, y);
+        }
+        let mut origin = POINT::default();
+        ClientToScreen(child, &mut origin);
+        ScreenToClient(main, &mut origin);
+        (child, x - origin.x, y - origin.y)
     }
 }
 
