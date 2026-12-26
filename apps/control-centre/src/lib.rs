@@ -83,6 +83,14 @@ pub fn game_label(mode: &str, gaming: Option<bool>) -> (&'static str, bool) {
     }
 }
 
+/// Where a slider of 0 to 100 goes for a pointer at `x`. The knob's middle
+/// follows the pointer; past an end it stays there.
+pub fn slider_position(x: i32, left: i32, right: i32, knob: i32) -> i32 {
+    let room = (right - left - knob).max(1);
+    let x = x - left - knob / 2;
+    ((x * 100 + room / 2) / room).clamp(0, 100)
+}
+
 /// One sentence about the connection.
 pub fn connection_text(adapters: &[Adapter], connectivity: Connectivity) -> String {
     let up = |kind| {
@@ -183,6 +191,19 @@ mod tests {
         assert!(set_performance_mode(&path, "turbo").is_err());
         assert_eq!(game_mode(&path).unwrap(), "on");
         assert_eq!(theme(&path).unwrap(), "dark");
+    }
+
+    #[test]
+    fn a_slider_follows_the_pointer_and_stops_at_the_ends() {
+        let at = |x| slider_position(x, 10, 430, 20);
+        assert_eq!(at(20), 0);
+        assert_eq!(at(220), 50);
+        assert_eq!(at(420), 100);
+        // Dragged outside the bar.
+        assert_eq!(at(-300), 0);
+        assert_eq!(at(900), 100);
+        // A bar too small to have any room.
+        assert_eq!(slider_position(5, 0, 0, 20), 0);
     }
 
     #[test]

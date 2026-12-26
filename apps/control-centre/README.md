@@ -4,7 +4,7 @@ One small window for the settings you change often. It keeps nothing running aft
 
 **Nothing has run on Windows.** Use the [owner test](../../docs/control-centre/OWNER-TEST.md).
 
-- **Main volume:** one big slider and a mute button. Click anywhere on a slider to jump there.
+- **Main volume:** one big slider and a mute button. Press anywhere on a slider to jump there, and drag from the same press. Buttons shade and sit a little deeper under the pointer and when pressed, at once, with no animation.
 - **Brightness:** the slider with the sun changes the monitor itself, through its own controls (DDC/CI, `SetMonitorBrightness`), and all monitors together. It shows only when a monitor answers. Many monitors have a DDC/CI switch in their own menu; TVs and laptop panels do not answer. The idea comes from Twinkle Tray and Monitorian (both MIT); no code from them is used.
 - **Round buttons:**
 
@@ -28,4 +28,11 @@ It uses `audio-core`, `network-diagnostics`, `workspaces-core`, `settings` and `
 
 ```powershell
 cargo build --locked --release --manifest-path apps/control-centre/Cargo.toml
+```
+
+`src/render_test.rs` paints the window on a separate, never-shown desktop and saves BMP pictures of each theme, hover and press, and checks dragging. It does not change your settings, volume or screens:
+
+```powershell
+$env:RENDER_DIR = "$env:TEMP"
+cargo test --locked --manifest-path apps/control-centre/Cargo.toml render -- --ignored
 ```
