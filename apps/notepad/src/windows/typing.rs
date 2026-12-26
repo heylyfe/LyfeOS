@@ -320,18 +320,24 @@ pub(super) unsafe fn open(hwnd: HWND, state: &mut UiState) {
     }
 }
 
-/// Close the active tab, asking first when it has unsaved text.
-pub(super) unsafe fn close_tab(hwnd: HWND, state: &mut UiState) {
+/// Close a tab, asking first when it has unsaved text.
+pub(super) unsafe fn close_tab(hwnd: HWND, state: &mut UiState, id: TabId) {
     if !sync(state) {
         error_box(hwnd, "Not closed: the last change could not be applied.");
         return;
     }
     let app = &mut *state.app;
-    let Some(tab) = app.active_tab() else {
+    let front = app.active_tab_id();
+    let Ok(tab) = app.tab(id) else {
         return;
     };
-    let id = tab.id;
     if tab.dirty {
+        // The question is about the tab the user can see.
+        let _ = app.activate_tab(id);
+        super::refresh(hwnd);
+        let Ok(tab) = app.tab(id) else {
+            return;
+        };
         let text = wide(&format!("Save the changes to {}?", tab.title));
         let caption = wide("Notepad");
         match super::MessageBoxW(
@@ -353,6 +359,10 @@ pub(super) unsafe fn close_tab(hwnd: HWND, state: &mut UiState) {
     let _ = app.close_tab_force(id);
     if app.tabs().is_empty() {
         app.new_tab();
+    }
+    // Closing a tab behind leaves the one in front where it was.
+    if let Some(front) = front.filter(|front| *front != id) {
+        let _ = app.activate_tab(front);
     }
 }
 

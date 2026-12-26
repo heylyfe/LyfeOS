@@ -450,6 +450,44 @@ impl App {
         }
     }
 
+    pub fn cycle_tab_back(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active = (self.active + self.tabs.len() - 1) % self.tabs.len();
+        }
+    }
+
+    /// Ctrl+1 to Ctrl+8 pick a tab by its place; Ctrl+9 picks the last one.
+    pub fn activate_number(&mut self, number: usize) {
+        let index = if number == 9 {
+            self.tabs.len().wrapping_sub(1)
+        } else {
+            number.wrapping_sub(1)
+        };
+        if index < self.tabs.len() {
+            self.active = index;
+        }
+    }
+
+    /// Put a tab at another place in the strip. The tab in front stays there.
+    pub fn move_tab(&mut self, id: TabId, to: usize) -> Result<(), EditorError> {
+        let from = self
+            .tabs
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(EditorError::NoSuchTab(id))?;
+        let to = to.min(self.tabs.len() - 1);
+        if from == to {
+            return Ok(());
+        }
+        let front = self.active_tab_id();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        if let Some(index) = self.tabs.iter().position(|t| Some(t.id) == front) {
+            self.active = index;
+        }
+        self.save_session_now()
+    }
+
     fn alloc_id(&mut self) -> TabId {
         let id = self.next_tab_id;
         self.next_tab_id += 1;

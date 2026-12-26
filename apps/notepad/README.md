@@ -69,8 +69,16 @@ fields that still need owner clarification.
   20–500. The whole candidate is validated before any write; valid values
   apply to existing and new tabs and persist through the shared Settings
   crate. `appearance.theme` is shared with other LyfeOS apps.
-- **Type in the window.** Ctrl+N new tab, Ctrl+Shift+O open file, Ctrl+S save,
-  Ctrl+Shift+S save as, Ctrl+W close tab, Ctrl+F find, Ctrl+H replace, F3 find
+- **Tabs** sit above the text, as in Windows 11 Notepad. Ctrl+T or Ctrl+N (or
+  **+**, or a double-click on the empty strip) opens one; Ctrl+W, the cross or a
+  middle-click closes one, asking first when it has unsaved text. Ctrl+Tab and
+  Ctrl+Shift+Tab step through them, Ctrl+1 to Ctrl+8 pick by place, Ctrl+9 the
+  last. Drag a tab to move it. A dot marks unsaved text and the tooltip is the
+  full path. All tabs, their order and unsaved text come back at the next start,
+  and a file opened from Explorer becomes a tab in the open window. The strip is
+  Windows' own tab control, drawn in the theme's colours.
+- **Type in the window.** Ctrl+Shift+O open file, Ctrl+S save,
+  Ctrl+Shift+S save as, Ctrl+F find, Ctrl+H replace, F3 find
   next, Ctrl+Z/Ctrl+Y undo and redo. Unsaved tabs come back after closing. Files over
   2 million characters are read-only in the window.
 - **Ctrl+R opens recent files.** The 20 most recently opened absolute paths
