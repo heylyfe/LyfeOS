@@ -76,6 +76,6 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 # Desktop Agent (PR #105) uses Echo's MIT brain crates as git dependencies
-# pinned to one commit (e0195b65d5f128a620db471ea1a7adeadbde3153); recorded in
+# pinned to one commit (7b57c7d4aa9463981968cca895da0ef5b35f9e6d); recorded in
 # docs/THIRD_PARTY.md. Every other git source is still denied.
 allow-git = ["https://github.com/deegolol/echo"]

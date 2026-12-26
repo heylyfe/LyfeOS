@@ -1013,6 +1013,14 @@ fn completion_request(
         "Good morning",
         "{\"type\":\"response\",\"text\":\"Good morning! How can I help?\"}",
     );
+    example(
+        "Tell me one short fact about the ocean.",
+        "{\"type\":\"response\",\"text\":\"The ocean covers most of Earth's surface.\"}",
+    );
+    example(
+        "What is the capital of France?",
+        "{\"type\":\"response\",\"text\":\"Paris.\"}",
+    );
     if request.language == Language::French {
         example(
             "Language: fr\nInput:\nBonjour, qui es-tu ?",
@@ -1037,12 +1045,16 @@ fn completion_request(
             "{\"type\":\"escalate\",\"task\":\"Analyze the proof\",\"reason\":\"complex_reasoning\"}",
         );
     }
-    messages.extend(request.context.iter().map(|message| {
-        let role = match message.role {
-            MessageRole::User => "user",
-            MessageRole::Assistant => "assistant",
-        };
-        json!({"role": role, "content": message.text})
+    // Earlier turns look like the current one and like the answer asked for.
+    messages.extend(request.context.iter().map(|message| match message.role {
+        MessageRole::User => json!({
+            "role": "user",
+            "content": format!("Language: {}\nInput:\n{}", message.language, message.text)
+        }),
+        MessageRole::Assistant => json!({
+            "role": "assistant",
+            "content": json!({"type": "response", "text": message.text}).to_string()
+        }),
     }));
     messages.push(json!({
         "role": "user",
@@ -1317,6 +1329,19 @@ fn expect_status(response: HttpResponse, expected: u16) -> Result<Vec<u8>> {
         ));
     }
     let detail = String::from_utf8_lossy(&response.body);
+    if response.status == 400
+        && [
+            "exceed_context_size_error",
+            "exceeds the available context size",
+            "exceeds the context size",
+        ]
+        .iter()
+        .any(|words| detail.contains(words))
+    {
+        return Err(CoreError::ContextExceeded(
+            "the conversation is too long for the model's context window".to_string(),
+        ));
+    }
     let sanitized = sanitize(&detail, "", 512);
     Err(CoreError::ModelUnavailable(format!(
         "llama-server returned HTTP {}: {}",

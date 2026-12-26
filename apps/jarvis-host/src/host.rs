@@ -250,9 +250,11 @@ where
     let hidden = renderer.hide();
     let metrics = pipeline.metrics().snapshot();
     result?;
-    joined
-        .map_err(|_| "Voice thread panicked".to_string())?
-        .map_err(|error| error.to_string())?;
+    match joined.map_err(|_| "Voice thread panicked".to_string())? {
+        // Quitting right away cancels the voice thread before it starts.
+        Ok(_) | Err(lyfe_voice::error::VoiceError::Cancelled) => {}
+        Err(error) => return Err(error.to_string()),
+    }
     hidden?;
     Ok(metrics)
 }

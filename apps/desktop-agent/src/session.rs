@@ -1303,14 +1303,17 @@ impl<T: Transport> Session<T> {
             let Some(lines) = crate::undo::lines(&past.done) else {
                 continue;
             };
-            // Ctrl+Z in another window would undo something else.
-            if let (Some(then), Some(now)) = (&past.window, &window) {
-                if window_id(then) != window_id(now) {
-                    self.past.push(past);
-                    return Some(
-                        "done \"Another window is in front now. Go back to the one I worked in, then say undo that.\"".into(),
-                    );
-                }
+            // Ctrl+Z in another window would undo something else, also when
+            // it is unknown which window this is.
+            if past.window.as_deref().map(window_id) != window.as_deref().map(window_id) {
+                let why = match (&past.window, &window) {
+                    (Some(_), Some(_)) => "Another window is in front now.",
+                    _ => "I cannot see which window is in front now.",
+                };
+                self.past.push(past);
+                return Some(format!(
+                    "done \"{why} Go back to the one I worked in, then say undo that.\""
+                ));
             }
             return Some(lines);
         }
@@ -3424,5 +3427,44 @@ mod tests {
             panic!("another event");
         };
         assert_eq!(state.ax_focus.unwrap().role, "textfield");
+    }
+
+    #[test]
+    fn undo_stays_away_from_another_or_an_unknown_window() {
+        let (_client, brain) = mem_pair();
+        let settings = EchoSettings::default();
+        let mut session = Session::new(brain, Box::new(crate::LinesPlanner), settings, None);
+        let Some(freefall_lines::Parsed::Command(typed)) =
+            freefall_lines::parse_line("type \"hi\"", None, None, 0, None, true)
+        else {
+            panic!("not a command");
+        };
+        let own = Some("100:42:5:[0, 0, 800, 600]".to_string());
+        session.past.push(Past {
+            text: "type hi".into(),
+            done: vec![typed],
+            window: own.clone(),
+            at: Instant::now(),
+        });
+        for (window, says) in [
+            (
+                Some("200:42:5:[0, 0, 800, 600]".to_string()),
+                "Another window",
+            ),
+            (None, "cannot see which window"),
+        ] {
+            session.frame = Some(Frame {
+                window,
+                ..Frame::default()
+            });
+            let refused = session.undo_lines().unwrap();
+            assert!(refused.contains(says), "{refused}");
+            assert_eq!(session.past.len(), 1);
+        }
+        session.frame = Some(Frame {
+            window: own,
+            ..Frame::default()
+        });
+        assert!(session.undo_lines().unwrap().contains("ctrl+z"));
     }
 }

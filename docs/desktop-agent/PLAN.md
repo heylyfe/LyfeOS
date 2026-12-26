@@ -1,6 +1,6 @@
 # Desktop Agent: Echo in Rust, no Python
 
-Goal: everything Echo (https://github.com/deegolol/echo, MIT, commit `e0195b6`) does, with no Python runtime. Local model first (LFM 3 1.7B), cloud optional.
+Goal: everything Echo (https://github.com/deegolol/echo, MIT, commit `7b57c7d`) does, with no Python runtime. Local model first (LFM 3 1.7B), cloud optional.
 
 ## What Echo is today
 

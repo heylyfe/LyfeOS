@@ -298,6 +298,14 @@ jobs:
         working-directory: ${{ env.CRATE_DIR }}
         timeout-minutes: 15
         run: |
+          # Echo's 11 MB test cases stay out of Git; Cargo fetched them with the
+          # pinned Echo commit during the build.
+          if [ "$CRATE_DIR" = "third_party/echo-gate" ]; then
+            rev="$(sed -n 's/.*rev = "\(.\{7\}\).*/\1/p' Cargo.toml | head -n 1)"
+            fixture="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/git/checkouts/echo-*/"$rev"/clients/brain/gate/tests/fixtures/gate_cases.json)"
+            if command -v cygpath >/dev/null; then fixture="$(cygpath -w "$fixture")"; fi
+            export ECHO_GATE_FIXTURE="$fixture"
+          fi
           cargo test --locked --no-fail-fast 2>&1 | tee ci-test.log
           # A crate whose tests silently stop being found must not stay green.
           passed="$(sed 's/\x1b\[[0-9;]*m//g' ci-test.log | sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed.*/\1/p' | awk '{s+=$1} END {print s+0}')"
