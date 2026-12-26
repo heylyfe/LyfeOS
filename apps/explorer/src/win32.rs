@@ -447,6 +447,7 @@ extern "system" {
 extern "system" {
     pub fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
     pub fn CoUninitialize();
+    pub fn OleInitialize(reserved: *mut c_void) -> i32;
 }
 
 // UI Automation provider interfaces, in COM ABI order.
@@ -506,7 +507,12 @@ pub struct IRawElementProviderFragmentVtbl {
 
 #[link(name = "uiautomationcore")]
 extern "system" {
-    pub fn UiaReturnRawElementProvider(hwnd: HWND, wp: WPARAM, lp: LPARAM, provider: UiaPtr) -> LRESULT;
+    pub fn UiaReturnRawElementProvider(
+        hwnd: HWND,
+        wp: WPARAM,
+        lp: LPARAM,
+        provider: UiaPtr,
+    ) -> LRESULT;
 }
 
 #[link(name = "oleaut32")]
@@ -519,7 +525,8 @@ extern "system" {
 
 #[link(name = "gdi32")]
 extern "system" {
-    pub fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32) -> i32;
+    pub fn RoundRect(hdc: HDC, left: i32, top: i32, right: i32, bottom: i32, w: i32, h: i32)
+        -> i32;
     pub fn CreateRoundRectRgn(
         left: i32,
         top: i32,
@@ -542,5 +549,159 @@ extern "system" {
         step: u32,
         background: isize,
         flags: u32,
+    ) -> i32;
+}
+
+// Menu popup, shell menu and vector icons.
+pub const WM_RBUTTONDOWN: u32 = 0x0204;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
+pub const WM_DRAWITEM: u32 = 0x002B;
+pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WM_SYSCOLORCHANGE: u32 = 0x0015;
+pub const WM_SETTINGCHANGE: u32 = 0x001A;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WS_POPUP: u32 = 0x8000_0000;
+pub const WS_DISABLED: u32 = 0x0800_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+pub const WS_EX_TOPMOST: u32 = 0x0000_0008;
+pub const CS_DROPSHADOW: u32 = 0x0002_0000;
+pub const BS_OWNERDRAW: u32 = 0x000B;
+pub const ODS_SELECTED: u32 = 0x0001;
+pub const ODS_FOCUS: u32 = 0x0010;
+pub const VK_SPACE: usize = 0x20;
+pub const VK_END: usize = 0x23;
+pub const VK_HOME: usize = 0x24;
+pub const VK_APPS: usize = 0x5D;
+pub const VK_F10: usize = 0x79;
+
+#[repr(C)]
+pub struct DRAWITEMSTRUCT {
+    pub CtlType: u32,
+    pub CtlID: u32,
+    pub itemID: u32,
+    pub itemAction: u32,
+    pub itemState: u32,
+    pub hwndItem: HWND,
+    pub hDC: HDC,
+    pub rcItem: RECT,
+    pub itemData: usize,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct MONITORINFO {
+    pub cbSize: u32,
+    pub rcMonitor: RECT,
+    pub rcWork: RECT,
+    pub dwFlags: u32,
+}
+
+#[repr(C)]
+pub struct HighContrast {
+    pub size: u32,
+    pub flags: u32,
+    pub scheme: *mut u16,
+}
+
+#[repr(C)]
+pub struct ShellExecuteInfo {
+    pub size: u32,
+    pub mask: u32,
+    pub hwnd: HWND,
+    pub verb: *const u16,
+    pub file: *const u16,
+    pub parameters: *const u16,
+    pub directory: *const u16,
+    pub show: i32,
+    pub instance: isize,
+    pub id_list: *mut c_void,
+    pub class: *const u16,
+    pub class_key: isize,
+    pub hot_key: u32,
+    pub icon: isize,
+    pub process: isize,
+}
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn DestroyWindow(hwnd: HWND) -> i32;
+    pub fn GetFocus() -> HWND;
+    pub fn SetActiveWindow(hwnd: HWND) -> HWND;
+    pub fn ClientToScreen(hwnd: HWND, pt: *mut POINT) -> i32;
+    pub fn MonitorFromPoint(pt: POINT, flags: u32) -> isize;
+    pub fn GetMonitorInfoW(monitor: isize, info: *mut MONITORINFO) -> i32;
+    pub fn SystemParametersInfoW(action: u32, param: u32, data: *mut c_void, ini: u32) -> i32;
+    pub fn GetSysColor(index: i32) -> u32;
+    pub fn OpenClipboard(owner: HWND) -> i32;
+    pub fn EmptyClipboard() -> i32;
+    pub fn SetClipboardData(format: u32, handle: isize) -> isize;
+    pub fn CloseClipboard() -> i32;
+    pub fn GetMenuItemCount(menu: HMENU) -> i32;
+}
+
+#[link(name = "msimg32")]
+extern "system" {
+    pub fn AlphaBlend(
+        dst: HDC,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        src: HDC,
+        sx: i32,
+        sy: i32,
+        sw: i32,
+        sh: i32,
+        blend: u32,
+    ) -> i32;
+}
+
+#[link(name = "dwmapi")]
+extern "system" {
+    pub fn DwmSetWindowAttribute(hwnd: HWND, attr: u32, value: *const c_void, size: u32) -> i32;
+}
+
+#[link(name = "shell32")]
+extern "system" {
+    pub fn SHParseDisplayName(
+        name: *const u16,
+        bind: *mut c_void,
+        pidl: *mut *mut c_void,
+        sfgao: u32,
+        out: *mut u32,
+    ) -> i32;
+    pub fn SHBindToParent(
+        pidl: *mut c_void,
+        iid: *const [u8; 16],
+        folder: *mut *mut c_void,
+        child: *mut *mut c_void,
+    ) -> i32;
+    pub fn SHBindToObject(
+        folder: *mut c_void,
+        pidl: *mut c_void,
+        bind: *mut c_void,
+        iid: *const [u8; 16],
+        out: *mut *mut c_void,
+    ) -> i32;
+    pub fn SHOpenFolderAndSelectItems(
+        folder: *mut c_void,
+        count: u32,
+        items: *const *mut c_void,
+        flags: u32,
+    ) -> i32;
+    pub fn SHOpenWithDialog(owner: HWND, info: *const c_void) -> i32;
+    pub fn ShellExecuteExW(info: *mut ShellExecuteInfo) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoTaskMemFree(p: *mut c_void);
+    pub fn CoCreateInstance(
+        clsid: *const [u8; 16],
+        outer: *mut c_void,
+        context: u32,
+        iid: *const [u8; 16],
+        out: *mut *mut c_void,
     ) -> i32;
 }

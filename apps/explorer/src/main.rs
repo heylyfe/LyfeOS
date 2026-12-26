@@ -9,56 +9,48 @@
 //! so idle and minimized states do no continuous work. Optional administrator
 //! storage mode is designed but not implemented; see EXPLORER_P0P1_REPORT.md.
 
-mod win32;
 mod fileops;
-mod uia;
-mod metrics;
-mod thumbs;
-mod undo;
-mod palette;
-mod shellicons;
 mod home;
+mod icons;
+mod menu;
+#[cfg(test)]
+mod menu_live_test;
+mod metrics;
+mod palette;
+mod shell;
+mod shellicons;
+mod theme;
+mod thumbs;
+mod uia;
+mod undo;
+mod view;
+mod win32;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use lyfe_storage::engine::StorageEngine;
 use lyfe_storage::explorer::{date_group, DateGroup, ExplorerStorage};
 use lyfe_storage::model::Metric;
 use lyfe_storage::treemap::{squarify, Rect};
+use theme::Theme;
+#[cfg(test)]
+use view::columns;
+use view::Row;
 use win32::*;
 
-// Semantic colors now use the owner-approved palette (docs/DESIGN.md).
-// MUTED/DANGER are the contrast-safe derivatives computed by palette::light()
-// (slate/rose mixed toward ink); pastels stay fills-only per palette tests.
-const PAPER: u32 = palette::PAPER;
-const INK: u32 = palette::INK;
-const COBALT: u32 = palette::COBALT;
-const SKY: u32 = palette::SKY;
-const LILAC: u32 = palette::LAVENDER;
-const WHITE: u32 = rgb(0xFF, 0xFF, 0xFF);
-const MUTED: u32 = rgb(0x66, 0x6C, 0x81); // palette::light().text_muted
-const DANGER: u32 = rgb(0x96, 0x5B, 0x71); // palette::light().danger
-// Approved pastel category colors (owner-approved palette, 2026-12-19).
-const SAKURA_C: u32 = palette::SAKURA;
-const LAVENDER_C: u32 = palette::LAVENDER;
-const SKY_C: u32 = palette::SKY;
-const MINT_C: u32 = palette::MINT;
-const PEACH_C: u32 = palette::PEACH;
-const BUTTER_C: u32 = palette::BUTTER;
+const ROW_H_BASE: i32 = 32;
+const TAB_H_BASE: i32 = 42;
+const NAV_H_BASE: i32 = 48;
+const CMD_H_BASE: i32 = 44;
 
-const ROW_H_BASE: i32 = 26;
-const TAB_H_BASE: i32 = 34;
-const NAV_H_BASE: i32 = 40;
-const CMD_H_BASE: i32 = 36;
-
-const STATUS_H_BASE: i32 = 28;
-const PREVIEW_W_BASE: i32 = 330;
-const SIDEBAR_W_BASE: i32 = 200;
+const STATUS_H_BASE: i32 = 30;
+const PREVIEW_W_BASE: i32 = 300;
+const SIDEBAR_W_BASE: i32 = 232;
 /// Layout metrics scale with the window's DPI. Fonts and the major
 /// regions use these accessors, so a DPI change re-lays out correctly.
 static DPI: AtomicI32 = AtomicI32::new(96);
@@ -96,8 +88,6 @@ fn sidebar_w() -> i32 {
     metrics::metrics_for(DPI.load(Ordering::Relaxed)).sidebar_w
 }
 
-const WM_CLOSE: u32 = 0x0010;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ViewMode {
     Details,
@@ -110,6 +100,7 @@ enum SortKey {
     Name,
     Size,
     Date,
+    Type,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +131,8 @@ struct Entry {
     allocated: Option<u64>,
     modified_local: i64,
     group: DateGroup,
+    /// Windows' type name ("Text Document").
+    kind: String,
 }
 
 #[derive(Clone, Default)]
@@ -330,6 +323,8 @@ enum Action {
     OpenFile(PathBuf),
     /// Opt in/out of the local recent-files list (applied outside the lock).
     ToggleRecent,
+    /// Open the Windows Recycle Bin.
+    RecycleBin,
 }
 
 struct Hit {
@@ -349,7 +344,7 @@ struct Button {
     rect: RECT,
     action: Action,
     label: String,
-    icon: Option<Icon>,
+    icon: Option<icons::Glyph>,
     show_label: bool,
 }
 
@@ -443,6 +438,18 @@ enum PendingOp {
     Open(PathBuf),
     Undo,
     Help,
+    /// The classic Windows menu, for shell extensions.
+    ShellMenu {
+        folder: PathBuf,
+        paths: Vec<PathBuf>,
+        at: POINT,
+        extended: bool,
+    },
+    Properties(PathBuf, Vec<PathBuf>),
+    OpenWith(PathBuf),
+    ShowInWindows(PathBuf),
+    CopyPath(Vec<PathBuf>),
+    RecycleBin,
 }
 
 const M_OPEN: usize = 1;
@@ -455,12 +462,140 @@ const M_DELETE: usize = 7;
 const M_NEW: usize = 8;
 const M_REFRESH: usize = 9;
 const M_DELETE_FOREVER: usize = 10;
+const M_OPEN_WITH: usize = 11;
+const M_FAVORITE: usize = 12;
+const M_COPY_PATH: usize = 13;
+const M_SHOW_IN_WINDOWS: usize = 14;
+const M_PROPERTIES: usize = 15;
+const M_MORE: usize = 16;
+const M_SORT_NAME: usize = 17;
+const M_SORT_DATE: usize = 18;
+const M_SORT_TYPE: usize = 19;
+const M_SORT_SIZE: usize = 20;
+const M_SORT_ASC: usize = 21;
+const M_SORT_DESC: usize = 22;
+const M_GROUP: usize = 23;
+const M_VIEW_DETAILS: usize = 24;
+const M_VIEW_ICONS: usize = 25;
+const M_VIEW_TREEMAP: usize = 26;
 
+/// What the right-click menu is about.
 #[derive(Clone, Default)]
 struct MenuCtx {
     has_sel: bool,
     sel_is_dir: bool,
     can_paste: bool,
+    on_home: bool,
+    /// Shift was held when the menu opened.
+    shift: bool,
+    /// `None` when the selection cannot be a favourite (not a folder, or a
+    /// built-in one), else whether it is one already.
+    favorite: Option<bool>,
+    selected: Vec<PathBuf>,
+    prefs: ViewPrefs,
+}
+
+/// The right-click menu for a selection or for a folder's background.
+fn context_model(c: &MenuCtx) -> menu::Model {
+    use icons::Glyph;
+    use menu::Item;
+    let item = |id, label: &str, key, glyph| Item::new(id, label, key, Some(glyph));
+    let paste = item(M_PASTE, "Paste", 'P', Glyph::Paste)
+        .hint("Ctrl+V")
+        .disabled(!c.can_paste);
+    let new_folder = item(M_NEW, "New folder", 'N', Glyph::NewFolder).hint("F7");
+    let refresh = item(M_REFRESH, "Refresh", 'F', Glyph::Refresh);
+    let more = item(M_MORE, "More options", 'I', Glyph::MoreHorizontal);
+    let copy_path = item(M_COPY_PATH, "Copy path", 'Y', Glyph::Link).hint("Ctrl+Shift+C");
+    let in_windows = item(
+        M_SHOW_IN_WINDOWS,
+        "Show in Windows File Explorer",
+        'W',
+        Glyph::External,
+    );
+    let properties = item(M_PROPERTIES, "Properties", 'R', Glyph::Info).hint("Alt+Enter");
+    let mut actions = Vec::new();
+    let mut items = Vec::new();
+    if c.has_sel {
+        actions.push(item(M_CUT, "Cut", 'T', Glyph::Cut));
+        actions.push(item(M_COPY, "Copy", 'C', Glyph::Copy));
+        if c.can_paste {
+            actions.push(paste.clone());
+        }
+        actions.push(item(M_RENAME, "Rename", 'M', Glyph::Rename));
+        // With Shift held, Delete means delete for good, as in Windows.
+        actions.push(if c.shift {
+            item(M_DELETE_FOREVER, "Delete", 'D', Glyph::TrashForever)
+                .hint("permanently")
+                .danger()
+        } else {
+            item(M_DELETE, "Delete", 'D', Glyph::Trash)
+        });
+
+        items.push(item(M_OPEN, "Open", 'O', Glyph::Open).hint("Enter"));
+        if c.sel_is_dir {
+            items.push(item(M_OPEN_TAB, "Open in new tab", 'B', Glyph::NewTab));
+        } else {
+            items.push(item(M_OPEN_WITH, "Open with…", 'H', Glyph::OpenWith));
+        }
+        items.push(Item::separator());
+        match c.favorite {
+            Some(false) => items.push(item(M_FAVORITE, "Add to favorites", 'A', Glyph::Star)),
+            Some(true) => items.push(item(M_FAVORITE, "Remove from favorites", 'A', Glyph::Star)),
+            None => {}
+        }
+        items.push(copy_path);
+        items.push(in_windows);
+        items.push(Item::separator());
+        items.push(
+            item(
+                M_DELETE_FOREVER,
+                "Delete permanently",
+                'E',
+                Glyph::TrashForever,
+            )
+            .hint("Shift+Del")
+            .danger(),
+        );
+        items.push(new_folder);
+        items.push(refresh);
+        items.push(Item::separator());
+        items.push(properties);
+        items.push(Item::separator());
+        items.push(more);
+    } else if c.on_home {
+        items.push(refresh);
+    } else {
+        let p = c.prefs;
+        let check = |id, label: &str, key, on: bool| Item::new(id, label, key, None).checked(on);
+        items.push(new_folder);
+        items.push(paste);
+        items.push(refresh);
+        items.push(Item::separator());
+        items.push(Item::new(0, "Sort by", 'S', Some(Glyph::Sort)).sub(vec![
+            check(M_SORT_NAME, "Name", 'N', p.sort == SortKey::Name),
+            check(M_SORT_DATE, "Date modified", 'M', p.sort == SortKey::Date),
+            check(M_SORT_TYPE, "Type", 'T', p.sort == SortKey::Type),
+            check(M_SORT_SIZE, "Size", 'S', p.sort == SortKey::Size),
+            Item::separator(),
+            check(M_SORT_ASC, "Ascending", 'A', p.asc),
+            check(M_SORT_DESC, "Descending", 'D', !p.asc),
+            Item::separator(),
+            check(M_GROUP, "Group by date", 'G', p.group).hint("Ctrl+G"),
+        ]));
+        items.push(Item::new(0, "View", 'V', Some(Glyph::Grid)).sub(vec![
+            check(M_VIEW_DETAILS, "Details", 'D', p.view == ViewMode::Details),
+            check(M_VIEW_ICONS, "Icons", 'I', p.view == ViewMode::Icons),
+            check(M_VIEW_TREEMAP, "Treemap", 'T', p.view == ViewMode::Treemap),
+        ]));
+        items.push(Item::separator());
+        items.push(copy_path);
+        items.push(in_windows);
+        items.push(properties);
+        items.push(Item::separator());
+        items.push(more);
+    }
+    menu::Model { actions, items }
 }
 
 impl PendingOp {
@@ -477,6 +612,12 @@ impl PendingOp {
             PendingOp::Open(p) => format!("Open '{}'?", p.display()),
             PendingOp::Undo => "Undo the last operation?".to_string(),
             PendingOp::Help => "Explorer help".to_string(),
+            PendingOp::ShellMenu { .. } => "Windows menu".to_string(),
+            PendingOp::Properties(..) => "Properties".to_string(),
+            PendingOp::OpenWith(p) => format!("Open '{}' with", p.display()),
+            PendingOp::ShowInWindows(p) => format!("Show '{}' in Windows", p.display()),
+            PendingOp::CopyPath(_) => "Copy path".to_string(),
+            PendingOp::RecycleBin => "Recycle Bin".to_string(),
         }
     }
 }
@@ -587,7 +728,14 @@ fn default_bookmarks() -> Vec<PathBuf> {
     let mut v = Vec::new();
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
         v.push(home.clone());
-        for name in ["Desktop", "Downloads", "Documents", "Pictures"] {
+        for name in [
+            "Desktop",
+            "Downloads",
+            "Documents",
+            "Pictures",
+            "Music",
+            "Videos",
+        ] {
             let p = home.join(name);
             if p.is_dir() {
                 v.push(p);
@@ -627,6 +775,7 @@ fn load_saved_state(path: &Path) -> SavedState {
                         sort: match f[3] {
                             "1" => SortKey::Size,
                             "2" => SortKey::Date,
+                            "3" => SortKey::Type,
                             _ => SortKey::Name,
                         },
                         asc: f[4] == "1",
@@ -667,6 +816,7 @@ fn save_saved_state(path: &Path, s: &SavedState) -> std::io::Result<()> {
             SortKey::Name => 0,
             SortKey::Size => 1,
             SortKey::Date => 2,
+            SortKey::Type => 3,
         };
         out.push_str(&format!(
             "pref\t{}\t{}\t{}\t{}\t{}\n",
@@ -690,9 +840,10 @@ struct App {
     active_tab: usize,
     preview: bool,
     dark: bool,
+    /// System high-contrast colors, when that mode is on.
+    contrast: Option<Theme>,
     collapsed: HashSet<DateGroup>,
     engine: Option<ExplorerStorage>,
-    sizes_cached: bool,
     status: String,
     client: RECT,
     edit_rect: RECT,
@@ -759,7 +910,6 @@ struct App {
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
-static DARK_MODE: AtomicBool = AtomicBool::new(false);
 
 // ---------------------------------------------------------------------------
 // Time and formatting
@@ -879,11 +1029,12 @@ fn crumbs(path: &Path) -> Vec<(String, PathBuf)> {
 /// layout can be tested without a window.
 fn pane_rects(client: RECT, dual: bool, preview: bool) -> [RECT; 2] {
     let preview_w = if preview { preview_w() + 8 } else { 0 };
+    // Inside the content card, above the status bar.
     let area = RECT::new(
         sidebar_w() + 8,
-        tab_h() + bar_h() + 8,
-        (client.w() - sidebar_w() - 16).max(0),
-        (client.h() - tab_h() - bar_h() - status_h() - 16).max(0),
+        tab_h() + bar_h(),
+        (client.w() - sidebar_w() - 24).max(0),
+        (client.h() - tab_h() - bar_h() - status_h() - 9).max(0),
     );
     let usable = (area.w() - preview_w).max(0);
     let gap = 8;
@@ -915,6 +1066,7 @@ fn list_entries(path: &Path) -> (Vec<Entry>, Option<String>) {
     };
     let mut entries = Vec::new();
     let mut error = None;
+    let mut kinds = shellicons::TypeNames::default();
     for item in rd {
         let Ok(item) = item else {
             error = Some("Some entries could not be read".to_string());
@@ -936,7 +1088,9 @@ fn list_entries(path: &Path) -> (Vec<Entry>, Option<String>) {
             .map(local_of)
             .unwrap_or(0);
         let group = date_group(modified, now, 0, 0);
+        let kind = kinds.name(&p, is_dir);
         entries.push(Entry {
+            kind,
             name: item.file_name().to_string_lossy().into_owned(),
             path: p,
             is_dir,
@@ -984,48 +1138,23 @@ fn category_of(e: &Entry) -> usize {
     }
 }
 
-fn category_fill(cat: usize) -> u32 {
-    match cat {
-        0 => COBALT,
-        1 => SKY,
-        2 => LILAC,
-        3 => mix(COBALT, LILAC, 0.55),
-        _ => mix(INK, PAPER, 0.85),
-    }
-}
-
-fn category_text(cat: usize) -> u32 {
-    match cat {
-        0 | 3 => PAPER,
-        _ => INK,
-    }
-}
-
 // ---------------------------------------------------------------------------
 // GDI helpers
 // ---------------------------------------------------------------------------
 
 struct Gdi {
     hdc: HDC,
-    dark: bool,
-    accent: usize,
     brushes: Vec<(u32, HBRUSH)>,
 }
 
 impl Gdi {
-    fn new(hdc: HDC, dark: bool, accent: usize) -> Gdi {
+    fn new(hdc: HDC) -> Gdi {
         Gdi {
             hdc,
-            dark,
-            accent,
             brushes: Vec::new(),
         }
     }
-    fn map(&self, color: u32) -> u32 {
-        theme_color(color, self.dark, self.accent)
-    }
     fn brush(&mut self, color: u32) -> HBRUSH {
-        let color = self.map(color);
         if let Some((_, b)) = self.brushes.iter().find(|(c, _)| *c == color) {
             return *b;
         }
@@ -1047,7 +1176,6 @@ impl Gdi {
     }
     fn text(&mut self, r: RECT, s: &str, font: HFONT, color: u32, fmt: u32) {
         let w = wide(s);
-        let color = self.map(color);
         let mut rect = r;
         unsafe {
             SelectObject(self.hdc, font);
@@ -1073,81 +1201,10 @@ impl Gdi {
         rect.w()
     }
 
-    fn line(&mut self, a: POINT, b: POINT, color: u32, width: i32) {
-        let color = self.map(color);
-        unsafe {
-            let pen = CreatePen(PS_SOLID, width, color);
-            let old = SelectObject(self.hdc, pen);
-            MoveToEx(self.hdc, a.x, a.y, std::ptr::null_mut());
-            LineTo(self.hdc, b.x, b.y);
-            SelectObject(self.hdc, old);
-            DeleteObject(pen);
-        }
-    }
-
-    fn poly(&mut self, pts: &[POINT], color: u32) {
-        if pts.len() < 3 {
-            return;
-        }
-        let brush = self.brush(color);
-        let color = self.map(color);
-        unsafe {
-            let old_b = SelectObject(self.hdc, brush);
-            let pen = CreatePen(PS_SOLID, 1, color);
-            let old_p = SelectObject(self.hdc, pen);
-            let mut v = pts.to_vec();
-            Polygon(self.hdc, v.as_mut_ptr(), v.len() as i32);
-            SelectObject(self.hdc, old_p);
-            DeleteObject(pen);
-            SelectObject(self.hdc, old_b);
-        }
-    }
-
-    fn boxed(&mut self, r: RECT, fill: u32) {
-        let brush = self.brush(fill);
-        let color = self.map(fill);
-        unsafe {
-            let old_b = SelectObject(self.hdc, brush);
-            let pen = CreatePen(PS_SOLID, 1, color);
-            let old_p = SelectObject(self.hdc, pen);
-            Rectangle(self.hdc, r.left, r.top, r.right, r.bottom);
-            SelectObject(self.hdc, old_p);
-            DeleteObject(pen);
-            SelectObject(self.hdc, old_b);
-        }
-    }
-
-    fn ellipse_outline(&mut self, r: RECT, color: u32, width: i32) {
-        let color = self.map(color);
-        unsafe {
-            let pen = CreatePen(PS_SOLID, width, color);
-            let old_p = SelectObject(self.hdc, pen);
-            let old_b = SelectObject(self.hdc, GetStockObject(NULL_BRUSH));
-            Ellipse(self.hdc, r.left, r.top, r.right, r.bottom);
-            SelectObject(self.hdc, old_b);
-            SelectObject(self.hdc, old_p);
-            DeleteObject(pen);
-        }
-    }
-
-    fn ellipse_filled(&mut self, r: RECT, color: u32) {
-        let brush = self.brush(color);
-        let color = self.map(color);
-        unsafe {
-            let old_b = SelectObject(self.hdc, brush);
-            let pen = CreatePen(PS_SOLID, 1, color);
-            let old_p = SelectObject(self.hdc, pen);
-            Ellipse(self.hdc, r.left, r.top, r.right, r.bottom);
-            SelectObject(self.hdc, old_p);
-            DeleteObject(pen);
-            SelectObject(self.hdc, old_b);
-        }
-    }
-
     /// Filled rounded rectangle (radius in pixels, already DPI-scaled by caller).
     fn fill_round(&mut self, r: RECT, radius: i32, color: u32) {
         let brush = self.brush(color);
-        let edge = self.map(color);
+        let edge = color;
         unsafe {
             let old_b = SelectObject(self.hdc, brush);
             let pen = CreatePen(PS_SOLID, 1, edge);
@@ -1169,7 +1226,6 @@ impl Gdi {
 
     /// Rounded rectangle outline.
     fn frame_round(&mut self, r: RECT, radius: i32, color: u32) {
-        let color = self.map(color);
         unsafe {
             let pen = CreatePen(PS_SOLID, 1, color);
             let old_p = SelectObject(self.hdc, pen);
@@ -1202,100 +1258,6 @@ impl Gdi {
     }
 }
 
-/// Hue-preserving lightness inversion used for the dark theme. Applied at the
-/// GDI boundary so every existing colour (including mixes) maps coherently.
-/// Maps semantic colors through the active accent and theme. Dark mode uses
-/// the designed palette::dark() tokens (no lightness inversion for known
-/// colors); unknown mixes keep the hue-preserving inversion fallback.
-fn theme_color(color: u32, dark: bool, accent: usize) -> u32 {
-    let accent = palette::Accent::ALL[accent % palette::Accent::ALL.len()];
-    if !dark {
-        if color == COBALT {
-            // Light pastel accents are too low-contrast for strokes and focus
-            // indicators on Paper; use hue-preserved darker derivatives there
-            // (fills keep the pure pastel via the *_C constants).
-            let c = accent.accent_color();
-            return match accent {
-                palette::Accent::Rose => mix(c, INK, 0.35),
-                palette::Accent::Periwinkle => mix(c, INK, 0.5),
-                _ => c,
-            };
-        }
-        return color;
-    }
-    let p = palette::dark().with_accent(accent);
-    match color {
-        c if c == PAPER => p.surface,
-        c if c == WHITE => p.surface_alt,
-        c if c == INK => p.text,
-        c if c == MUTED => p.text_muted,
-        c if c == COBALT => match accent {
-            // Deep cobalt is too dark on the dark surface; lighten for strokes.
-            palette::Accent::Cobalt => mix(p.accent, WHITE, 0.45),
-            _ => p.accent,
-        },
-        c if c == SKY => p.selection,
-        c if c == LILAC => mix(p.surface, palette::LAVENDER, 0.25),
-        c if c == DANGER => p.danger,
-        c if c == SAKURA_C => p.categories[0],
-        c if c == LAVENDER_C => p.categories[1],
-        c if c == SKY_C => p.categories[2],
-        c if c == MINT_C => p.categories[3],
-        c if c == PEACH_C => p.categories[4],
-        c if c == BUTTER_C => p.categories[5],
-        _ => invert_lightness(color),
-    }
-}
-
-fn invert_lightness(color: u32) -> u32 {
-    let r = (color & 0xFF) as f32 / 255.0;
-    let g = ((color >> 8) & 0xFF) as f32 / 255.0;
-    let b = ((color >> 16) & 0xFF) as f32 / 255.0;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) / 2.0;
-    let d = max - min;
-    if d < f32::EPSILON {
-        let v = (1.0 - l) * 255.0;
-        let v = v.clamp(0.0, 255.0) as u8;
-        return rgb(v, v, v);
-    }
-    let s = if l > 0.5 {
-        d / (2.0 - max - min)
-    } else {
-        d / (max + min)
-    };
-    let h = if max == r {
-        ((g - b) / d).rem_euclid(6.0)
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    let l = 1.0 - l;
-    let q = if l < 0.5 {
-        l * (1.0 + s)
-    } else {
-        l + s - l * s
-    };
-    let p = 2.0 * l - q;
-    let h = h / 6.0;
-    let hue = |t: f32| -> f32 {
-        let t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        }
-    };
-    let to = |v: f32| (v * 255.0).clamp(0.0, 255.0) as u8;
-    rgb(to(hue(h + 1.0 / 3.0)), to(hue(h)), to(hue(h - 1.0 / 3.0)))
-}
-
 impl Drop for Gdi {
     fn drop(&mut self) {
         for (_, b) in self.brushes.drain(..) {
@@ -1304,298 +1266,6 @@ impl Drop for Gdi {
             }
         }
     }
-}
-
-fn pt(x: i32, y: i32) -> POINT {
-    POINT { x, y }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Icon {
-    Back,
-    Forward,
-    Up,
-    Refresh,
-    Go,
-    List,
-    Treemap,
-    Dual,
-    Single,
-    Eye,
-    New,
-    Trash,
-    Copy,
-    Cut,
-    Paste,
-    Rename,
-    Sort,
-    More,
-    Search,
-    Sun,
-    Moon,
-    Folder,
-    File,
-    Drive,
-    Plus,
-    Close,
-}
-
-fn outline(g: &mut Gdi, r: RECT, color: u32) {
-    g.line(pt(r.left, r.top), pt(r.right - 1, r.top), color, 1);
-    g.line(
-        pt(r.right - 1, r.top),
-        pt(r.right - 1, r.bottom - 1),
-        color,
-        1,
-    );
-    g.line(
-        pt(r.right - 1, r.bottom - 1),
-        pt(r.left, r.bottom - 1),
-        color,
-        1,
-    );
-    g.line(pt(r.left, r.bottom - 1), pt(r.left, r.top), color, 1);
-}
-
-/// Original 16x16-ish icons drawn with GDI primitives (no fonts, no emoji).
-fn draw_icon(g: &mut Gdi, icon: Icon, area: RECT, color: u32) {
-    let s = area.w().min(area.h()).min(32);
-    let r = RECT::new(
-        area.left + (area.w() - s) / 2,
-        area.top + (area.h() - s) / 2,
-        s,
-        s,
-    );
-    let (cx, cy) = (r.left + s / 2, r.top + s / 2);
-    match icon {
-        Icon::Back => {
-            g.line(pt(cx + 3, cy - 5), pt(cx - 3, cy), color, 2);
-            g.line(pt(cx - 3, cy), pt(cx + 3, cy + 5), color, 2);
-        }
-        Icon::Forward => {
-            g.line(pt(cx - 3, cy - 5), pt(cx + 3, cy), color, 2);
-            g.line(pt(cx + 3, cy), pt(cx - 3, cy + 5), color, 2);
-        }
-        Icon::Up => {
-            g.line(pt(cx - 5, cy + 3), pt(cx, cy - 3), color, 2);
-            g.line(pt(cx, cy - 3), pt(cx + 5, cy + 3), color, 2);
-        }
-        Icon::Go => {
-            g.line(pt(cx - 6, cy), pt(cx + 4, cy), color, 2);
-            g.poly(
-                &[pt(cx + 2, cy - 4), pt(cx + 7, cy), pt(cx + 2, cy + 4)],
-                color,
-            );
-        }
-        Icon::List => {
-            for dy in [-5, 0, 5] {
-                g.ellipse_filled(RECT::new(cx - 7, cy + dy - 1, 2, 2), color);
-                g.line(pt(cx - 3, cy + dy), pt(cx + 7, cy + dy), color, 2);
-            }
-        }
-        Icon::Treemap => {
-            g.boxed(RECT::new(r.left + 1, r.top + 1, 8, 12), color);
-            g.boxed(RECT::new(r.left + 10, r.top + 1, 6, 6), color);
-            g.boxed(RECT::new(r.left + 10, r.top + 8, 6, 5), color);
-        }
-        Icon::Dual => {
-            outline(g, RECT::new(r.left, r.top + 2, 7, 12), color);
-            outline(g, RECT::new(r.left + 8, r.top + 2, 7, 12), color);
-        }
-        Icon::Single => {
-            outline(g, RECT::new(r.left + 2, r.top + 2, 12, 12), color);
-        }
-        Icon::Eye => {
-            g.ellipse_outline(RECT::new(cx - 7, cy - 4, 14, 8), color, 2);
-            g.ellipse_filled(RECT::new(cx - 2, cy - 2, 4, 4), color);
-        }
-        Icon::New => {
-            g.line(pt(cx - 5, cy), pt(cx + 5, cy), color, 2);
-            g.line(pt(cx, cy - 5), pt(cx, cy + 5), color, 2);
-        }
-        Icon::Trash => {
-            g.line(pt(cx - 6, cy - 5), pt(cx + 6, cy - 5), color, 2);
-            g.line(pt(cx - 2, cy - 7), pt(cx + 2, cy - 7), color, 2);
-            g.poly(
-                &[
-                    pt(cx - 5, cy - 4),
-                    pt(cx + 5, cy - 4),
-                    pt(cx + 4, cy + 7),
-                    pt(cx - 4, cy + 7),
-                ],
-                color,
-            );
-            g.line(pt(cx - 1, cy - 1), pt(cx - 1, cy + 4), WHITE, 1);
-            g.line(pt(cx + 2, cy - 1), pt(cx + 2, cy + 4), WHITE, 1);
-        }
-        Icon::Copy => {
-            outline(g, RECT::new(r.left + 1, r.top + 1, 9, 11), color);
-            outline(g, RECT::new(r.left + 5, r.top + 4, 9, 11), color);
-        }
-        Icon::Refresh => {
-            let mut prev = pt(cx, cy - 6);
-            for i in 1..=12 {
-                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * 1.6 * i as f32 / 12.0;
-                let p = pt(cx + (6.0 * a.cos()) as i32, cy + (6.0 * a.sin()) as i32);
-                g.line(prev, p, color, 2);
-                prev = p;
-            }
-            g.poly(
-                &[
-                    pt(prev.x - 3, prev.y - 3),
-                    pt(prev.x + 3, prev.y - 1),
-                    pt(prev.x - 1, prev.y + 3),
-                ],
-                color,
-            );
-        }
-        Icon::Cut => {
-            g.line(pt(cx - 5, cy - 6), pt(cx + 3, cy + 3), color, 1);
-            g.line(pt(cx + 5, cy - 6), pt(cx - 3, cy + 3), color, 1);
-            g.ellipse_outline(RECT::new(cx - 6, cy + 2, 4, 4), color, 1);
-            g.ellipse_outline(RECT::new(cx + 2, cy + 2, 4, 4), color, 1);
-        }
-        Icon::Paste => {
-            outline(g, RECT::new(cx - 5, cy - 5, 10, 12), color);
-            g.boxed(RECT::new(cx - 2, cy - 7, 4, 3), color);
-            g.line(pt(cx - 2, cy), pt(cx + 2, cy), color, 1);
-            g.line(pt(cx - 2, cy + 3), pt(cx + 2, cy + 3), color, 1);
-        }
-        Icon::Rename => {
-            g.line(pt(cx - 5, cy + 5), pt(cx + 3, cy - 3), color, 3);
-            g.poly(
-                &[
-                    pt(cx + 2, cy - 5),
-                    pt(cx + 5, cy - 2),
-                    pt(cx + 3, cy - 1),
-                    pt(cx + 1, cy - 4),
-                ],
-                color,
-            );
-        }
-        Icon::Sort => {
-            g.line(pt(cx - 6, cy - 4), pt(cx + 2, cy - 4), color, 2);
-            g.line(pt(cx - 6, cy), pt(cx, cy), color, 2);
-            g.line(pt(cx - 6, cy + 4), pt(cx - 2, cy + 4), color, 2);
-            g.line(pt(cx + 5, cy - 5), pt(cx + 5, cy + 4), color, 2);
-            g.poly(
-                &[pt(cx + 2, cy + 2), pt(cx + 8, cy + 2), pt(cx + 5, cy + 6)],
-                color,
-            );
-        }
-        Icon::More => {
-            for dx in [-4, 0, 4] {
-                g.ellipse_filled(RECT::new(cx + dx - 1, cy - 1, 3, 3), color);
-            }
-        }
-        Icon::Search => {
-            g.ellipse_outline(RECT::new(cx - 5, cy - 5, 8, 8), color, 2);
-            g.line(pt(cx + 3, cy + 3), pt(cx + 6, cy + 6), color, 2);
-        }
-        Icon::Sun => {
-            g.ellipse_filled(RECT::new(cx - 3, cy - 3, 6, 6), color);
-            for (dx, dy) in [
-                (0, -7),
-                (0, 7),
-                (-7, 0),
-                (7, 0),
-                (-5, -5),
-                (5, 5),
-                (5, -5),
-                (-5, 5),
-            ] {
-                g.line(pt(cx + dx, cy + dy), pt(cx + dx / 2, cy + dy / 2), color, 1);
-            }
-        }
-        Icon::Moon => {
-            let mut pts = Vec::new();
-            let rad = 7.0f32;
-            for i in 0..=12 {
-                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
-                pts.push(pt(cx + (rad * a.cos()) as i32, cy + (rad * a.sin()) as i32));
-            }
-            for i in (0..=12).rev() {
-                let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 12.0;
-                pts.push(pt(
-                    cx - 3 + (rad * a.cos()) as i32,
-                    cy + (rad * a.sin()) as i32,
-                ));
-            }
-            g.poly(&pts, color);
-        }
-        Icon::Folder => {
-            let back = mix(color, PAPER, 0.35);
-            g.poly(
-                &[
-                    pt(r.left + 1, r.top + 4),
-                    pt(cx - 2, r.top + 4),
-                    pt(cx, r.top + 7),
-                    pt(r.right - 1, r.top + 7),
-                    pt(r.right - 1, r.bottom - 2),
-                    pt(r.left + 1, r.bottom - 2),
-                ],
-                back,
-            );
-            g.poly(
-                &[
-                    pt(r.left + 1, r.top + 9),
-                    pt(r.right - 1, r.top + 9),
-                    pt(r.right - 1, r.bottom - 2),
-                    pt(r.left + 1, r.bottom - 2),
-                ],
-                color,
-            );
-        }
-        Icon::File => {
-            g.poly(
-                &[
-                    pt(r.left + 2, r.top + 1),
-                    pt(r.right - 4, r.top + 1),
-                    pt(r.right - 1, r.top + 4),
-                    pt(r.right - 1, r.bottom - 1),
-                    pt(r.left + 2, r.bottom - 1),
-                ],
-                color,
-            );
-            g.poly(
-                &[
-                    pt(r.right - 4, r.top + 1),
-                    pt(r.right - 4, r.top + 4),
-                    pt(r.right - 1, r.top + 4),
-                ],
-                mix(color, PAPER, 0.55),
-            );
-        }
-        Icon::Drive => {
-            outline(g, RECT::new(r.left + 1, r.top + 3, 14, 10), color);
-            g.boxed(RECT::new(r.left + 8, r.top + 9, 5, 2), color);
-        }
-        Icon::Plus => {
-            g.line(pt(cx - 4, cy), pt(cx + 4, cy), color, 2);
-            g.line(pt(cx, cy - 4), pt(cx, cy + 4), color, 2);
-        }
-        Icon::Close => {
-            g.line(pt(cx - 4, cy - 4), pt(cx + 4, cy + 4), color, 2);
-            g.line(pt(cx + 4, cy - 4), pt(cx - 4, cy + 4), color, 2);
-        }
-    }
-}
-
-fn text_fmt() -> u32 {
-    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX
-}
-
-/// Name / size / date columns for a details row, non-overlapping at any width.
-fn columns(r: RECT) -> [RECT; 3] {
-    let avail = (r.w() - dscale(12)).max(0);
-    let date_w = (avail / 3).min(dscale(150));
-    let size_w = (avail / 4).min(dscale(110));
-    let name_w = (avail - date_w - size_w).max(0);
-    [
-        RECT::new(r.left + dscale(6), r.top, name_w, r.h()),
-        RECT::new(r.left + dscale(6) + name_w, r.top, size_w, r.h()),
-        RECT::new(r.right - dscale(6) - date_w, r.top, date_w, r.h()),
-    ]
 }
 
 /// Reads a bounded preview off the UI thread. Cloud placeholders are not
@@ -1629,12 +1299,7 @@ fn read_preview_cached(cache: Option<&thumbs::ThumbCache>, path: &Path) -> (Stri
     let meta = std::fs::metadata(path).ok();
     let (modified, size) = meta
         .as_ref()
-        .map(|m| {
-            (
-                m.modified().map(system_time_to_ft).unwrap_or(0),
-                m.len(),
-            )
-        })
+        .map(|m| (m.modified().map(system_time_to_ft).unwrap_or(0), m.len()))
         .unwrap_or((0, 0));
     if let Some(c) = cache {
         if meta.is_some() {
@@ -1696,13 +1361,13 @@ impl App {
             active_tab: 0,
             preview: false,
             dark: false,
+            contrast: None,
             collapsed: HashSet::new(),
             engine,
-            sizes_cached,
             status: if sizes_cached {
                 "Cached folder sizes loaded".to_string()
             } else {
-                "No storage snapshot: folder sizes shown as -".to_string()
+                String::new()
             },
             client: RECT::default(),
             edit_rect: RECT::default(),
@@ -2010,6 +1675,7 @@ impl App {
                     .unwrap_or(a.size)
                     .cmp(&b.allocated.unwrap_or(b.size)),
                 SortKey::Date => a.modified_local.cmp(&b.modified_local),
+                SortKey::Type => a.kind.to_lowercase().cmp(&b.kind.to_lowercase()),
             };
             primary
                 .then_with(|| b.is_dir.cmp(&a.is_dir))
@@ -2137,8 +1803,7 @@ impl App {
                 } else {
                     0
                 };
-                self.status =
-                    format!("{files_done}/{files_total} files, {pct}% - Esc to cancel");
+                self.status = format!("{files_done}/{files_total} files, {pct}% - Esc to cancel");
             }
             P::Completed { report } => {
                 // Status summary only; undo records are built from the
@@ -2412,10 +2077,23 @@ impl App {
 
     fn menu_context(&self) -> MenuCtx {
         let e = self.selected_entry();
+        let pane = self.active_pane();
+        let favorite = e.as_ref().filter(|x| x.is_dir).and_then(|x| {
+            if default_bookmarks().contains(&x.path) {
+                None
+            } else {
+                Some(self.bookmarks.contains(&x.path))
+            }
+        });
         MenuCtx {
             has_sel: e.is_some(),
-            sel_is_dir: e.as_ref().map(|x| x.is_dir).unwrap_or(false),
+            sel_is_dir: e.as_ref().is_some_and(|x| x.is_dir),
             can_paste: self.clipboard.is_some(),
+            on_home: pane.home,
+            shift: unsafe { GetKeyState(VK_SHIFT as i32) } < 0,
+            favorite,
+            selected: self.selected_paths(),
+            prefs: pane.prefs,
         }
     }
 
@@ -2450,7 +2128,98 @@ impl App {
                 let (tab, pane) = (self.active_tab, self.tab().active);
                 self.load_pane(tab, pane);
             }
+            M_OPEN_WITH => {
+                if let Some(e) = self.selected_entry() {
+                    self.pending = Some(PendingOp::OpenWith(e.path));
+                }
+            }
+            M_FAVORITE => {
+                if let Some(e) = self.selected_entry() {
+                    match self.bookmarks.iter().position(|b| *b == e.path) {
+                        Some(i) => {
+                            self.bookmarks.remove(i);
+                        }
+                        None => self.bookmarks.push(e.path),
+                    }
+                }
+            }
+            M_COPY_PATH => self.copy_path(),
+            M_SHOW_IN_WINDOWS => {
+                let target = self
+                    .selected_entry()
+                    .map(|e| e.path)
+                    .unwrap_or_else(|| self.active_pane().path.clone());
+                if !target.as_os_str().is_empty() {
+                    self.pending = Some(PendingOp::ShowInWindows(target));
+                }
+            }
+            M_PROPERTIES => {
+                let folder = self.active_pane().path.clone();
+                if !folder.as_os_str().is_empty() {
+                    self.pending = Some(PendingOp::Properties(folder, self.selected_paths()));
+                }
+            }
+            M_SORT_NAME => self.set_view(|p| p.sort = SortKey::Name),
+            M_SORT_DATE => self.set_view(|p| p.sort = SortKey::Date),
+            M_SORT_TYPE => self.set_view(|p| p.sort = SortKey::Type),
+            M_SORT_SIZE => self.set_view(|p| p.sort = SortKey::Size),
+            M_SORT_ASC => self.set_view(|p| p.asc = true),
+            M_SORT_DESC => self.set_view(|p| p.asc = false),
+            M_GROUP => self.cycle_group(),
+            M_VIEW_DETAILS => self.set_view(|p| p.view = ViewMode::Details),
+            M_VIEW_ICONS => self.set_view(|p| p.view = ViewMode::Icons),
+            M_VIEW_TREEMAP => self.set_view(|p| p.view = ViewMode::Treemap),
             _ => {}
+        }
+    }
+
+    fn set_view(&mut self, change: impl FnOnce(&mut ViewPrefs)) {
+        let (tab, pane) = (self.active_tab, self.tab().active);
+        change(&mut self.tabs[tab].panes[pane].prefs);
+        self.apply_view(tab, pane);
+        self.remember_prefs();
+        self.relayout(self.client.w(), self.client.h());
+    }
+
+    fn copy_path(&mut self) {
+        let mut paths = self.selected_paths();
+        if paths.is_empty() && !self.active_pane().home {
+            paths.push(self.active_pane().path.clone());
+        }
+        if !paths.is_empty() {
+            self.pending = Some(PendingOp::CopyPath(paths));
+        }
+    }
+
+    fn shell_menu_op(&self, at: POINT, extended: bool) -> PendingOp {
+        PendingOp::ShellMenu {
+            folder: self.active_pane().path.clone(),
+            paths: self.selected_paths(),
+            at,
+            extended,
+        }
+    }
+
+    /// Scrolls the details list so the focused row is visible, counting the
+    /// group headers above it.
+    fn scroll_to_focus(&mut self) {
+        let index = self.tab().active;
+        let rows = self.visible_rows(index);
+        let pane = self.active_pane();
+        let Some(f) = pane.sel.focused() else { return };
+        let at = if pane.prefs.view == ViewMode::Details {
+            self.display_rows(pane)
+                .iter()
+                .position(|r| matches!(r, Row::Entry(i) if *i == f))
+                .unwrap_or(f)
+        } else {
+            f
+        };
+        let p = self.active_pane_mut();
+        if at < p.scroll {
+            p.scroll = at;
+        } else if at >= p.scroll + rows {
+            p.scroll = at + 1 - rows;
         }
     }
 
@@ -2504,7 +2273,8 @@ impl App {
         p.prefs.sort = match p.prefs.sort {
             SortKey::Name => SortKey::Size,
             SortKey::Size => SortKey::Date,
-            SortKey::Date => SortKey::Name,
+            SortKey::Date => SortKey::Type,
+            SortKey::Type => SortKey::Name,
         };
         self.apply_view(tab, pane);
         self.remember_prefs();
@@ -2651,6 +2421,10 @@ impl App {
                     return;
                 }
                 0x43 => {
+                    if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
+                        self.copy_path();
+                        return;
+                    }
                     self.clipboard_copy(false);
                     unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
                     return;
@@ -2703,29 +2477,13 @@ impl App {
             VK_UP | VK_DOWN => {
                 let delta = if vk == VK_UP { -1 } else { 1 };
                 let extend = unsafe { GetKeyState(VK_SHIFT as i32) } < 0;
-                let rows = ((self.client.h() - tab_h() - bar_h() - status_h() - 70) / row_h())
-                    .max(1) as usize;
                 let p = self.active_pane_mut();
                 let len = p.entries.len();
                 p.sel.move_by(delta, extend, len);
-                if let Some(f) = p.sel.focused() {
-                    if f < p.scroll {
-                        p.scroll = f;
-                    } else if f >= p.scroll + rows {
-                        p.scroll = f + 1 - rows;
-                    }
-                }
+                self.scroll_to_focus();
                 self.request_preview();
             }
-            VK_RETURN => {
-                if let Some(e) = self.selected_entry() {
-                    if e.is_dir {
-                        let tab = self.active_tab;
-                        let pane = self.tab().active;
-                        self.navigate(tab, pane, e.path);
-                    }
-                }
-            }
+            VK_RETURN => self.apply_menu(M_OPEN),
             VK_ESCAPE => {
                 self.drag = None;
                 if self.edit_visible {
@@ -2771,1598 +2529,6 @@ impl App {
 
     fn pane_rect(&self, pane: usize) -> RECT {
         pane_rects(self.client, self.tab().dual, self.preview)[pane.min(1)]
-    }
-
-    // -- layout -----------------------------------------------------------
-
-    fn relayout(&mut self, w: i32, h: i32) {
-        let w = w.max(900);
-        let h = h.max(560);
-        self.client = RECT::new(0, 0, w, h);
-        let dual = self.tab().dual;
-        let view = self.active_pane().prefs.view;
-        let mut buttons: Vec<Button> = Vec::new();
-
-        // Row 2: back / forward / up / refresh, interactive breadcrumb strip,
-        // rounded search. The address field appears over the strip only on
-        // demand (Ctrl+L, clicking the strip, or the rename flow).
-        let mut x = 12;
-        let nav_y = tab_h() + 8;
-        let nav_btn = dscale(30);
-        let mut nav = |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
-            buttons.push(Button {
-                rect: RECT::new(x, nav_y, nav_btn, nav_btn),
-                action,
-                label: label.to_string(),
-                icon: Some(icon),
-                show_label: false,
-            });
-            x += nav_btn + dscale(6);
-        };
-        nav(Action::Back, Icon::Back, "Back", &mut buttons);
-        nav(Action::Forward, Icon::Forward, "Forward", &mut buttons);
-        nav(Action::Up, Icon::Up, "Up", &mut buttons);
-        nav(Action::Refresh, Icon::Refresh, "Refresh", &mut buttons);
-        let search_w = (w / 4).clamp(dscale(180), dscale(280));
-        let go_w = if self.edit_visible { dscale(30) } else { 0 };
-        let crumb_x = x + dscale(6);
-        let crumb_w = (w - crumb_x - search_w - go_w - 24).max(dscale(120));
-        self.crumb_rect = RECT::new(crumb_x, tab_h() + 6, crumb_w, nav_h() - dscale(12));
-        self.edit_rect = self.crumb_rect;
-        if self.edit_visible {
-            buttons.push(Button {
-                rect: RECT::new(crumb_x + crumb_w + dscale(4), nav_y, go_w, nav_btn),
-                action: Action::Go,
-                label: String::new(),
-                icon: Some(Icon::Go),
-                show_label: false,
-            });
-        }
-        self.filter_rect =
-            RECT::new(w - search_w - 12, tab_h() + 8, search_w, nav_h() - dscale(16));
-
-        // Row 3: command bar with generous spacing.
-        let cy = tab_h() + nav_h() + 4;
-        let cmd_btn_h = dscale(28);
-        let mut cx = 12;
-        let mut cmd =
-            |action: Action, icon: Icon, label: &str, width: i32, buttons: &mut Vec<Button>| {
-                let width = dscale(width);
-                buttons.push(Button {
-                    rect: RECT::new(cx, cy, width, cmd_btn_h),
-                    action,
-                    label: label.to_string(),
-                    icon: Some(icon),
-                    show_label: true,
-                });
-                cx += width + dscale(8);
-            };
-        cmd(Action::NewFolder, Icon::New, "New", 60, &mut buttons);
-        cmd(Action::Cut, Icon::Cut, "Cut", 50, &mut buttons);
-        cmd(Action::Copy, Icon::Copy, "Copy", 58, &mut buttons);
-        cmd(Action::Paste, Icon::Paste, "Paste", 58, &mut buttons);
-        cmd(Action::Rename, Icon::Rename, "Rename", 70, &mut buttons);
-        cmd(Action::Delete, Icon::Trash, "Delete", 64, &mut buttons);
-        cmd(Action::SortCycle, Icon::Sort, "Sort", 54, &mut buttons);
-        cmd(
-            Action::ToggleView,
-            if view == ViewMode::Details {
-                Icon::Treemap
-            } else {
-                Icon::List
-            },
-            "View",
-            54,
-            &mut buttons,
-        );
-        cmd(Action::Storage, Icon::Treemap, "Storage", 68, &mut buttons);
-        cmd(Action::More, Icon::More, "More", 60, &mut buttons);
-
-        // Right end of the command row: accent, theme, preview, panes.
-        let mut rx = w - 12;
-        rx -= dscale(64);
-        buttons.push(Button {
-            rect: RECT::new(rx, cy, dscale(64), cmd_btn_h),
-            action: Action::CycleAccent,
-            label: "Accent".to_string(),
-            icon: None,
-            show_label: true,
-        });
-        rx -= dscale(6);
-        let mut right_icon =
-            |action: Action, icon: Icon, label: &str, buttons: &mut Vec<Button>| {
-                rx -= dscale(28);
-                buttons.push(Button {
-                    rect: RECT::new(rx, cy, dscale(28), cmd_btn_h),
-                    action,
-                    label: label.to_string(),
-                    icon: Some(icon),
-                    show_label: false,
-                });
-                rx -= dscale(6);
-            };
-        right_icon(
-            Action::ToggleTheme,
-            if self.dark { Icon::Sun } else { Icon::Moon },
-            if self.dark {
-                "Light theme"
-            } else {
-                "Dark theme"
-            },
-            &mut buttons,
-        );
-        right_icon(Action::TogglePreview, Icon::Eye, "Preview", &mut buttons);
-        right_icon(
-            Action::ToggleDual,
-            if dual { Icon::Single } else { Icon::Dual },
-            if dual { "Single pane" } else { "Dual pane" },
-            &mut buttons,
-        );
-
-        self.buttons = buttons;
-        // Geometry is applied by flush_edits after the lock is released.
-        self.pending_geometry = true;
-
-        // Tabs: rounded pills integrated into the titlebar strip.
-        let mut tabs = Vec::new();
-        let mut tx = 12;
-        for i in 0..self.tabs.len() {
-            let title = if self.tabs[i].panes[self.tabs[i].active].home {
-                "Home".to_string()
-            } else {
-                self.tabs[i].panes[self.tabs[i].active]
-                    .path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| {
-                        self.tabs[i].panes[self.tabs[i].active]
-                            .path
-                            .display()
-                            .to_string()
-                    })
-            };
-            tabs.push(Button {
-                rect: RECT::new(tx, dscale(5), dscale(148), tab_h() - dscale(10)),
-                action: Action::Tab(i),
-                label: title,
-                icon: None,
-                show_label: true,
-            });
-            tabs.push(Button {
-                rect: RECT::new(tx + dscale(150), dscale(10), dscale(16), dscale(16)),
-                action: Action::CloseTab(i),
-                label: "Close tab".to_string(),
-                icon: Some(Icon::Close),
-                show_label: false,
-            });
-            tx += dscale(172);
-        }
-        tabs.push(Button {
-            rect: RECT::new(tx, dscale(5), dscale(30), tab_h() - dscale(10)),
-            action: Action::NewTab,
-            label: "New tab".to_string(),
-            icon: Some(Icon::Plus),
-            show_label: false,
-        });
-        self.tab_hits = tabs;
-        unsafe { InvalidateRect(self.hwnd, std::ptr::null(), 0) };
-    }
-    // -- painting ---------------------------------------------------------
-
-    fn paint(&mut self, hdc: HDC) {
-        let w = self.client.w().max(1);
-        let h = self.client.h().max(1);
-        let mem = unsafe { CreateCompatibleDC(hdc) };
-        let bmp = unsafe { CreateCompatibleBitmap(hdc, w, h) };
-        let old = unsafe { SelectObject(mem, bmp) };
-        let mut hits: Vec<Hit> = Vec::new();
-        {
-            let mut g = Gdi::new(mem, self.dark, self.accent);
-            self.draw(&mut g, &mut hits);
-        }
-        unsafe {
-            BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteObject(bmp);
-            DeleteDC(mem);
-        }
-        self.hits = hits;
-    }
-
-    fn draw(&mut self, g: &mut Gdi, hits: &mut Vec<Hit>) {
-        let fonts = &self.fonts;
-        let client = self.client;
-        g.fill(client, PAPER);
-        // Titlebar tab strip: integrated background, rounded pill tabs.
-        g.fill(RECT::new(0, 0, client.w(), tab_h()), mix(PAPER, LILAC, 0.16));
-        g.fill(RECT::new(0, tab_h() - 1, client.w(), 1), mix(INK, PAPER, 0.88));
-        for (i, b) in self.tab_hits.iter().enumerate() {
-            let active = matches!(b.action, Action::Tab(t) if t == self.active_tab);
-            let radius = dscale(8);
-            if self.hover_action.as_ref() == Some(&b.action) && !active {
-                g.fill_round(b.rect, radius, mix(SKY, PAPER, 0.55));
-            }
-            match b.action {
-                Action::Tab(_) => {
-                    if active {
-                        g.fill_round(b.rect, radius, WHITE);
-                        g.frame_round(b.rect, radius, COBALT);
-                    }
-                    g.text(
-                        RECT::new(b.rect.left + 10, b.rect.top, b.rect.w() - 20, b.rect.h()),
-                        &b.label,
-                        fonts.small,
-                        if active { INK } else { MUTED },
-                        text_fmt(),
-                    );
-                }
-                Action::NewTab => {
-                    if let Some(ic) = b.icon {
-                        draw_icon(g, ic, b.rect, INK);
-                    }
-                }
-                _ => {
-                    if let Some(ic) = b.icon {
-                        draw_icon(g, ic, b.rect, MUTED);
-                    }
-                }
-            }
-            hits.push(Hit {
-                rect: b.rect,
-                action: b.action.clone(),
-            });
-            let _ = i;
-        }
-        // Navigation + command rows.
-        g.fill(RECT::new(0, tab_h(), client.w(), bar_h()), PAPER);
-        g.fill(
-            RECT::new(0, tab_h() + nav_h(), client.w(), 1),
-            mix(INK, PAPER, 0.9),
-        );
-        g.fill(
-            RECT::new(0, tab_h() + bar_h() - 1, client.w(), 1),
-            mix(INK, PAPER, 0.82),
-        );
-        for b in &self.buttons {
-            if self.hover_action.as_ref() == Some(&b.action) {
-                g.fill_round(b.rect, dscale(7), mix(SKY, PAPER, 0.55));
-            }
-            let color = if matches!(b.action, Action::Delete) {
-                DANGER
-            } else {
-                INK
-            };
-            if let Some(ic) = b.icon {
-                if b.show_label {
-                    draw_icon(
-                        g,
-                        ic,
-                        RECT::new(b.rect.left + 6, b.rect.top + 5, 18, 18),
-                        color,
-                    );
-                    g.text(
-                        RECT::new(b.rect.left + 25, b.rect.top, b.rect.w() - 28, b.rect.h()),
-                        &b.label,
-                        fonts.tiny,
-                        color,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-                    );
-                } else {
-                    draw_icon(g, ic, b.rect, color);
-                }
-            } else {
-                g.text(
-                    b.rect,
-                    &b.label,
-                    fonts.small,
-                    color,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-            }
-            hits.push(Hit {
-                rect: b.rect,
-                action: b.action.clone(),
-            });
-        }
-        if let Some(h) = &self.hover_action {
-            if let Some(b) = self
-                .buttons
-                .iter()
-                .find(|b| &b.action == h && !b.show_label && !b.label.is_empty())
-            {
-                let tw = g.text_width(&b.label, fonts.tiny) + 14;
-                let tr = RECT::new(
-                    (b.rect.left + (b.rect.w() - tw) / 2).max(4),
-                    b.rect.bottom + 3,
-                    tw,
-                    20,
-                );
-                g.fill(tr, mix(INK, PAPER, 0.92));
-                g.frame(tr, INK);
-                g.text(
-                    tr,
-                    &b.label,
-                    fonts.tiny,
-                    PAPER,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-            }
-        }
-        // Interactive breadcrumb strip (active pane); the address field
-        // covers it only while editing on demand.
-        if !self.edit_visible {
-            self.draw_crumbs(g, hits);
-        } else {
-            g.fill_round(self.crumb_rect, dscale(8), WHITE);
-            g.frame_round(self.crumb_rect, dscale(8), COBALT);
-        }
-        // Rounded search field with placeholder.
-        g.fill_round(self.filter_rect, dscale(9), mix(PAPER, INK, 0.04));
-        g.frame_round(self.filter_rect, dscale(9), mix(INK, PAPER, 0.72));
-        draw_icon(
-            g,
-            Icon::Search,
-            RECT::new(self.filter_rect.left + 8, self.filter_rect.top + 5, 16, 16),
-            MUTED,
-        );
-        if self.edit == 0 && self.edit_visible {
-            // Headless render: stand in for the child EDIT control.
-            g.fill(self.edit_rect.inset(2), WHITE);
-            let path = short_path(&self.active_pane().path);
-            g.text(self.edit_rect.inset(8), &path, fonts.small, INK, text_fmt());
-        }
-        if self.filter_edit == 0 {
-            g.fill(
-                RECT::new(
-                    self.filter_rect.left + 28,
-                    self.filter_rect.top + 1,
-                    self.filter_rect.w() - 30,
-                    self.filter_rect.h() - 2,
-                ),
-                WHITE,
-            );
-            g.text(
-                RECT::new(
-                    self.filter_rect.left + 30,
-                    self.filter_rect.top,
-                    self.filter_rect.w() - 34,
-                    self.filter_rect.h(),
-                ),
-                "Search",
-                fonts.small,
-                MUTED,
-                text_fmt(),
-            );
-        }
-        // panes
-        let dual = self.tab().dual;
-        let count = if dual { 2 } else { 1 };
-        self.draw_sidebar(g, hits);
-        for p in 0..count {
-            let r = self.pane_rect(p);
-            self.draw_pane(g, p, r, hits);
-        }
-        if self.preview {
-            let r = RECT::new(
-                client.w() - preview_w() - 8,
-                tab_h() + bar_h() + 8,
-                preview_w(),
-                (client.h() - tab_h() - bar_h() - status_h() - 16).max(0),
-            );
-            self.draw_preview(g, r);
-        }
-        // status
-        let sr = RECT::new(0, client.h() - status_h(), client.w(), status_h());
-        g.fill(sr, PAPER);
-        g.fill(RECT::new(sr.left, sr.top, sr.w(), 1), mix(INK, PAPER, 0.8));
-        let p = self.active_pane();
-        let left = if p.home {
-            "Home".to_string()
-        } else if self.status.is_empty() {
-            format!("{} items", p.entries.len())
-        } else {
-            self.status.clone()
-        };
-        g.text(
-            RECT::new(sr.left + 12, sr.top, sr.w() / 2, sr.h()),
-            &left,
-            fonts.small,
-            MUTED,
-            text_fmt(),
-        );
-        let selected = if p.sel.count() > 0 {
-            format!(" · {} selected", p.sel.count())
-        } else {
-            String::new()
-        };
-        let right = if p.home {
-            format!(
-                "{} drives · pane {}",
-                self.home_drives.len(),
-                self.tab().active + 1
-            )
-        } else {
-            format!(
-                "{} items{selected} · {} · {} · pane {}",
-                p.entries.len(),
-                if self.sizes_cached {
-                    "sizes cached"
-                } else {
-                    "no size cache"
-                },
-                if p.prefs.view == ViewMode::Details {
-                    "Details"
-                } else if p.prefs.view == ViewMode::Icons {
-                    "Icons"
-                } else {
-                    "Treemap"
-                },
-                self.tab().active + 1
-            )
-        };
-        g.text(
-            RECT::new(sr.left, sr.top, sr.w() - 12, sr.h()),
-            &right,
-            fonts.small,
-            MUTED,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-    }
-
-    /// Interactive breadcrumb trail of the active pane in the navigation row.
-    /// Clicking a segment navigates; clicking empty strip space edits the path.
-    fn draw_crumbs(&self, g: &mut Gdi, hits: &mut Vec<Hit>) {
-        let pane = self.active_pane();
-        let rect = self.crumb_rect;
-        if pane.home {
-            g.text(
-                RECT::new(rect.left + 8, rect.top, 60, rect.h()),
-                "Home",
-                self.fonts.small,
-                INK,
-                text_fmt(),
-            );
-            hits.push(Hit {
-                rect,
-                action: Action::EditPath,
-            });
-            return;
-        }
-        let segs = crumbs(&pane.path);
-        let sep_w = g.text_width(" › ", self.fonts.small);
-        let avail = rect.w() - 8;
-        let widths: Vec<i32> = segs
-            .iter()
-            .map(|(s, _)| g.text_width(s, self.fonts.small).min(180))
-            .collect();
-        let mut total: i32 =
-            widths.iter().sum::<i32>() + sep_w * (segs.len() as i32 - 1).max(0);
-        let mut start = 0usize;
-        while total > avail && start + 1 < segs.len() {
-            total -= widths[start] + sep_w;
-            start += 1;
-        }
-        let mut x = rect.left + 4;
-        if start > 0 {
-            let w = g.text_width("…", self.fonts.small);
-            g.text(
-                RECT::new(x, rect.top, w + 4, rect.h()),
-                "…",
-                self.fonts.small,
-                MUTED,
-                text_fmt(),
-            );
-            x += w + sep_w;
-        }
-        let active_pane = self.tab().active;
-        for i in start..segs.len() {
-            let (label, path) = &segs[i];
-            let w = widths[i];
-            let last = i + 1 == segs.len();
-            let r = RECT::new(x, rect.top + 2, w + 8, rect.h() - 4);
-            if self.hover_action.as_ref() == Some(&Action::Crumb(active_pane, path.clone())) {
-                g.fill_round(r, dscale(6), mix(SKY, PAPER, 0.55));
-            }
-            g.text(
-                RECT::new(r.left + 4, r.top, w, r.h()),
-                label,
-                self.fonts.small,
-                if last { INK } else { mix(INK, MUTED, 0.25) },
-                text_fmt(),
-            );
-            hits.push(Hit {
-                rect: r,
-                action: Action::Crumb(active_pane, path.clone()),
-            });
-            x += w + 8;
-            if !last {
-                g.text(
-                    RECT::new(x, rect.top, sep_w, rect.h()),
-                    "›",
-                    self.fonts.small,
-                    MUTED,
-                    text_fmt(),
-                );
-                x += sep_w;
-            }
-        }
-        let used = x - rect.left;
-        if used < rect.w() - 8 {
-            hits.push(Hit {
-                rect: RECT::new(x, rect.top, rect.w() - used, rect.h()),
-                action: Action::EditPath,
-            });
-        }
-    }
-
-    /// Home page: pastel quick-access cards (real paths only, configurable
-    /// pins), real drive usage cards, and the opt-in local recent list.
-    fn draw_home(&self, g: &mut Gdi, _pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
-        g.fill(rect, mix(PAPER, LILAC, 0.08));
-        let pad = dscale(28);
-        let inner_w = rect.w() - 2 * pad;
-        g.text(
-            RECT::new(rect.left + pad, rect.top + dscale(18), inner_w, dscale(32)),
-            "Home",
-            self.fonts.title,
-            INK,
-            text_fmt(),
-        );
-        let mut y = rect.top + dscale(60);
-        let tints = [SAKURA_C, LAVENDER_C, SKY_C, MINT_C, PEACH_C, BUTTER_C];
-
-        // Quick access cards.
-        g.text(
-            RECT::new(rect.left + pad, y, inner_w, dscale(20)),
-            "Quick access",
-            self.fonts.small,
-            MUTED,
-            text_fmt(),
-        );
-        y += dscale(26);
-        let card_w = dscale(212);
-        let card_h = dscale(80);
-        let gap = dscale(14);
-        let per_row = ((inner_w + gap) / (card_w + gap)).max(1) as usize;
-        for (i, c) in self.home_cards.iter().enumerate() {
-            let col = i % per_row;
-            let row = i / per_row;
-            let x = rect.left + pad + col as i32 * (card_w + gap);
-            let cy = y + row as i32 * (card_h + gap);
-            if cy + card_h > rect.bottom - dscale(8) {
-                break;
-            }
-            let card = RECT::new(x, cy, card_w, card_h);
-            let tint = tints[c.color_index % tints.len()];
-            let hovered = self.hover_action.as_ref() == Some(&Action::OpenPath(c.path.clone()));
-            g.fill_round(
-                card,
-                dscale(12),
-                if hovered {
-                    mix(tint, WHITE, 0.3)
-                } else {
-                    mix(tint, PAPER, 0.45)
-                },
-            );
-            g.text(
-                RECT::new(card.left + dscale(14), card.top + dscale(12), card.w() - dscale(34), dscale(20)),
-                c.label,
-                self.fonts.small,
-                INK,
-                text_fmt(),
-            );
-            g.text(
-                RECT::new(card.left + dscale(14), card.top + dscale(36), card.w() - dscale(28), card.h() - dscale(42)),
-                &short_path(&c.path),
-                self.fonts.tiny,
-                MUTED,
-                text_fmt(),
-            );
-            hits.push(Hit {
-                rect: card,
-                action: Action::OpenPath(c.path.clone()),
-            });
-            // Pin toggle (top-right corner of the card).
-            let x_rect = RECT::new(card.right - dscale(24), card.top + dscale(6), dscale(18), dscale(18));
-            if self.hover_action.as_ref() == Some(&Action::TogglePin(c.color_index)) {
-                g.fill_round(x_rect, dscale(5), mix(INK, PAPER, 0.85));
-            }
-            g.text(
-                x_rect,
-                "×",
-                self.fonts.small,
-                MUTED,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            hits.push(Hit {
-                rect: x_rect,
-                action: Action::TogglePin(c.color_index),
-            });
-        }
-        let rows = (self.home_cards.len() + per_row - 1) / per_row;
-        y += rows as i32 * (card_h + gap) + dscale(6);
-        if self.pins.enabled.iter().any(|e| !e) && y < rect.bottom - dscale(30) {
-            let r = RECT::new(rect.left + pad, y, dscale(230), dscale(24));
-            g.text(
-                r,
-                "Restore hidden categories",
-                self.fonts.small,
-                COBALT,
-                text_fmt(),
-            );
-            hits.push(Hit {
-                rect: r,
-                action: Action::RestorePins,
-            });
-            y += dscale(30);
-        }
-
-        // Drive usage cards (real data, refreshed off the UI thread).
-        if !self.home_drives.is_empty() && y + dscale(40) < rect.bottom {
-            y += dscale(8);
-            g.text(
-                RECT::new(rect.left + pad, y, inner_w, dscale(20)),
-                "Drives",
-                self.fonts.small,
-                MUTED,
-                text_fmt(),
-            );
-            y += dscale(26);
-            for d in &self.home_drives {
-                if y + dscale(46) > rect.bottom - dscale(8) {
-                    break;
-                }
-                let card = RECT::new(rect.left + pad, y, inner_w.min(dscale(560)), dscale(42));
-                let root = format!("{}:\\", d.letter);
-                let hovered = self.hover_action.as_ref() == Some(&Action::OpenPath(PathBuf::from(&root)));
-                g.fill_round(
-                    card,
-                    dscale(10),
-                    if hovered {
-                        mix(SKY, PAPER, 0.45)
-                    } else {
-                        mix(PAPER, INK, 0.03)
-                    },
-                );
-                g.frame_round(card, dscale(10), mix(INK, PAPER, 0.88));
-                g.text(
-                    RECT::new(card.left + dscale(14), card.top, dscale(220), card.h()),
-                    &d.label,
-                    self.fonts.small,
-                    INK,
-                    text_fmt(),
-                );
-                // Usage bar.
-                let bar = RECT::new(
-                    card.left + dscale(240),
-                    card.top + dscale(17),
-                    card.w() - dscale(240) - dscale(150),
-                    dscale(8),
-                );
-                if bar.w() > 0 {
-                    g.fill_round(bar, dscale(4), mix(INK, PAPER, 0.88));
-                    let used = d.total_bytes.saturating_sub(d.free_bytes);
-                    let frac = if d.total_bytes > 0 {
-                        used as f64 / d.total_bytes as f64
-                    } else {
-                        0.0
-                    };
-                    let fill_w = (bar.w() as f64 * frac) as i32;
-                    if fill_w > 0 {
-                        g.fill_round(
-                            RECT::new(bar.left, bar.top, fill_w, bar.h()),
-                            dscale(4),
-                            COBALT,
-                        );
-                    }
-                }
-                g.text(
-                    RECT::new(card.right - dscale(146), card.top, dscale(136), card.h()),
-                    &format!(
-                        "{} free of {}",
-                        fmt_size(d.free_bytes),
-                        fmt_size(d.total_bytes)
-                    ),
-                    self.fonts.tiny,
-                    MUTED,
-                    DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-                hits.push(Hit {
-                    rect: card,
-                    action: Action::OpenPath(PathBuf::from(root)),
-                });
-                y += dscale(48);
-            }
-        }
-
-        // Recent files (opt-in, local only, never fabricated).
-        let recent_on = self.recent_on;
-        if !recent_on && y + dscale(30) < rect.bottom {
-            let r = RECT::new(rect.left + pad, y, dscale(280), dscale(24));
-            g.text(
-                r,
-                "Enable recent files (stored locally)",
-                self.fonts.small,
-                COBALT,
-                text_fmt(),
-            );
-            hits.push(Hit {
-                rect: r,
-                action: Action::ToggleRecent,
-            });
-            y += dscale(30);
-        }
-        {
-            let items = &self.recent_items;
-            if recent_on && !items.is_empty() && y + dscale(40) < rect.bottom {
-                y += dscale(8);
-                g.text(
-                    RECT::new(rect.left + pad, y, inner_w, dscale(20)),
-                    "Recent",
-                    self.fonts.small,
-                    MUTED,
-                    text_fmt(),
-                );
-                y += dscale(26);
-                for p in items.iter().take(8) {
-                    if y + dscale(26) > rect.bottom - dscale(8) {
-                        break;
-                    }
-                    let row = RECT::new(rect.left + pad, y, inner_w.min(dscale(560)), dscale(24));
-                    if self.hover_action.as_ref() == Some(&Action::OpenFile(p.clone())) {
-                        g.fill_round(row, dscale(6), mix(SKY, PAPER, 0.5));
-                    }
-                    let name = p
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    g.text(
-                        RECT::new(row.left + dscale(8), row.top, dscale(240), row.h()),
-                        &name,
-                        self.fonts.small,
-                        INK,
-                        text_fmt(),
-                    );
-                    g.text(
-                        RECT::new(row.left + dscale(252), row.top, row.w() - dscale(260), row.h()),
-                        &short_path(p),
-                        self.fonts.tiny,
-                        MUTED,
-                        text_fmt(),
-                    );
-                    hits.push(Hit {
-                        rect: row,
-                        action: Action::OpenFile(p.clone()),
-                    });
-                    y += dscale(26);
-                }
-            }
-        }
-    }
-
-    fn draw_pane(&self, g: &mut Gdi, pane_idx: usize, rect: RECT, hits: &mut Vec<Hit>) {
-        let pane = &self.tab().panes[pane_idx];
-        let active = self.tab().active == pane_idx;
-        g.fill(rect, WHITE);
-        g.frame(rect, mix(INK, PAPER, 0.88));
-        if pane.home {
-            let content = RECT::new(rect.left + 1, rect.top + 1, rect.w() - 2, rect.h() - 2);
-            self.draw_home(g, pane_idx, content, hits);
-            return;
-        }
-        // Single-pane mode carries the breadcrumbs in the navigation row, so
-        // the pane header is omitted there (no duplicate path row). Dual
-        // panes keep a slim per-pane header with their own trail.
-        let show_header = self.tab().dual;
-        if show_header {
-        let header = RECT::new(rect.left, rect.top, rect.w(), 28);
-        g.fill(header, PAPER);
-        if active {
-            g.fill(
-                RECT::new(header.left, header.bottom - 2, header.w(), 2),
-                COBALT,
-            );
-        } else {
-            g.fill(
-                RECT::new(header.left, header.bottom - 1, header.w(), 1),
-                mix(INK, PAPER, 0.85),
-            );
-        }
-        if self.drag.as_ref().and_then(|d| d.target.as_ref()) == Some(&pane.path) {
-            g.frame(header, COBALT);
-            g.frame(header.inset(1), COBALT);
-        }
-        // Breadcrumbs: clickable segments, dropping leading ones when narrow.
-        let segs = crumbs(&pane.path);
-        let sep_w = g.text_width(" › ", self.fonts.small);
-        let avail = header.w() - 12;
-        let widths: Vec<i32> = segs
-            .iter()
-            .map(|(s, _)| g.text_width(s, self.fonts.small).min(180))
-            .collect();
-        let mut total: i32 = widths.iter().sum::<i32>() + sep_w * (segs.len() as i32 - 1).max(0);
-        let mut start = 0usize;
-        while total > avail && start + 1 < segs.len() {
-            total -= widths[start] + sep_w;
-            start += 1;
-        }
-        let mut x = header.left + 6;
-        if start > 0 {
-            let w = g.text_width("…", self.fonts.small);
-            g.text(
-                RECT::new(x, header.top, w + 4, header.h()),
-                "…",
-                self.fonts.small,
-                MUTED,
-                text_fmt(),
-            );
-            x += w + sep_w;
-        }
-        for i in start..segs.len() {
-            let (label, path) = &segs[i];
-            let w = widths[i];
-            let r = RECT::new(x, header.top, w, header.h());
-            g.text(r, label, self.fonts.small, INK, text_fmt());
-            hits.push(Hit {
-                rect: r,
-                action: Action::Crumb(pane_idx, path.clone()),
-            });
-            x += w;
-            if i + 1 < segs.len() {
-                g.text(
-                    RECT::new(x, header.top, sep_w, header.h()),
-                    "›",
-                    self.fonts.small,
-                    MUTED,
-                    text_fmt(),
-                );
-                x += sep_w;
-            }
-        }
-        }
-        let content = RECT::new(
-            rect.left + 1,
-            rect.top + if show_header { 29 } else { 1 },
-            rect.w() - 2,
-            rect.h() - if show_header { 30 } else { 2 },
-        );
-        match pane.prefs.view {
-            ViewMode::Details => self.draw_details(g, pane_idx, pane, content, hits),
-            ViewMode::Icons => self.draw_icons(g, pane_idx, pane, content, hits),
-            ViewMode::Treemap => self.draw_treemap(g, pane_idx, pane, content, hits),
-        }
-    }
-
-    fn draw_icons(
-        &self,
-        g: &mut Gdi,
-        pane_idx: usize,
-        pane: &Pane,
-        rect: RECT,
-        hits: &mut Vec<Hit>,
-    ) {
-        let tile_w = 132;
-        let tile_h = 94;
-        let cols = (rect.w() / tile_w).max(1) as usize;
-        let start = pane.scroll.min(pane.entries.len());
-        for (k, e) in pane.entries.iter().enumerate().skip(start) {
-            let rel = k - start;
-            let col = (rel % cols) as i32;
-            let row = (rel / cols) as i32;
-            let x = rect.left + 8 + col * tile_w;
-            let y = rect.top + 8 + row * tile_h;
-            if y + tile_h > rect.bottom {
-                break;
-            }
-            let tile = RECT::new(x, y, tile_w - 8, tile_h - 8);
-            if pane.sel.is_selected(k) {
-                g.fill_round(tile, dscale(8), mix(SKY, PAPER, 0.35));
-                if pane.sel.focused() == Some(k) {
-                    g.frame_round(tile, dscale(8), COBALT);
-                }
-            }
-            let icon_r = RECT::new(tile.left + (tile.w() - 32) / 2, tile.top + 10, 32, 32);
-            let key = icon_key(e);
-            if let Some(h) = self.icons.get(&key, true) {
-                g.hicon(icon_r, h, 32);
-            } else {
-                self.icons.request(&key, true);
-                draw_icon(
-                    g,
-                    if e.is_dir { Icon::Folder } else { Icon::File },
-                    icon_r,
-                    if e.is_dir {
-                        COBALT
-                    } else {
-                        mix(MUTED, COBALT, 0.3)
-                    },
-                );
-            }
-            g.text(
-                RECT::new(tile.left + 6, tile.top + 50, tile.w() - 12, 20),
-                &e.name,
-                self.fonts.small,
-                INK,
-                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-            let size = if e.is_dir {
-                e.allocated.map(fmt_size).unwrap_or_default()
-            } else {
-                fmt_size(e.allocated.unwrap_or(e.size))
-            };
-            g.text(
-                RECT::new(tile.left + 6, tile.top + 68, tile.w() - 12, 16),
-                &size,
-                self.fonts.tiny,
-                MUTED,
-                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            hits.push(Hit {
-                rect: tile,
-                action: Action::Row(pane_idx, k),
-            });
-        }
-    }
-
-    fn draw_details(
-        &self,
-        g: &mut Gdi,
-        pane_idx: usize,
-        pane: &Pane,
-        rect: RECT,
-        hits: &mut Vec<Hit>,
-    ) {
-        let cols = RECT::new(rect.left, rect.top, rect.w(), 19);
-        g.fill(cols, mix(PAPER, INK, 0.08));
-        let [name_r, size_r, date_r] = columns(cols);
-        let arrow = |k: SortKey| {
-            if pane.prefs.sort == k {
-                if pane.prefs.asc {
-                    " ▲"
-                } else {
-                    " ▼"
-                }
-            } else {
-                ""
-            }
-        };
-        g.text(
-            name_r,
-            &format!("Name{}", arrow(SortKey::Name)),
-            self.fonts.small,
-            MUTED,
-            text_fmt(),
-        );
-        g.text(
-            size_r,
-            &format!("Size{}", arrow(SortKey::Size)),
-            self.fonts.small,
-            MUTED,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        g.text(
-            date_r,
-            &format!("Modified{}", arrow(SortKey::Date)),
-            self.fonts.small,
-            MUTED,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        hits.push(Hit {
-            rect: name_r,
-            action: Action::Sort(pane_idx, SortKey::Name),
-        });
-        hits.push(Hit {
-            rect: size_r,
-            action: Action::Sort(pane_idx, SortKey::Size),
-        });
-        hits.push(Hit {
-            rect: date_r,
-            action: Action::Sort(pane_idx, SortKey::Date),
-        });
-        let list = RECT::new(rect.left, cols.bottom, rect.w(), rect.bottom - cols.bottom);
-        // Flat display rows: group headers plus entries.
-        enum Row {
-            Group(DateGroup, usize),
-            Entry(usize),
-        }
-        let mut rows: Vec<Row> = Vec::new();
-        if pane.prefs.group {
-            for (group, start, len) in &pane.groups {
-                rows.push(Row::Group(*group, *len));
-                if !self.collapsed.contains(group) {
-                    for i in *start..*start + *len {
-                        rows.push(Row::Entry(i));
-                    }
-                }
-            }
-        } else {
-            for i in 0..pane.entries.len() {
-                rows.push(Row::Entry(i));
-            }
-        }
-        if pane.loading && pane.entries.is_empty() {
-            g.text(
-                list.inset(10),
-                "Loading…",
-                self.fonts.body,
-                MUTED,
-                text_fmt(),
-            );
-            return;
-        }
-        let max_rows = (list.h() / row_h()).max(0) as usize;
-        let max_scroll = rows.len().saturating_sub(max_rows);
-        let scroll = pane.scroll.min(max_scroll);
-        let bar = rows.len() > max_rows;
-        let row_w = list.w() - if bar { 12 } else { 0 };
-        let mut y = list.top;
-        for row in rows.iter().skip(scroll).take(max_rows) {
-            let r = RECT::new(list.left, y, row_w, row_h());
-            match row {
-                Row::Group(group, len) => {
-                    let collapsed = self.collapsed.contains(group);
-                    let tri = if collapsed {
-                        [
-                            pt(r.left + 8, r.top + 10),
-                            pt(r.left + 8, r.top + 17),
-                            pt(r.left + 14, r.top + 13),
-                        ]
-                    } else {
-                        [
-                            pt(r.left + 7, r.top + 11),
-                            pt(r.left + 16, r.top + 11),
-                            pt(r.left + 11, r.top + 17),
-                        ]
-                    };
-                    g.poly(&tri, MUTED);
-                    let label = format!("{} · {len}", group.label());
-                    let tw = g.text_width(&label, self.fonts.small);
-                    g.text(
-                        RECT::new(r.left + 20, r.top, tw + 8, r.h()),
-                        &label,
-                        self.fonts.small,
-                        MUTED,
-                        text_fmt(),
-                    );
-                    let rule_x = r.left + 20 + tw + 12;
-                    g.fill(
-                        RECT::new(rule_x, r.top + r.h() / 2, (r.right - rule_x - 8).max(0), 1),
-                        mix(INK, PAPER, 0.85),
-                    );
-                    hits.push(Hit {
-                        rect: r,
-                        action: Action::Group(pane_idx, *group),
-                    });
-                }
-                Row::Entry(i) => {
-                    let Some(e) = pane.entries.get(*i) else {
-                        continue;
-                    };
-                    let focused = pane.sel.focused() == Some(*i);
-                    if matches!(&self.hover_action, Some(Action::Row(p, j)) if *p == pane_idx && *j == *i)
-                        && !pane.sel.is_selected(*i)
-                    {
-                        g.fill_round(
-                            RECT::new(r.left + 2, r.top + 1, r.w() - 4, r.h() - 2),
-                            dscale(6),
-                            mix(SKY, PAPER, 0.5),
-                        );
-                    }
-                    if pane.sel.is_selected(*i) {
-                        let sel_rect = RECT::new(r.left + 2, r.top + 1, r.w() - 4, r.h() - 2);
-                        g.fill_round(
-                            sel_rect,
-                            dscale(6),
-                            if focused {
-                                mix(SKY, COBALT, 0.14)
-                            } else {
-                                mix(SKY, PAPER, 0.3)
-                            },
-                        );
-                        if focused {
-                            g.fill_round(
-                                RECT::new(r.left + 2, r.top + 5, 3, r.h() - 10),
-                                2,
-                                COBALT,
-                            );
-                        }
-                    }
-                    if self.drag.as_ref().and_then(|d| d.target.as_ref()) == Some(&e.path) {
-                        g.frame(r, COBALT);
-                        g.frame(r.inset(1), COBALT);
-                    }
-                    let size = if e.is_dir {
-                        e.allocated.map(fmt_size).unwrap_or_else(|| "–".to_string())
-                    } else {
-                        fmt_size(e.allocated.unwrap_or(e.size))
-                    };
-                    let [name_r, size_r, date_r] = columns(r);
-                    let icon_r = RECT::new(name_r.left, r.top + 5, 16, 16);
-                    let key = icon_key(e);
-                    if let Some(h) = self.icons.get(&key, false) {
-                        g.hicon(icon_r, h, 16);
-                    } else {
-                        self.icons.request(&key, false);
-                        draw_icon(
-                            g,
-                            if e.is_dir { Icon::Folder } else { Icon::File },
-                            icon_r,
-                            if e.is_dir {
-                                COBALT
-                            } else {
-                                mix(MUTED, COBALT, 0.3)
-                            },
-                        );
-                    }
-                    g.text(
-                        RECT::new(name_r.left + 22, name_r.top, name_r.w() - 22, name_r.h()),
-                        &e.name,
-                        self.fonts.body,
-                        INK,
-                        text_fmt(),
-                    );
-                    g.text(
-                        size_r,
-                        &size,
-                        self.fonts.small,
-                        MUTED,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    g.text(
-                        date_r,
-                        &format_date(e.modified_local),
-                        self.fonts.small,
-                        MUTED,
-                        DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                    );
-                    hits.push(Hit {
-                        rect: r,
-                        action: Action::Row(pane_idx, *i),
-                    });
-                }
-            }
-            y += row_h();
-        }
-        if rows.len() > max_rows {
-            let track = RECT::new(list.right - 10, list.top, 10, list.h());
-            g.fill(track, mix(PAPER, INK, 0.06));
-            let thumb_h = ((max_rows as i32 * list.h()) / rows.len() as i32).max(24);
-            let max_scroll = (rows.len() - max_rows) as i32;
-            let thumb_y = list.top
-                + if max_scroll > 0 {
-                    (scroll as i32 * (list.h() - thumb_h)) / max_scroll
-                } else {
-                    0
-                };
-            let thumb = RECT::new(track.left, thumb_y, 10, thumb_h);
-            g.fill(thumb, mix(INK, PAPER, 0.4));
-            let up = RECT::new(track.left, track.top, 10, thumb_y - track.top);
-            let down = RECT::new(
-                track.left,
-                thumb_y + thumb_h,
-                10,
-                track.bottom - (thumb_y + thumb_h),
-            );
-            if up.h() > 0 {
-                hits.push(Hit {
-                    rect: up,
-                    action: Action::ScrollPage(pane_idx, -1),
-                });
-            }
-            if down.h() > 0 {
-                hits.push(Hit {
-                    rect: down,
-                    action: Action::ScrollPage(pane_idx, 1),
-                });
-            }
-        }
-    }
-
-    fn draw_treemap(
-        &self,
-        g: &mut Gdi,
-        pane_idx: usize,
-        pane: &Pane,
-        rect: RECT,
-        hits: &mut Vec<Hit>,
-    ) {
-        if pane.entries.is_empty() {
-            g.text(
-                rect.inset(20),
-                "Empty folder",
-                self.fonts.title,
-                MUTED,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            return;
-        }
-        // Legend header
-        let legend = RECT::new(rect.left, rect.top, rect.w(), 24);
-        g.text(
-            RECT::new(legend.left + 4, legend.top, 110, legend.h()),
-            if pane.entries.iter().any(|e| e.allocated.is_some()) {
-                "Size on disk"
-            } else {
-                "Logical size"
-            },
-            self.fonts.tiny,
-            MUTED,
-            text_fmt(),
-        );
-        let mut lx = legend.left + 116;
-        for (cat, label) in ["Folders", "Documents", "Media", "Code", "Other"]
-            .iter()
-            .enumerate()
-        {
-            if lx + 62 > legend.right {
-                break;
-            }
-            g.ellipse_filled(RECT::new(lx, legend.top + 9, 7, 7), category_fill(cat));
-            g.text(
-                RECT::new(lx + 11, legend.top, 52, legend.h()),
-                label,
-                self.fonts.tiny,
-                MUTED,
-                text_fmt(),
-            );
-            lx += 68;
-        }
-        let area = RECT::new(rect.left, rect.top + 26, rect.w(), (rect.h() - 26).max(0));
-        let weights: Vec<u64> = pane
-            .entries
-            .iter()
-            .map(|e| e.allocated.unwrap_or(e.size).max(1))
-            .collect();
-        let rects = squarify(
-            &weights,
-            Rect::new(
-                area.left as f32 + 2.0,
-                area.top as f32 + 2.0,
-                (area.w() as f32 - 4.0).max(0.0),
-                (area.h() as f32 - 4.0).max(0.0),
-            ),
-        );
-        for (i, (e, rr)) in pane.entries.iter().zip(rects).enumerate() {
-            if rr.w < 2.0 || rr.h < 2.0 {
-                continue;
-            }
-            let r = RECT::new(
-                rr.x.round() as i32,
-                rr.y.round() as i32,
-                rr.w.round() as i32,
-                rr.h.round() as i32,
-            );
-            if matches!(&self.hover_action, Some(Action::TreeCell(p, j)) if *p == pane_idx && *j == i)
-            {
-                g.frame(r, INK);
-            }
-            let cat = category_of(e);
-            g.fill(r.inset(1), category_fill(cat));
-            let txt = category_text(cat);
-            let (name_font, show_size, name_dy) = if r.w() >= 140 && r.h() >= 72 {
-                (self.fonts.small, true, 6)
-            } else if r.w() >= 56 && r.h() >= 44 {
-                (self.fonts.tiny, true, 5)
-            } else if r.w() >= 40 && r.h() >= 24 {
-                (self.fonts.tiny, false, 4)
-            } else {
-                (self.fonts.tiny, false, -1)
-            };
-            if name_dy >= 0 {
-                g.text(
-                    RECT::new(r.left + 6, r.top + name_dy, r.w() - 12, 16),
-                    &e.name,
-                    name_font,
-                    txt,
-                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-            }
-            if show_size {
-                let s = fmt_size(e.allocated.unwrap_or(e.size));
-                g.text(
-                    RECT::new(r.left + 6, r.top + name_dy + 16, r.w() - 12, 15),
-                    &s,
-                    self.fonts.tiny,
-                    if cat == 0 || cat == 3 {
-                        mix(PAPER, WHITE, 0.3)
-                    } else {
-                        MUTED
-                    },
-                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-            }
-            if pane.sel.is_selected(i) {
-                g.frame(r, INK);
-                g.frame(r.inset(1), PAPER);
-            }
-            hits.push(Hit {
-                rect: r,
-                action: Action::TreeCell(pane_idx, i),
-            });
-        }
-    }
-
-    fn draw_sidebar(&self, g: &mut Gdi, hits: &mut Vec<Hit>) {
-        let r = RECT::new(
-            0,
-            tab_h() + bar_h(),
-            sidebar_w(),
-            self.client.h() - tab_h() - bar_h() - status_h(),
-        );
-        g.fill(r, mix(PAPER, LILAC, 0.10));
-        g.fill(
-            RECT::new(r.right - 1, r.top, 1, r.h()),
-            mix(INK, PAPER, 0.85),
-        );
-        let active = self.active_pane().path.clone();
-        let active_idx = self
-            .bookmarks
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| active.starts_with(p))
-            .max_by_key(|(_, p)| p.components().count())
-            .map(|(i, _)| i);
-        let mut y = r.top + 10;
-        // Home entry at the top of the sidebar.
-        let home_row = RECT::new(r.left + 8, y, r.w() - 16, 28);
-        let home_active = self.active_pane().home;
-        if self.hover_action.as_ref() == Some(&Action::Home) {
-            g.fill_round(home_row, dscale(7), mix(SKY, PAPER, 0.55));
-        }
-        if home_active {
-            g.fill_round(home_row, dscale(7), mix(SKY, PAPER, 0.4));
-        }
-        draw_icon(
-            g,
-            Icon::Folder,
-            RECT::new(home_row.left + 8, home_row.top + 6, 16, 16),
-            if home_active { COBALT } else { mix(COBALT, MUTED, 0.45) },
-        );
-        g.text(
-            RECT::new(home_row.left + 30, home_row.top, home_row.w() - 36, home_row.h()),
-            "Home",
-            self.fonts.small,
-            if home_active { INK } else { mix(INK, MUTED, 0.35) },
-            text_fmt(),
-        );
-        hits.push(Hit {
-            rect: home_row,
-            action: Action::Home,
-        });
-        y += 34;
-        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-        let quick: Vec<(usize, &PathBuf)> = self
-            .bookmarks
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.file_name().is_some())
-            .filter(|(_, p)| Some(*p) != user_profile.as_ref())
-            .collect();
-        let drives: Vec<(usize, &PathBuf)> = self
-            .bookmarks
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.file_name().is_none())
-            .collect();
-        g.text(
-            RECT::new(r.left + 12, y, r.w() - 24, 18),
-            "Quick access",
-            self.fonts.tiny,
-            MUTED,
-            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        y += 22;
-        for (i, p) in quick {
-            self.draw_sidebar_item(g, hits, r, &mut y, i, p, active_idx == Some(i));
-        }
-        if !drives.is_empty() {
-            y += 4;
-            g.text(
-                RECT::new(r.left + 12, y, r.w() - 24, 18),
-                "This PC",
-                self.fonts.tiny,
-                MUTED,
-                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            y += 22;
-            for (i, p) in drives {
-                self.draw_sidebar_item(g, hits, r, &mut y, i, p, active_idx == Some(i));
-            }
-        }
-        let add = RECT::new(r.left + 8, r.bottom - 34, r.w() - 16, 26);
-        draw_icon(
-            g,
-            Icon::Plus,
-            RECT::new(add.left + 6, add.top + 5, 16, 16),
-            MUTED,
-        );
-        g.text(
-            RECT::new(add.left + 28, add.top, add.w() - 32, add.h()),
-            "Add current folder",
-            self.fonts.small,
-            MUTED,
-            text_fmt(),
-        );
-        hits.push(Hit {
-            rect: add,
-            action: Action::AddBookmark,
-        });
-    }
-
-    fn draw_sidebar_item(
-        &self,
-        g: &mut Gdi,
-        hits: &mut Vec<Hit>,
-        r: RECT,
-        y: &mut i32,
-        i: usize,
-        p: &Path,
-        is_active: bool,
-    ) {
-        if *y + 30 > r.bottom - 38 {
-            return;
-        }
-        let row = RECT::new(r.left + 8, *y, r.w() - 16, 28);
-        if self.hover_action.as_ref() == Some(&Action::Bookmark(i)) && !is_active {
-            g.fill_round(row, dscale(7), mix(SKY, PAPER, 0.55));
-        }
-        if is_active {
-            g.fill_round(row, dscale(7), mix(SKY, PAPER, 0.4));
-        }
-        let is_drive = p.file_name().is_none();
-        draw_icon(
-            g,
-            if is_drive { Icon::Drive } else { Icon::Folder },
-            RECT::new(row.left + 8, row.top + 6, 16, 16),
-            if is_active {
-                COBALT
-            } else {
-                mix(COBALT, MUTED, 0.45)
-            },
-        );
-        let is_home = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .as_deref()
-            == Some(p);
-        let label = if is_home {
-            "Home".to_string()
-        } else {
-            p.file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| p.display().to_string())
-        };
-        g.text(
-            RECT::new(row.left + 30, row.top, row.w() - 36, row.h()),
-            &label,
-            self.fonts.small,
-            if is_active {
-                INK
-            } else {
-                mix(INK, MUTED, 0.35)
-            },
-            text_fmt(),
-        );
-        hits.push(Hit {
-            rect: row,
-            action: Action::Bookmark(i),
-        });
-        *y += 30;
-    }
-    fn draw_preview(&self, g: &mut Gdi, rect: RECT) {
-        g.fill(rect, WHITE);
-        g.fill(
-            RECT::new(rect.left, rect.top, 1, rect.h()),
-            mix(INK, PAPER, 0.8),
-        );
-        let inner = rect.inset(16);
-        g.text(
-            RECT::new(inner.left, inner.top, inner.w(), 18),
-            "Preview",
-            self.fonts.tiny,
-            MUTED,
-            DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        let Some(e) = self.selected_entry() else {
-            let cat = "   /\\_/\\\n  ( o.o )\n   > ^ <\n  /|   |\\\n (_|   |_)";
-            g.text(
-                RECT::new(inner.left + 8, inner.top + 44, inner.w() - 16, 90),
-                cat,
-                self.fonts.mono,
-                mix(MUTED, PAPER, 0.35),
-                DT_LEFT | DT_TOP | DT_NOPREFIX,
-            );
-            g.text(
-                RECT::new(inner.left, inner.top + 150, inner.w(), 20),
-                "Select a file to preview",
-                self.fonts.small,
-                MUTED,
-                DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            return;
-        };
-        let tile = RECT::new(inner.left, inner.top + 30, 38, 38);
-        g.fill(tile, mix(SKY, PAPER, 0.55));
-        draw_icon(
-            g,
-            if e.is_dir { Icon::Folder } else { Icon::File },
-            tile,
-            COBALT,
-        );
-        g.text(
-            RECT::new(tile.right + 10, inner.top + 30, inner.w() - 48, 22),
-            &e.name,
-            self.fonts.body,
-            INK,
-            text_fmt(),
-        );
-        g.text(
-            RECT::new(tile.right + 10, inner.top + 50, inner.w() - 48, 16),
-            &short_path(&e.path),
-            self.fonts.tiny,
-            MUTED,
-            text_fmt(),
-        );
-        let mut y = inner.top + 82;
-        let kind = if e.is_dir {
-            "Folder".to_string()
-        } else {
-            std::path::Path::new(&e.name)
-                .extension()
-                .map(|x| x.to_string_lossy().to_uppercase())
-                .unwrap_or_else(|| "File".to_string())
-        };
-        let size = if e.is_dir {
-            e.allocated.map(fmt_size).unwrap_or_else(|| "–".to_string())
-        } else {
-            match e.allocated {
-                Some(a) => format!("{}  ·  {} on disk", fmt_size(e.size), fmt_size(a)),
-                None => fmt_size(e.size),
-            }
-        };
-        for (label, value) in [
-            ("Kind", kind),
-            ("Size", size),
-            ("Modified", format_date(e.modified_local)),
-        ] {
-            g.text(
-                RECT::new(inner.left, y, 64, 18),
-                label,
-                self.fonts.tiny,
-                MUTED,
-                text_fmt(),
-            );
-            g.text(
-                RECT::new(inner.left + 68, y, inner.w() - 68, 18),
-                &value,
-                self.fonts.small,
-                INK,
-                text_fmt(),
-            );
-            y += 22;
-        }
-        g.fill(
-            RECT::new(inner.left, y + 4, inner.w(), 1),
-            mix(INK, PAPER, 0.85),
-        );
-        y += 14;
-        let body = RECT::new(inner.left, y, inner.w(), (inner.bottom - y).max(0));
-        if self.preview_binary {
-            g.text(
-                body,
-                &self.preview_text,
-                self.fonts.body,
-                INK,
-                DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX,
-            );
-        } else {
-            g.text(
-                body,
-                &self.preview_text,
-                self.fonts.mono,
-                INK,
-                DT_LEFT | DT_TOP | DT_NOPREFIX,
-            );
-        }
     }
 
     fn mouse_move(&mut self, x: i32, y: i32, buttons: bool) {
@@ -4516,7 +2682,7 @@ impl App {
             }
             Action::ToggleTheme => {
                 self.dark = !self.dark;
-                DARK_MODE.store(self.dark, Ordering::Relaxed);
+                set_title_bar(self.hwnd, self.dark);
                 self.relayout(self.client.w(), self.client.h());
             }
             Action::Sort(pane, key) => {
@@ -4593,9 +2759,10 @@ impl App {
                     self.navigate(tab, pane, path);
                 }
             }
+            Action::RecycleBin => self.pending = Some(PendingOp::RecycleBin),
             Action::AddBookmark => {
                 let p = self.active_pane().path.clone();
-                if !self.bookmarks.contains(&p) {
+                if !p.as_os_str().is_empty() && !self.bookmarks.contains(&p) {
                     self.bookmarks.push(p);
                 }
             }
@@ -4619,6 +2786,8 @@ impl App {
                     if let Some(e) = target {
                         if e.is_dir {
                             self.navigate(self.active_tab, p, e.path);
+                        } else {
+                            self.pending = Some(PendingOp::Open(e.path));
                         }
                     }
                 } else {
@@ -4673,6 +2842,8 @@ impl App {
                     if let Some(e) = target {
                         if e.is_dir {
                             self.navigate(self.active_tab, p, e.path);
+                        } else {
+                            self.pending = Some(PendingOp::Open(e.path));
                         }
                     }
                 } else {
@@ -4722,7 +2893,89 @@ fn prefetch_icons(app: &App) {
     }
 }
 
-fn render_to_bmp(app: &mut App, path: &Path, w: i32, h: i32) -> std::io::Result<()> {
+/// A menu to draw over a headless render.
+struct Overlay {
+    /// "file", "folder" or "background".
+    kind: String,
+    /// Index drawn as focused.
+    hot: Option<usize>,
+    /// Submenu row to open, by label.
+    submenu: Option<String>,
+    shift: bool,
+}
+
+fn draw_menu_overlay(app: &mut App, g: &mut Gdi, o: &Overlay) {
+    let want_dir = o.kind == "folder";
+    if o.kind == "background" {
+        app.active_pane_mut().sel.clear();
+    } else if let Some(i) = app
+        .active_pane()
+        .entries
+        .iter()
+        .position(|e| e.is_dir == want_dir)
+    {
+        app.active_pane_mut().sel.single(i);
+        app.scroll_to_focus();
+    }
+    app.draw(g, &mut Vec::new());
+    let mut ctx = app.menu_context();
+    ctx.shift = o.shift;
+    let model = context_model(&ctx);
+    let dpi = DPI.load(Ordering::Relaxed);
+    let fonts = menu::Fonts::new(dpi);
+    let theme = app.theme();
+    let row = fonts.row;
+    let l = menu::layout(&model, dpi, &mut |s| g.text_width(s, row));
+    let at = POINT {
+        x: sidebar_w() + dscale(150),
+        y: tab_h() + bar_h() + dscale(60),
+    };
+    let at = menu::place(app.client, at, l.width, l.height, at.x);
+    let open = o.submenu.as_ref().and_then(|name| {
+        (0..model.len()).find(|&i| model.get(i).is_some_and(|x| &x.label == name))
+    });
+    let (hot, keyboard) = match open {
+        Some(i) => (Some(i), false),
+        None => (o.hot, o.hot.is_some()),
+    };
+    menu::paint(g, &theme, &fonts, &model, &l, at, dpi, hot, keyboard);
+    if let Some(i) = open {
+        let child = menu::Model {
+            actions: Vec::new(),
+            items: model.get(i).map(|x| x.submenu.clone()).unwrap_or_default(),
+        };
+        let cl = menu::layout(&child, dpi, &mut |s| g.text_width(s, row));
+        let p = menu::place(
+            app.client,
+            POINT {
+                x: at.x + l.width - dscale(4),
+                y: at.y + l.rects[i].top - dscale(5),
+            },
+            cl.width,
+            cl.height,
+            at.x + dscale(4),
+        );
+        menu::paint(
+            g,
+            &theme,
+            &fonts,
+            &child,
+            &cl,
+            p,
+            dpi,
+            o.hot,
+            o.hot.is_some(),
+        );
+    }
+}
+
+fn render_to_bmp(
+    app: &mut App,
+    path: &Path,
+    w: i32,
+    h: i32,
+    overlay: Option<&Overlay>,
+) -> std::io::Result<()> {
     unsafe {
         let screen = GetDC(0);
         let mem = CreateCompatibleDC(screen);
@@ -4739,10 +2992,13 @@ fn render_to_bmp(app: &mut App, path: &Path, w: i32, h: i32) -> std::io::Result<
         }
         let old = SelectObject(mem, dib);
         {
-            let dark = app.dark;
-            let mut g = Gdi::new(mem, dark, app.accent);
+            let mut g = Gdi::new(mem);
             let mut hits = Vec::new();
             app.draw(&mut g, &mut hits);
+            app.hits = hits;
+            if let Some(o) = overlay {
+                draw_menu_overlay(app, &mut g, o);
+            }
         }
         let pixels = std::slice::from_raw_parts(bits as *const u8, (w * h * 4) as usize);
         write_bmp(path, w, h, pixels)?;
@@ -4782,54 +3038,61 @@ fn write_bmp(path: &Path, w: i32, h: i32, bgra: &[u8]) -> std::io::Result<()> {
     f.flush()
 }
 
-fn show_context_menu(hwnd: HWND, ctx: &MenuCtx) -> usize {
-    unsafe {
-        let menu = CreatePopupMenu();
-        let add = |flags: u32, id: usize, label: &str| {
-            let w = wide(label);
-            AppendMenuW(menu, flags, id, w.as_ptr());
-        };
-        if ctx.has_sel {
-            add(MF_STRING, M_OPEN, "Open");
-            if ctx.sel_is_dir {
-                add(MF_STRING, M_OPEN_TAB, "Open in new tab");
+/// Opens the right-click menu at `at` (screen coordinates) and runs the
+/// choice. Never call it under the App lock: the menu runs its own loop.
+fn open_context_menu(hwnd: HWND, at: POINT, keyboard: bool) {
+    let Some(app) = APP.get() else { return };
+    let (ctx, theme) = {
+        let a = app.lock().unwrap();
+        (a.menu_context(), a.theme())
+    };
+    let dpi = DPI.load(Ordering::Relaxed);
+    let cmd = menu::show(hwnd, context_model(&ctx), at, theme, dpi, keyboard);
+    if cmd != 0 {
+        {
+            let mut a = app.lock().unwrap();
+            // A listing that changed while the menu was open must not turn
+            // the command onto other files.
+            if a.selected_paths() != ctx.selected {
+                a.status = "The selection changed: nothing was done".to_string();
+            } else if cmd == M_MORE {
+                a.pending = Some(a.shell_menu_op(at, ctx.shift));
+            } else {
+                a.apply_menu(cmd);
             }
-            add(MF_STRING, M_COPY, "Copy");
-            add(MF_STRING, M_CUT, "Cut");
         }
-        add(
-            MF_STRING | if ctx.can_paste { 0 } else { MF_GRAYED },
-            M_PASTE,
-            "Paste",
-        );
-        if ctx.has_sel {
-            add(MF_STRING, M_RENAME, "Rename");
-            add(MF_STRING, M_DELETE, "Delete");
-            add(
-                MF_STRING,
-                M_DELETE_FOREVER,
-                "Delete permanently\tShift+Delete",
-            );
-        }
-        add(MF_SEPARATOR, 0, "");
-        add(MF_STRING, M_NEW, "New folder");
-        add(MF_STRING, M_REFRESH, "Refresh");
-        let mut pt = POINT::default();
-        GetCursorPos(&mut pt);
-        SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
-            pt.x,
-            pt.y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        DestroyMenu(menu);
-        PostMessageW(hwnd, 0, 0, 0);
-        cmd.max(0) as usize
+        run_pending(hwnd);
     }
+    unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+}
+
+/// The menu key or Shift+F10: open the menu at the focused row.
+fn open_context_menu_from_keyboard(hwnd: HWND) {
+    let Some(app) = APP.get() else { return };
+    let mut at = {
+        let a = app.lock().unwrap();
+        let pane = a.tab().active;
+        let row = a.active_pane().sel.focused().and_then(|i| {
+            a.hits
+                .iter()
+                .find(|h| h.action == Action::Row(pane, i) || h.action == Action::TreeCell(pane, i))
+        });
+        match row {
+            Some(h) => POINT {
+                x: h.rect.left + dscale(60),
+                y: h.rect.bottom,
+            },
+            None => {
+                let r = a.pane_rect(pane);
+                POINT {
+                    x: r.left + dscale(40),
+                    y: r.top + dscale(40),
+                }
+            }
+        }
+    };
+    unsafe { ClientToScreen(hwnd, &mut at) };
+    open_context_menu(hwnd, at, true);
 }
 
 fn show_help(hwnd: HWND) {
@@ -4847,7 +3110,10 @@ fn show_help(hwnd: HWND) {
          F3 / F4           preview / view mode\n\
          F5 / F6           copy / move to other pane\n\
          F7 / Delete       new folder / Recycle Bin\n\
-         Shift+Delete      delete permanently\n\n\
+         Shift+Delete      delete permanently\n\
+         Shift+F10         right-click menu\n\
+         Alt+Enter         properties\n\
+         Ctrl+Shift+C      copy path\n\n\
          Preview, dual pane and treemap are optional toggles.\n\
          Administrator storage mode is not implemented.",
     );
@@ -4871,6 +3137,12 @@ fn confirm(hwnd: HWND, op: &PendingOp) -> bool {
 fn shell_params(op: &PendingOp) -> Option<(u32, &[PathBuf], Option<&Path>, u16)> {
     Some(match op {
         PendingOp::Help
+        | PendingOp::ShellMenu { .. }
+        | PendingOp::Properties(..)
+        | PendingOp::OpenWith(_)
+        | PendingOp::ShowInWindows(_)
+        | PendingOp::CopyPath(_)
+        | PendingOp::RecycleBin
         | PendingOp::NewFolder(_)
         | PendingOp::Rename(_, _)
         | PendingOp::Open(_)
@@ -5109,7 +3381,9 @@ fn apply_recent_toggle() {
     let (toggle, mut recent) = {
         let Some(app) = APP.get() else { return };
         let mut a = app.lock().unwrap();
-        let Some(on) = a.recent_toggle.take() else { return };
+        let Some(on) = a.recent_toggle.take() else {
+            return;
+        };
         (on, a.recent.take())
     };
     let mut items = Vec::new();
@@ -5152,6 +3426,19 @@ fn wait_for_job(done: &AtomicBool, max: std::time::Duration) -> bool {
     done.load(Ordering::SeqCst)
 }
 
+/// After a command from the Windows menu: keep Explorer's own clipboard in
+/// step with Cut and Copy, and show what changed.
+fn after_shell_verb(hwnd: HWND, verb: &str, paths: &[PathBuf]) {
+    if let Some(app) = APP.get() {
+        let mut a = app.lock().unwrap();
+        if matches!(verb, "cut" | "copy") && !paths.is_empty() {
+            a.clipboard = Some((paths.to_vec(), verb == "cut"));
+        }
+        a.reload_all();
+        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
+    }
+}
+
 fn run_pending(hwnd: HWND) {
     if OP_BUSY.swap(true, Ordering::SeqCst) {
         return;
@@ -5186,6 +3473,48 @@ fn run_pending(hwnd: HWND) {
         if matches!(op, PendingOp::Help) {
             show_help(hwnd);
             continue;
+        }
+        // Shell calls pump messages, so they run here, unlocked.
+        match &op {
+            PendingOp::ShellMenu {
+                folder,
+                paths,
+                at,
+                extended,
+            } => {
+                if let Some(verb) = shell::show_shell_menu(hwnd, folder, paths, *at, *extended) {
+                    after_shell_verb(hwnd, &verb, paths);
+                }
+                continue;
+            }
+            PendingOp::Properties(folder, paths) => {
+                if !shell::invoke_verb(hwnd, folder, paths, "properties") {
+                    set_status_and_reload(hwnd, "Properties are not available".to_string());
+                }
+                continue;
+            }
+            PendingOp::OpenWith(path) => {
+                shell::open_with(hwnd, path);
+                continue;
+            }
+            PendingOp::ShowInWindows(path) => {
+                shell::show_in_windows(path);
+                continue;
+            }
+            PendingOp::CopyPath(paths) => {
+                let status = if shell::copy_text(hwnd, &shell::path_text(paths)) {
+                    "Path copied"
+                } else {
+                    "The clipboard is in use"
+                };
+                set_status_and_reload(hwnd, status.to_string());
+                continue;
+            }
+            PendingOp::RecycleBin => {
+                shell::open_recycle_bin(hwnd);
+                continue;
+            }
+            _ => {}
         }
         if matches!(op, PendingOp::Undo) {
             // Flush queued records, then perform the inverse operation.
@@ -5313,8 +3642,7 @@ fn run_pending(hwnd: HWND) {
                     // completed work, and the commit-time identity cannot be
                     // superseded by a later user replacement.
                     if let fileops::Progress::FileDone {
-                        committed: Some(c),
-                        ..
+                        committed: Some(c), ..
                     } = &p
                     {
                         let entry = journal_entry_from_committed(c, is_move);
@@ -5364,6 +3692,7 @@ fn run_pending(hwnd: HWND) {
 fn flush_edits(hwnd: HWND) {
     let Some(app) = APP.get() else { return };
     let (
+        cue,
         app_hwnd,
         edit,
         filter_edit,
@@ -5409,8 +3738,10 @@ fn flush_edits(hwnd: HWND) {
             String::new()
         };
         let filter = a.active_pane().filter.clone();
+        let cue = a.search_placeholder();
         let edit_visible = a.edit_visible;
         (
+            cue,
             a.hwnd,
             a.edit,
             a.filter_edit,
@@ -5438,20 +3769,20 @@ fn flush_edits(hwnd: HWND) {
             if edit != 0 {
                 MoveWindow(
                     edit,
-                    edit_rect.left + 1,
-                    edit_rect.top + 1,
-                    edit_rect.w() - 2,
-                    edit_rect.h() - 2,
+                    edit_rect.left,
+                    edit_rect.top,
+                    edit_rect.w(),
+                    edit_rect.h(),
                     1,
                 );
             }
             if filter_edit != 0 {
                 MoveWindow(
                     filter_edit,
-                    filter_rect.left + 23,
-                    filter_rect.top + 1,
-                    filter_rect.w() - 24,
-                    filter_rect.h() - 2,
+                    filter_rect.left + dscale(34),
+                    filter_rect.top + (filter_rect.h() - dscale(20)) / 2,
+                    filter_rect.w() - dscale(42),
+                    dscale(20),
                     1,
                 );
             }
@@ -5463,6 +3794,10 @@ fn flush_edits(hwnd: HWND) {
         if pf && filter_edit != 0 {
             let w = wide(&filter);
             SetWindowTextW(filter_edit, w.as_ptr());
+        }
+        if (pf || pa || geom) && filter_edit != 0 {
+            let w = wide(&cue);
+            SendMessageW(filter_edit, EM_SETCUEBANNER, 1, w.as_ptr() as LPARAM);
         }
         if fe && edit != 0 {
             SetFocus(edit);
@@ -5570,8 +3905,74 @@ fn make_fonts() -> Fonts {
 // Window plumbing
 // ---------------------------------------------------------------------------
 
+/// Text and background of the two EDIT controls, set while drawing.
+static EDIT_TEXT: AtomicU32 = AtomicU32::new(0);
+static EDIT_BACK: AtomicU32 = AtomicU32::new(0x00FF_FFFF);
+
+fn set_edit_colors(text: u32, back: u32) {
+    EDIT_TEXT.store(text, Ordering::Relaxed);
+    EDIT_BACK.store(back, Ordering::Relaxed);
+}
+
+/// The system colors when Windows high contrast is on.
+fn system_contrast() -> Option<Theme> {
+    let mut hc = HighContrast {
+        size: std::mem::size_of::<HighContrast>() as u32,
+        flags: 0,
+        scheme: std::ptr::null_mut(),
+    };
+    // SPI_GETHIGHCONTRAST, HCF_HIGHCONTRASTON
+    let ok =
+        unsafe { SystemParametersInfoW(0x42, hc.size, (&mut hc as *mut HighContrast).cast(), 0) };
+    // Window, text, highlight, highlight text, gray text, hot light.
+    (ok != 0 && hc.flags & 1 != 0)
+        .then(|| Theme::contrast([5, 8, 13, 14, 17, 26].map(|i| unsafe { GetSysColor(i) })))
+}
+
+/// Matches the title bar to the theme.
+fn set_title_bar(hwnd: HWND, dark: bool) {
+    let value: i32 = dark.into();
+    // DWMWA_USE_IMMERSIVE_DARK_MODE
+    unsafe { DwmSetWindowAttribute(hwnd, 20, (&value as *const i32).cast(), 4) };
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // Submenus of the open Windows menu draw through their handler.
+    if let Some(r) = shell::menu_message(msg, wp, lp) {
+        return r;
+    }
     let result = match msg {
+        WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            if let Some(app) = APP.get() {
+                let contrast = system_contrast();
+                app.lock().unwrap().contrast = contrast;
+                InvalidateRect(hwnd, std::ptr::null(), 1);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        // Alt+Left, Alt+Right, Alt+Enter and Shift+F10 arrive as system keys.
+        WM_SYSKEYDOWN if matches!(wp, VK_LEFT | VK_RIGHT) => {
+            if let Some(app) = APP.get() {
+                app.lock().unwrap().key(wp);
+                run_pending(hwnd);
+            }
+            0
+        }
+        WM_SYSKEYDOWN if wp == VK_RETURN => {
+            if let Some(app) = APP.get() {
+                app.lock().unwrap().apply_menu(M_PROPERTIES);
+                run_pending(hwnd);
+            }
+            0
+        }
+        WM_SYSKEYDOWN if wp == VK_F10 && GetKeyState(VK_SHIFT as i32) < 0 => {
+            open_context_menu_from_keyboard(hwnd);
+            0
+        }
+        WM_KEYDOWN if wp == VK_APPS => {
+            open_context_menu_from_keyboard(hwnd);
+            0
+        }
         WM_TIMER => {
             if let Some(app) = APP.get() {
                 match wp {
@@ -5768,25 +4169,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(app) = APP.get() {
                 let x = (lp as usize & 0xFFFF) as i16 as i32;
                 let y = ((lp as usize >> 16) & 0xFFFF) as i16 as i32;
-                let ctx = {
-                    let mut a = app.lock().unwrap();
-                    a.prepare_context(x, y);
-                    a.menu_context()
-                };
-                // TrackPopupMenu runs its own modal loop: never under the lock.
-                let cmd = show_context_menu(hwnd, &ctx);
-                if cmd != 0 {
-                    {
-                        let mut a = app.lock().unwrap();
-                        a.apply_menu(cmd);
-                    }
-                    run_pending(hwnd);
-                    if let Some(app) = APP.get() {
-                        let a = app.lock().unwrap();
-                        let _ = &a;
-                        unsafe { InvalidateRect(hwnd, std::ptr::null(), 0) };
-                    }
-                }
+                app.lock().unwrap().prepare_context(x, y);
+                // Show the new selection before the menu opens over it.
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+                UpdateWindow(hwnd);
+                let mut at = POINT { x, y };
+                ClientToScreen(hwnd, &mut at);
+                open_context_menu(hwnd, at, false);
             }
             0
         }
@@ -5812,18 +4201,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_CTLCOLOREDIT => {
-            let hdc = wp as HDC;
-            unsafe {
-                if DARK_MODE.load(Ordering::Relaxed) {
-                    SetTextColor(hdc, rgb(0xEF, 0xEF, 0xF3));
-                    SetBkColor(hdc, rgb(0x22, 0x22, 0x28));
-                    GetStockObject(BLACK_BRUSH) as LRESULT
-                } else {
-                    SetTextColor(hdc, rgb(0x17, 0x17, 0x1B));
-                    SetBkColor(hdc, rgb(0xFF, 0xFF, 0xFF));
-                    GetStockObject(WHITE_BRUSH) as LRESULT
-                }
+            thread_local! {
+                static BRUSH: std::cell::Cell<(u32, HBRUSH)> =
+                    const { std::cell::Cell::new((0, 0)) };
             }
+            let hdc = wp as HDC;
+            let back = EDIT_BACK.load(Ordering::Relaxed);
+            let brush = BRUSH.with(|b| {
+                let (color, brush) = b.get();
+                if brush != 0 && color == back {
+                    return brush;
+                }
+                if brush != 0 {
+                    DeleteObject(brush);
+                }
+                let brush = CreateSolidBrush(back);
+                b.set((back, brush));
+                brush
+            });
+            SetTextColor(hdc, EDIT_TEXT.load(Ordering::Relaxed));
+            SetBkColor(hdc, back);
+            brush
         }
         WM_MOUSEWHEEL => {
             if let Some(app) = APP.get() {
@@ -5911,6 +4309,12 @@ fn main() {
     let mut no_session = false;
     let mut dpi_override: Option<i32> = None;
     let mut dark = false;
+    let mut high_contrast = false;
+    let mut overlay: Option<Overlay> = None;
+    let mut hot: Option<usize> = None;
+    let mut submenu: Option<String> = None;
+    let mut shift = false;
+    let mut size: Option<(i32, i32)> = None;
     let mut icons = false;
     let mut show_preview = false;
     let mut show_dual = false;
@@ -5932,6 +4336,39 @@ fn main() {
             "--dark" => {
                 dark = true;
                 i += 1;
+            }
+            "--high-contrast" => {
+                high_contrast = true;
+                i += 1;
+            }
+            // Headless render only: a right-click menu over the window.
+            "--menu" => {
+                overlay = args.get(i + 1).map(|k| Overlay {
+                    kind: k.clone(),
+                    hot: None,
+                    submenu: None,
+                    shift: false,
+                });
+                i += 2;
+            }
+            "--hot" => {
+                hot = args.get(i + 1).and_then(|s| s.parse().ok());
+                i += 2;
+            }
+            "--submenu" => {
+                submenu = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--shift" => {
+                shift = true;
+                i += 1;
+            }
+            "--size" => {
+                size = args.get(i + 1).and_then(|s| {
+                    let (w, h) = s.split_once('x')?;
+                    Some((w.parse().ok()?, h.parse().ok()?))
+                });
+                i += 2;
             }
             "--home" => {
                 force_home = true;
@@ -5982,7 +4419,6 @@ fn main() {
         }
         let mut app = App::new(0, 0, 0, start, true, false);
         app.dark = dark;
-        DARK_MODE.store(dark, Ordering::Relaxed);
         if let Some(a) = accent_override {
             app.accent = a.min(3);
         }
@@ -5997,16 +4433,38 @@ fn main() {
         } else if icons {
             app.tabs[0].panes[0].prefs.view = ViewMode::Icons;
         }
-        app.relayout(1440, 900);
+        if high_contrast {
+            app.contrast = Some(Theme::contrast_black());
+        }
+        if let Some(o) = &mut overlay {
+            o.hot = hot;
+            o.submenu = submenu;
+            o.shift = shift;
+        }
+        // The default size grows with the DPI, like a real window.
+        let (w, h) = size.unwrap_or((dscale(1200), dscale(760)));
+        app.relayout(w, h);
+        if overlay.is_none() {
+            if let Some(i) = app.active_pane().entries.iter().position(|e| !e.is_dir) {
+                app.active_pane_mut().sel.single(i);
+            }
+        }
         prefetch_icons(&app);
-        match render_to_bmp(&mut app, &out, 1440, 900) {
+        // A first pass asks for every icon on screen at its drawn size.
+        let _ = render_to_bmp(&mut app, &out, w, h, overlay.as_ref());
+        for _ in 0..40 {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            app.icons.drain();
+        }
+        match render_to_bmp(&mut app, &out, w, h, overlay.as_ref()) {
             Ok(()) => println!("rendered {}", out.display()),
             Err(e) => eprintln!("render failed: {e}"),
         }
         return;
     }
     unsafe {
-        let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        // OLE rather than plain COM: the shell menu's Copy and Cut need it.
+        let _ = OleInitialize(std::ptr::null_mut());
         // Per-monitor-v2 awareness when available; the layout still uses
         // fixed metrics, so scaling is a documented follow-up.
         if SetProcessDpiAwarenessContext(-4) == 0 {
@@ -6095,11 +4553,11 @@ fn main() {
             instance,
             std::ptr::null_mut(),
         );
-        let cue = wide("Search");
-        SendMessageW(filter_edit, EM_SETCUEBANNER, 1, cue.as_ptr() as LPARAM);
         // The address field appears only on demand (Ctrl+L, strip click, rename).
         ShowWindow(edit, 0); // SW_HIDE
         let mut app = App::new(hwnd, edit, filter_edit, start, false, !no_session);
+        app.contrast = system_contrast();
+        app.pending_filter = true;
         let mut client = RECT::default();
         GetClientRect(hwnd, &mut client);
         app.relayout(client.w(), client.h());
@@ -6141,6 +4599,7 @@ mod tests {
             allocated: None,
             modified_local: 0,
             group,
+            kind: String::new(),
         }
     }
 
@@ -6163,15 +4622,15 @@ mod tests {
     fn pane_split_honours_dual_and_preview() {
         let client = RECT::new(0, 0, 1440, 900);
         let dual = pane_rects(client, true, true);
-        // 1440 - sidebar 200 - outer gutters 16 - preview 330+8 - pane gap 8, halved.
-        assert_eq!(dual[0].w(), 439);
+        // 1440 - sidebar 232 - gutters 24 - preview 300+8 - pane gap 8, halved.
+        assert_eq!(dual[0].w(), 434);
         assert_eq!(dual[0].right + 8, dual[1].left);
-        assert_eq!(dual[1].w(), 439);
+        assert_eq!(dual[1].w(), 434);
         let single = pane_rects(client, false, false);
-        assert_eq!(single[0].w(), 1224);
+        assert_eq!(single[0].w(), 1184);
         assert_eq!(single[1].w(), 0);
         let no_preview = pane_rects(client, true, false);
-        assert_eq!(no_preview[0].w(), 608);
+        assert_eq!(no_preview[0].w(), 588);
     }
 
     #[test]
@@ -6202,29 +4661,6 @@ mod phase5_tests {
         assert_eq!(s.count(), 4);
         s.retain(2);
         assert_eq!(s.count(), 2);
-    }
-
-    fn luma(c: u32) -> f32 {
-        let r = (c & 0xFF) as f32;
-        let g = ((c >> 8) & 0xFF) as f32;
-        let b = ((c >> 16) & 0xFF) as f32;
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    }
-
-    #[test]
-    fn lightness_inversion_is_reversible_and_flips_contrast() {
-        for c in [PAPER, INK, SKY, COBALT, LILAC, MUTED] {
-            let back = invert_lightness(invert_lightness(c));
-            for shift in [0, 8, 16] {
-                let a = ((c >> shift) & 0xFF) as i32;
-                let b = ((back >> shift) & 0xFF) as i32;
-                assert!(
-                    (a - b).abs() <= 3,
-                    "color {c:08x} channel {shift}: {a} vs {b}"
-                );
-            }
-        }
-        assert!(luma(invert_lightness(PAPER)) < luma(invert_lightness(INK)));
     }
 
     #[test]
@@ -6276,10 +4712,13 @@ mod phase5_tests {
 
     #[test]
     fn columns_never_overlap() {
-        for width in [200, 400, 1200] {
-            let [a, b, c] = columns(RECT::new(0, 0, width, 20));
-            assert!(a.right <= b.left, "width {width}");
-            assert!(b.right <= c.left, "width {width}");
+        for width in [200, 400, 600, 1200] {
+            let row = RECT::new(0, 0, width, 20);
+            let c = columns(row);
+            for pair in c.windows(2) {
+                assert!(pair[0].right <= pair[1].left, "width {width}");
+            }
+            assert!(c[0].w() > 0 && c[3].right <= row.right, "width {width}");
         }
     }
 }
@@ -6308,64 +4747,6 @@ mod bughunt_size_tests {
     fn exabyte_range_does_not_stop_at_petabytes() {
         assert_eq!(fmt_size(u64::MAX), "16.0 EB");
         assert_eq!(fmt_size(1 << 60), "1.0 EB");
-    }
-}
-
-#[cfg(test)]
-mod theme_tests {
-    use super::*;
-
-    fn channel(v: u32) -> f64 {
-        let c = v as f64 / 255.0;
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    fn lum(c: u32) -> f64 {
-        0.2126 * channel(c & 0xFF)
-            + 0.7152 * channel((c >> 8) & 0xFF)
-            + 0.0722 * channel((c >> 16) & 0xFF)
-    }
-    fn contrast(a: u32, b: u32) -> f64 {
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
-
-    #[test]
-    fn text_tokens_meet_wcag_aa_in_both_themes() {
-        for dark in [false, true] {
-            for accent in 0..palette::Accent::ALL.len() {
-                let bg = theme_color(PAPER, dark, accent);
-                let ink = theme_color(INK, dark, accent);
-                let muted = theme_color(MUTED, dark, accent);
-                assert!(
-                    contrast(ink, bg) >= 4.5,
-                    "ink dark={dark} accent={accent}: {}",
-                    contrast(ink, bg)
-                );
-                assert!(
-                    contrast(muted, bg) >= 4.5,
-                    "muted dark={dark} accent={accent}: {}",
-                    contrast(muted, bg)
-                );
-                let sel = theme_color(SKY, dark, accent);
-                assert!(
-                    contrast(ink, sel) >= 4.5,
-                    "selection dark={dark} accent={accent}: {}",
-                    contrast(ink, sel)
-                );
-                // Accent-colored UI text (active tab frame, focus bar) must
-                // stay distinguishable from the surface.
-                let acc = theme_color(COBALT, dark, accent);
-                assert!(
-                    contrast(acc, bg) >= 3.0,
-                    "accent dark={dark} accent={accent}: {}",
-                    contrast(acc, bg)
-                );
-            }
-        }
     }
 }
 
@@ -6573,8 +4954,7 @@ mod datasafety_tests {
             .iter()
             .filter_map(|p| match p {
                 fileops::Progress::FileDone {
-                    committed: Some(c),
-                    ..
+                    committed: Some(c), ..
                 } => Some(c.clone()),
                 _ => None,
             })
@@ -6638,8 +5018,7 @@ mod datasafety_tests {
         let mut committed_a: Option<fileops::Committed> = None;
         while let Ok(p) = rx.recv() {
             if let fileops::Progress::FileDone {
-                committed: Some(c),
-                ..
+                committed: Some(c), ..
             } = &p
             {
                 if c.src.ends_with("a.txt") {
@@ -6762,7 +5141,10 @@ mod datasafety_tests {
         let c = &committed[0];
         let dst = out.join("tree").canonicalize().unwrap();
         assert_eq!(c.dst, dst);
-        let manifest = c.manifest.as_ref().expect("directory commit carries a manifest");
+        let manifest = c
+            .manifest
+            .as_ref()
+            .expect("directory commit carries a manifest");
         assert_eq!(manifest.len(), 3); // sub, sub/one.txt, two.txt
         assert!(!src.exists() && dst.join("sub/one.txt").exists());
 
@@ -6942,8 +5324,14 @@ mod permanent_delete_tests {
     #[test]
     fn only_shift_makes_a_delete_permanent() {
         let paths = vec![PathBuf::from(r"C:\a\one.txt")];
-        assert!(matches!(delete_op(paths.clone(), false), PendingOp::Delete(_)));
-        assert!(matches!(delete_op(paths, true), PendingOp::DeleteForever(_)));
+        assert!(matches!(
+            delete_op(paths.clone(), false),
+            PendingOp::Delete(_)
+        ));
+        assert!(matches!(
+            delete_op(paths, true),
+            PendingOp::DeleteForever(_)
+        ));
     }
 
     #[test]
@@ -6961,12 +5349,26 @@ mod permanent_delete_tests {
     #[test]
     fn the_question_names_the_items_and_says_there_is_no_way_back() {
         let one = delete_op(vec![PathBuf::from(r"C:\a\one.txt")], true).describe();
-        assert!(one.contains("one.txt") && one.contains("cannot be undone"), "{one}");
-        let many = (0..14).map(|i| PathBuf::from(format!(r"C:\a\file{i}.txt"))).collect();
+        assert!(
+            one.contains("one.txt") && one.contains("cannot be undone"),
+            "{one}"
+        );
+        let many = (0..14)
+            .map(|i| PathBuf::from(format!(r"C:\a\file{i}.txt")))
+            .collect();
         let many = delete_op(many, true).describe();
-        assert!(many.contains("14 items") && many.contains("file0.txt"), "{many}");
-        assert!(many.contains("file9.txt") && !many.contains("file10.txt"), "{many}");
-        assert!(many.contains("and 4 more") && many.contains("cannot be undone"), "{many}");
+        assert!(
+            many.contains("14 items") && many.contains("file0.txt"),
+            "{many}"
+        );
+        assert!(
+            many.contains("file9.txt") && !many.contains("file10.txt"),
+            "{many}"
+        );
+        assert!(
+            many.contains("and 4 more") && many.contains("cannot be undone"),
+            "{many}"
+        );
     }
 
     #[test]
@@ -6994,5 +5396,98 @@ mod permanent_delete_tests {
         assert_eq!(std::fs::read(outside.join("keep.txt")).unwrap(), b"keep");
         let _ = std::fs::remove_dir_all(&root);
         unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod context_menu_tests {
+    use super::*;
+
+    fn all(m: &menu::Model) -> Vec<menu::Item> {
+        let mut v: Vec<menu::Item> = m.actions.iter().chain(&m.items).cloned().collect();
+        for i in m.items.iter() {
+            v.extend(i.submenu.iter().cloned());
+        }
+        v
+    }
+
+    fn contexts() -> Vec<MenuCtx> {
+        let mut v = Vec::new();
+        for has_sel in [false, true] {
+            for sel_is_dir in [false, true] {
+                for can_paste in [false, true] {
+                    for shift in [false, true] {
+                        v.push(MenuCtx {
+                            has_sel,
+                            sel_is_dir,
+                            can_paste,
+                            shift,
+                            favorite: sel_is_dir.then_some(false),
+                            ..MenuCtx::default()
+                        });
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn every_earlier_command_is_still_offered() {
+        for c in contexts() {
+            let ids: Vec<usize> = all(&context_model(&c)).iter().map(|i| i.id).collect();
+            for id in [M_NEW, M_REFRESH, M_MORE] {
+                assert!(ids.contains(&id), "{id}");
+            }
+            if c.has_sel {
+                for id in [M_OPEN, M_COPY, M_CUT, M_RENAME, M_DELETE_FOREVER] {
+                    assert!(ids.contains(&id), "{id}");
+                }
+                assert_eq!(ids.contains(&M_OPEN_TAB), c.sel_is_dir);
+                assert_eq!(ids.contains(&M_PASTE), c.can_paste);
+                assert_eq!(ids.contains(&M_DELETE), !c.shift);
+            } else {
+                assert!(ids.contains(&M_PASTE));
+            }
+        }
+    }
+
+    #[test]
+    fn access_keys_are_unique_and_appear_in_their_label() {
+        for c in contexts() {
+            let m = context_model(&c);
+            let mut levels = vec![m
+                .actions
+                .iter()
+                .chain(&m.items)
+                .cloned()
+                .collect::<Vec<_>>()];
+            for i in &m.items {
+                if !i.submenu.is_empty() {
+                    levels.push(i.submenu.clone());
+                }
+            }
+            for level in levels {
+                let mut seen = HashSet::new();
+                for i in level.iter().filter(|i| !i.separator) {
+                    assert!(seen.insert(i.key), "{} reuses {}", i.label, i.key);
+                    assert!(
+                        i.label.to_ascii_uppercase().contains(i.key),
+                        "{} lacks {}",
+                        i.label,
+                        i.key
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_background_offers_only_what_works_there() {
+        let m = context_model(&MenuCtx {
+            on_home: true,
+            ..MenuCtx::default()
+        });
+        assert_eq!(all(&m).len(), 1);
     }
 }
