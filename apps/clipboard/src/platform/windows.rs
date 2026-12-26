@@ -125,6 +125,52 @@ struct BitmapInfoHeader {
 #[derive(Debug, Default)]
 pub struct WindowsClipboard;
 
+/// A file mapped read-only for as long as the process lives. Windows loads only
+/// the pages that are read, so a large font costs what is drawn from it.
+pub fn map_file(path: &std::path::Path) -> Option<&'static [u8]> {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileMappingW(
+            file: *mut c_void,
+            security: *mut c_void,
+            protect: u32,
+            high: u32,
+            low: u32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn MapViewOfFile(
+            mapping: *mut c_void,
+            access: u32,
+            high: u32,
+            low: u32,
+            bytes: usize,
+        ) -> *mut c_void;
+    }
+    const PAGE_READONLY: u32 = 2;
+    const FILE_MAP_READ: u32 = 4;
+    let file = std::fs::File::open(path).ok()?;
+    let length = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    // SAFETY: a read-only view of an open file. It is never unmapped, so the
+    // slice stays valid; it keeps the file alive after the handles close.
+    unsafe {
+        let mapping = CreateFileMappingW(
+            file.as_raw_handle().cast(),
+            std::ptr::null_mut(),
+            PAGE_READONLY,
+            0,
+            0,
+            std::ptr::null(),
+        );
+        if mapping.is_null() {
+            return None;
+        }
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        CloseHandle(mapping);
+        (!view.is_null()).then(|| std::slice::from_raw_parts(view.cast::<u8>(), length))
+    }
+}
+
 /// Runs the popup's update while it is hidden. Windows never asks a hidden
 /// window to paint, and egui does all its work when it paints.
 pub fn wake_popup() {

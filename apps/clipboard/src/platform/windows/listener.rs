@@ -5,7 +5,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use crate::platform::{ClipboardError, ClipboardListener};
+use crate::platform::{ClipboardError, ClipboardListener, Waker};
 
 const WM_QUIT: u32 = 0x0012;
 const WM_NCCREATE: u32 = 0x0081;
@@ -104,6 +104,7 @@ struct Ready {
 
 struct ListenerParameter {
     sender: mpsc::Sender<()>,
+    waker: Option<Waker>,
     ownership: Arc<AtomicBool>,
 }
 
@@ -112,6 +113,7 @@ pub struct WindowsClipboardListener {
     thread_id: u32,
     receiver: Receiver<()>,
     running: bool,
+    waker: Option<Waker>,
 }
 
 impl Default for WindowsClipboardListener {
@@ -122,18 +124,24 @@ impl Default for WindowsClipboardListener {
             thread_id: 0,
             receiver,
             running: false,
+            waker: None,
         }
     }
 }
 
 impl ClipboardListener for WindowsClipboardListener {
+    fn set_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
     fn start(&mut self) -> Result<(), ClipboardError> {
         if self.running {
             return Ok(());
         }
         let (sender, receiver) = mpsc::channel();
         let (ready_sender, ready_receiver) = mpsc::sync_channel(1);
-        let thread = thread::spawn(move || listener_main(sender, ready_sender));
+        let waker = self.waker.clone();
+        let thread = thread::spawn(move || listener_main(sender, waker, ready_sender));
         let ready = ready_receiver
             .recv()
             .map_err(|_| ClipboardError::Unavailable("listener startup"))?;
@@ -186,7 +194,7 @@ impl Drop for WindowsClipboardListener {
     }
 }
 
-fn listener_main(sender: mpsc::Sender<()>, ready: mpsc::SyncSender<Ready>) {
+fn listener_main(sender: mpsc::Sender<()>, waker: Option<Waker>, ready: mpsc::SyncSender<Ready>) {
     let thread_id = unsafe { GetCurrentThreadId() };
     let class_name: Vec<u16> = "ClipboardForegroundListener\0".encode_utf16().collect();
     let instance = unsafe { GetModuleHandleW(null()) };
@@ -208,6 +216,7 @@ fn listener_main(sender: mpsc::Sender<()>, ready: mpsc::SyncSender<Ready>) {
     let ownership = Arc::new(AtomicBool::new(false));
     let parameter = Box::into_raw(Box::new(ListenerParameter {
         sender,
+        waker,
         ownership: Arc::clone(&ownership),
     }));
     let window = unsafe {
@@ -299,6 +308,9 @@ unsafe extern "system" fn listener_window_procedure(
             unsafe { GetWindowLongPtrW(window, GWLP_USERDATA) } as *const ListenerParameter;
         if let Some(parameter) = unsafe { parameter.as_ref() } {
             let _ = parameter.sender.send(());
+            if let Some(waker) = &parameter.waker {
+                waker();
+            }
         }
         return 0;
     } else if message == WM_NCDESTROY {

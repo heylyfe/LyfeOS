@@ -1,14 +1,13 @@
-use eframe::egui::{
-    Button, ComboBox, Context, Event, Key, ScrollArea, Style, TextEdit, Theme, ViewportCommand,
-};
+use eframe::egui::{Context, Event, Id, Key, Style, TextureHandle, Theme, ViewportCommand};
 use eframe::{App, NativeOptions};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use hotkeys::{Keys, Saved, Shortcut};
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 use crate::content::ClipboardContent;
@@ -23,6 +22,10 @@ use crate::queue::PasteQueue;
 use crate::storage::{PinStorage, Storage, StorageError};
 use crate::theme::{DisplayMetrics, PopupThemePreference, ThemeKind, ThemeMapping};
 use crate::transform::Change;
+
+/// A tall, narrow picker.
+const SIZE: [f32; 2] = [480.0, 640.0];
+const MIN_SIZE: [f32; 2] = [440.0, 360.0];
 
 const CHANGED: &str = "Copied the changed text. Press Ctrl+V where it should go";
 
@@ -74,8 +77,8 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 width: 64,
                 height: 64,
             })
-            .with_inner_size([700.0, 640.0])
-            .with_min_inner_size([480.0, 320.0])
+            .with_inner_size(SIZE)
+            .with_min_inner_size(MIN_SIZE)
             .with_always_on_top(),
         ..NativeOptions::default()
     };
@@ -87,8 +90,9 @@ pub fn run_popup(stores: PopupStores, show: bool) -> Result<(), Box<dyn Error>> 
                 .unwrap_or(DisplayMetrics { scale: 1.0 });
             let work_area =
                 system_work_area().unwrap_or((1920.0 * display.scale, 1080.0 * display.scale));
-            let initial_size = display.fit_size((700.0, 640.0), (480.0, 320.0), work_area);
-            let minimum_size = display.fit_size((480.0, 320.0), (1.0, 1.0), work_area);
+            let initial_size = display.fit_size(SIZE.into(), MIN_SIZE.into(), work_area);
+            let minimum_size = display.fit_size(MIN_SIZE.into(), (1.0, 1.0), work_area);
+            view::install_fonts(&creation.egui_ctx);
             creation
                 .egui_ctx
                 .send_viewport_cmd(ViewportCommand::InnerSize(eframe::egui::vec2(
@@ -144,7 +148,9 @@ fn chosen(shortcut: Shortcut) -> HotKey {
         .expect("the default keys are known")
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+mod view;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Selection {
     Pin(u64),
     History(u64),
@@ -168,6 +174,8 @@ struct EditState {
 enum UiAction {
     PastePin(u64),
     PasteHistory(u64),
+    PastePlain(Selection),
+    DeleteHistory(u64),
     Queue(Selection),
     StopQueue,
     Change(Change),
@@ -184,20 +192,6 @@ enum UiAction {
     ClearHistory,
     Hide,
     Exit,
-}
-
-struct PinRow {
-    id: u64,
-    label: String,
-    summary: String,
-    kind: &'static str,
-    category_name: String,
-}
-
-struct HistoryRow {
-    id: u64,
-    summary: String,
-    kind: &'static str,
 }
 
 struct PopupApp {
@@ -225,9 +219,21 @@ struct PopupApp {
     naming: bool,
     /// Finishes a paste after the popup is gone.
     pasting: Option<std::thread::JoinHandle<()>>,
+    /// Presses Ctrl+V for that. Tests replace it, to type into nothing.
+    press_after_hiding: fn() -> std::thread::JoinHandle<()>,
     /// The pin whose Delete was pressed once.
     confirm_delete: Option<u64>,
     selected: Option<Selection>,
+    /// The person picked `selected`; otherwise it is just the first result.
+    chosen: bool,
+    /// Bring the selected card into view, and give it the focus if a card had it.
+    reveal: bool,
+    refocus: bool,
+    settings: bool,
+    /// The card that holds the keyboard focus, as of the last frame.
+    focused_card: Option<Id>,
+    search_id: Option<Id>,
+    thumbnails: HashMap<Selection, Option<TextureHandle>>,
     pin_results: Vec<u64>,
     history_results: Vec<u64>,
     status: Option<String>,
@@ -268,8 +274,16 @@ impl PopupApp {
             search_focused: true,
             naming: false,
             pasting: None,
+            press_after_hiding: press_paste_after_hiding,
             confirm_delete: None,
             selected: None,
+            chosen: false,
+            reveal: false,
+            refocus: false,
+            settings: false,
+            focused_card: None,
+            search_id: None,
+            thumbnails: HashMap::new(),
             pin_results: Vec::new(),
             history_results: Vec::new(),
             status: Some("Hidden: clipboard listening is stopped".to_string()),
@@ -317,8 +331,13 @@ impl PopupApp {
         if visible {
             self.focus_search = true;
             self.selected = None;
+            self.chosen = false;
+            self.reveal = true;
+            self.settings = false;
             context.send_viewport_cmd(ViewportCommand::Focus);
             let mut listener = platform_listener();
+            let repaint = context.clone();
+            listener.set_waker(Arc::new(move || repaint.request_repaint()));
             match listener.start() {
                 Ok(()) => {
                     self.listener = Some(listener);
@@ -327,8 +346,9 @@ impl PopupApp {
                 Err(error) => self.status = Some(error.to_string()),
             }
             self.capture_current();
-            context.request_repaint_after(Duration::from_millis(100));
+            context.request_repaint();
         } else {
+            self.thumbnails.clear();
             if let Some(mut listener) = self.listener.take() {
                 if let Err(error) = listener.stop() {
                     self.status = Some(error.to_string());
@@ -466,7 +486,7 @@ impl PopupApp {
         let content = if plain { content.plain() } else { content };
         match self.backend.write(&content) {
             Ok(()) => {
-                self.pasting = Some(press_paste_after_hiding());
+                self.pasting = Some((self.press_after_hiding)());
                 self.set_visible(context, false);
             }
             Err(error) => self.status = Some(error.to_string()),
@@ -476,7 +496,7 @@ impl PopupApp {
     /// The chosen item, or what is on the clipboard now. That one may be
     /// something history refuses to keep, such as a long link.
     fn text_to_change(&mut self) -> Option<String> {
-        let content = match self.selected {
+        let content = match self.selected.filter(|_| self.chosen) {
             Some(selection) => self.content(selection)?,
             None => self.backend.read().ok()??.content,
         };
@@ -522,17 +542,33 @@ impl PopupApp {
         }
     }
 
-    fn move_selection(&mut self, delta: i32) {
-        let mut selections: Vec<Selection> = self
-            .pin_results
+    fn results(&self) -> impl Iterator<Item = Selection> + '_ {
+        let pins = self.pin_results.iter().map(|id| Selection::Pin(*id));
+        let history = self
+            .history_results
             .iter()
-            .map(|id| Selection::Pin(*id))
-            .chain(
-                self.history_results
-                    .iter()
-                    .map(|id| Selection::History(*id)),
-            )
-            .collect();
+            .map(|id| Selection::History(*id));
+        pins.chain(history)
+    }
+
+    /// Searches again, and keeps a card selected so Enter always has a target.
+    fn refresh_results(&mut self) {
+        self.pin_results = self.stores.pins.search(&self.query);
+        self.history_results = self.stores.history.search(&self.query);
+        // One nobody picked follows the first result, so a new copy takes it.
+        let kept = self.chosen
+            && self
+                .selected
+                .is_some_and(|selected| self.results().any(|item| item == selected));
+        if !kept {
+            let first = self.results().next();
+            self.selected = first;
+            self.chosen = false;
+        }
+    }
+
+    fn move_selection(&mut self, delta: i32) {
+        let selections: Vec<Selection> = self.results().collect();
         if selections.is_empty() {
             return;
         }
@@ -542,80 +578,127 @@ impl PopupApp {
             .map(|position| position as i32)
             .unwrap_or(if delta >= 0 { -1 } else { 0 });
         let next = (current + delta).rem_euclid(selections.len() as i32) as usize;
-        self.selected = Some(selections.remove(next));
+        self.selected = Some(selections[next]);
+        self.chosen = true;
+        self.reveal = true;
+        self.refocus = self.focused_card.is_some();
+    }
+
+    /// Pins a history item, or edits the pin that is selected.
+    fn pin_selection(&mut self) {
+        match self.selected {
+            Some(Selection::History(id)) => self.open_new_pin(id),
+            Some(Selection::Pin(id)) => self.open_edit_pin(id),
+            None => {}
+        }
+    }
+
+    /// A pin asks first; history goes at once, as in the Windows panel.
+    fn remove_selection(&mut self, context: &Context) {
+        match self.selected {
+            Some(Selection::History(id)) => {
+                self.handle_action(context, UiAction::DeleteHistory(id));
+            }
+            Some(Selection::Pin(id)) if self.confirm_delete == Some(id) => {
+                self.confirm_delete = None;
+                self.handle_action(context, UiAction::DeletePin(id));
+            }
+            Some(Selection::Pin(id)) => self.confirm_delete = Some(id),
+            None => {}
+        }
     }
 
     fn handle_keys(&mut self, context: &Context) {
         if !self.visible || self.editing.is_some() {
             return;
         }
-        let (escape, enter, up, down, number, shift, unmodified) = context.input(|input| {
-            let mut escape = false;
-            let mut enter = false;
-            let mut up = false;
-            let mut down = false;
-            let mut number = None;
-            for event in &input.events {
-                if let Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                } = event
-                {
-                    match key {
-                        Key::Escape => escape = true,
-                        Key::Enter => enter = true,
-                        Key::ArrowUp => up = true,
-                        Key::ArrowDown => down = true,
-                        Key::Num1 => number = Some(0),
-                        Key::Num2 => number = Some(1),
-                        Key::Num3 => number = Some(2),
-                        Key::Num4 => number = Some(3),
-                        Key::Num5 => number = Some(4),
-                        Key::Num6 => number = Some(5),
-                        Key::Num7 => number = Some(6),
-                        Key::Num8 => number = Some(7),
-                        Key::Num9 => number = Some(8),
-                        _ => {}
+        // An open menu owns the keys, Escape included.
+        if eframe::egui::Popup::is_any_open(context) {
+            return;
+        }
+        let focused = context.memory(|memory| memory.focused());
+        let events = context.input(|input| input.events.clone());
+        for event in events {
+            let Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let arrow = matches!(key, Key::ArrowUp | Key::ArrowDown);
+            if repeat && !arrow {
+                continue;
+            }
+            if key == Key::Escape {
+                // egui drops the focus on Escape; give it back to the search box.
+                self.focus_search = true;
+                if self.confirm_delete.take().is_some() || std::mem::take(&mut self.confirm_clear) {
+                    continue;
+                }
+                if std::mem::take(&mut self.settings) {
+                    continue;
+                }
+                self.set_visible(context, false);
+                return;
+            }
+            if key == Key::Comma && modifiers.command {
+                self.settings = !self.settings;
+                self.focus_search = !self.settings;
+                continue;
+            }
+            if self.settings {
+                continue;
+            }
+            // On the search box or a card, keys act on the selected card. A
+            // focused button keeps Enter for itself.
+            let on_list =
+                focused.is_none() || focused == self.search_id || focused == self.focused_card;
+            let typing = self.search_focused && focused == self.search_id;
+            let number = [
+                Key::Num1,
+                Key::Num2,
+                Key::Num3,
+                Key::Num4,
+                Key::Num5,
+                Key::Num6,
+                Key::Num7,
+                Key::Num8,
+                Key::Num9,
+            ]
+            .iter()
+            .position(|number| *number == key);
+            match key {
+                Key::ArrowUp => self.move_selection(-1),
+                Key::ArrowDown => self.move_selection(1),
+                Key::Enter if on_list && modifiers.shift => {
+                    if let Some(content) = self.selected.and_then(|selected| self.content(selected))
+                    {
+                        self.paste_as(context, content, true);
+                        return;
+                    }
+                }
+                Key::Enter if on_list => self.paste_selection(context),
+                // In the search box Delete edits the text, unless there is none.
+                Key::Delete if !typing || self.query.is_empty() => self.remove_selection(context),
+                Key::P if modifiers.command || (!typing && modifiers.is_none()) => {
+                    self.pin_selection();
+                }
+                _ => {
+                    if let Some(index) = number {
+                        if !typing && modifiers.is_none() {
+                            if let Some(id) = self.pin_results.get(index).copied() {
+                                self.paste_pin(context, id);
+                            }
+                        }
                     }
                 }
             }
-            (
-                escape,
-                enter,
-                up,
-                down,
-                number,
-                input.modifiers.shift,
-                input.modifiers.is_none(),
-            )
-        });
-        if escape {
-            self.set_visible(context, false);
-            return;
-        }
-        if up {
-            self.move_selection(-1);
-        }
-        if down {
-            self.move_selection(1);
-        }
-        if self.naming {
-            return;
-        }
-        if enter && shift {
-            if let Some(content) = self.selected.and_then(|selected| self.content(selected)) {
-                self.paste_as(context, content, true);
-            }
-        } else if enter {
-            self.paste_selection(context);
-        }
-        if unmodified && !self.search_focused {
-            if let Some(index) = number {
-                if let Some(id) = self.pin_results.get(index).copied() {
-                    self.paste_pin(context, id);
-                }
+            if !self.visible {
+                return;
             }
         }
     }
@@ -797,6 +880,20 @@ impl PopupApp {
         match action {
             UiAction::PastePin(id) => self.paste_pin(context, id),
             UiAction::PasteHistory(id) => self.paste_history(context, id),
+            UiAction::PastePlain(selection) => {
+                if let Some(content) = self.content(selection) {
+                    self.paste_as(context, content, true);
+                }
+            }
+            UiAction::DeleteHistory(id) => {
+                if self.stores.history.remove(id) {
+                    self.thumbnails.remove(&Selection::History(id));
+                    match self.stores.save_history() {
+                        Ok(()) => self.status = Some("Removed from history".to_string()),
+                        Err(error) => self.status = Some(error.to_string()),
+                    }
+                }
+            }
             UiAction::Queue(selection) => {
                 if let Some(content) = self.content(selection) {
                     self.queue.add(content);
@@ -893,78 +990,6 @@ impl PopupApp {
             Err(error) => self.status = Some(error.to_string()),
         }
     }
-
-    fn pin_rows(&self) -> Vec<PinRow> {
-        self.pin_results
-            .iter()
-            .filter_map(|id| {
-                let pin = self.stores.pins.pin(*id)?;
-                let category = self.stores.pins.category(pin.category_id)?;
-                Some(PinRow {
-                    id: pin.id,
-                    label: pin.label.clone(),
-                    summary: pin.content.summary(90),
-                    kind: pin.content.kind(),
-                    category_name: category.name.clone(),
-                })
-            })
-            .collect()
-    }
-
-    fn history_rows(&self) -> Vec<HistoryRow> {
-        self.history_results
-            .iter()
-            .filter_map(|id| {
-                let entry = self.stores.history.entry(*id)?;
-                Some(HistoryRow {
-                    id: entry.id,
-                    summary: entry.content.summary(100),
-                    kind: entry.content.kind(),
-                })
-            })
-            .collect()
-    }
-
-    fn show_edit_window(&mut self, context: &Context, actions: &mut Vec<UiAction>) {
-        let Some(mut state) = self.editing.clone() else {
-            return;
-        };
-        let mut open = true;
-        eframe::egui::Window::new("Pin")
-            .open(&mut open)
-            .show(context, |ui| {
-                ui.label("Label");
-                ui.add(TextEdit::singleline(&mut state.label).desired_width(360.0));
-                ui.label("Category");
-                ui.add(TextEdit::singleline(&mut state.category).desired_width(360.0));
-                ui.label("Text content");
-                ui.add_enabled(
-                    state.content_editable,
-                    TextEdit::multiline(&mut state.text)
-                        .desired_rows(5)
-                        .desired_width(360.0),
-                );
-                if state.content_editable {
-                    ui.label("Editing rich text replaces it with plain text when saved.");
-                }
-                if state.image_warning {
-                    ui.colored_label(
-                        self.mapping.colors.accent.to_color32(),
-                        "Warning: visible text in images is not scanned for secrets.",
-                    );
-                }
-                if let Some(warning) = &state.warning {
-                    ui.colored_label(self.mapping.colors.text.to_color32(), warning);
-                    if ui.button("I understand; pin anyway").clicked() {
-                        state.allow_sensitive = true;
-                        actions.push(UiAction::SaveEdit(state.clone()));
-                    }
-                } else if ui.button("Save pin").clicked() {
-                    actions.push(UiAction::SaveEdit(state.clone()));
-                }
-            });
-        self.editing = if open { Some(state) } else { None };
-    }
 }
 
 impl App for PopupApp {
@@ -981,259 +1006,25 @@ impl App for PopupApp {
             self.paste_next(context);
         }
         self.handle_keys(context);
-        if self.visible {
-            if self
-                .listener
-                .as_mut()
-                .map(|listener| listener.take_changed())
-                .unwrap_or(false)
-            {
-                self.capture_current();
-                self.sync_next_hotkey();
-            }
-            context.request_repaint_after(Duration::from_millis(100));
-        } else {
+        if !self.visible {
             return;
         }
+        if self
+            .listener
+            .as_mut()
+            .map(|listener| listener.take_changed())
+            .unwrap_or(false)
+        {
+            self.capture_current();
+            self.sync_next_hotkey();
+        }
 
-        self.pin_results = self.stores.pins.search(&self.query);
-        self.history_results = self.stores.history.search(&self.query);
-        let pin_rows = self.pin_rows();
-        let history_rows = self.history_rows();
-        let categories = self.stores.pins.categories().to_vec();
         let mut actions = Vec::new();
-        eframe::egui::CentralPanel::default().show(context, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Clipboard");
-                ui.label("Local only");
-                if ui.button("Pin current").clicked() {
-                    actions.push(UiAction::PinCurrent);
-                }
-                if ui.button("Hide").clicked() {
-                    actions.push(UiAction::Hide);
-                }
-                if ui.button("Exit").clicked() {
-                    actions.push(UiAction::Exit);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ComboBox::from_label("Theme")
-                    .selected_text(self.theme_preference.label())
-                    .show_ui(ui, |ui| {
-                        for preference in [
-                            PopupThemePreference::System,
-                            PopupThemePreference::Light,
-                            PopupThemePreference::Dark,
-                            PopupThemePreference::HighContrast,
-                        ] {
-                            ui.selectable_value(
-                                &mut self.theme_preference,
-                                preference,
-                                preference.label(),
-                            );
-                        }
-                    });
-                if self
-                    .applied_theme
-                    .is_some_and(|(_, reduced_motion)| reduced_motion)
-                {
-                    ui.label("Reduced motion enabled");
-                }
-            });
-            let search = ui.add(
-                TextEdit::singleline(&mut self.query)
-                    .hint_text("Search pins and history")
-                    .desired_width(f32::INFINITY),
-            );
-            if std::mem::take(&mut self.focus_search) {
-                search.request_focus();
-            }
-            self.search_focused = search.has_focus();
-            if search.changed() {
-                self.selected = None;
-            }
-            ui.label("Tab to results, then press 1–9 to paste a visible pin. Enter pastes the selection, Shift+Enter as plain text.");
-            ui.horizontal_wrapped(|ui| {
-                ui.scope(|ui| {
-                    // The kit's faint edge and round corners make an empty box
-                    // look like nothing at all.
-                    let widgets = &mut ui.visuals_mut().widgets;
-                    for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-                        state.corner_radius = 3.into();
-                    }
-                    widgets.inactive.bg_stroke = widgets.inactive.fg_stroke;
-                    ui.checkbox(&mut self.plain, "Paste as plain text");
-                    ui.checkbox(&mut self.queue.collecting, "Collect what I copy")
-                        .on_hover_text("Keep this window open and copy several things. Then paste them in order.");
-                });
-                ui.menu_button("Change text", |ui| {
-                    for change in Change::ALL {
-                        if ui.button(change.label()).clicked() {
-                            actions.push(UiAction::Change(change));
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Copies a changed version of the chosen item, or of what you copied last.");
-                if let Some(next) = self.queue.next() {
-                    ui.label(format!(
-                        "{} to paste in order. {} pastes the next: {}",
-                        self.queue.len(),
-                        self.next_words,
-                        next.summary(40)
-                    ));
-                    if ui.button("Stop").clicked() {
-                        actions.push(UiAction::StopQueue);
-                    }
-                }
-            });
-            if let Some(status) = &self.status {
-                ui.label(status);
-            }
-            ui.separator();
-            // Out of the way: sorting pins is rare, and this took half the window.
-            self.naming = false;
-            ui.collapsing("Categories", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("New category");
-                let name = ui.text_edit_singleline(&mut self.new_category);
-                self.naming |= name.has_focus();
-                if ui.button("Add").clicked() {
-                    actions.push(UiAction::AddCategory(self.new_category.clone()));
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                let selected = categories
-                    .iter()
-                    .find(|category| category.id == self.managed_category)
-                    .or_else(|| categories.first());
-                eframe::egui::ComboBox::from_label("Manage category")
-                    .selected_text(selected.map(|category| category.name.as_str()).unwrap_or(""))
-                    .show_ui(ui, |ui| {
-                        for category in &categories {
-                            if ui
-                                .selectable_value(
-                                    &mut self.managed_category,
-                                    category.id,
-                                    &category.name,
-                                )
-                                .changed()
-                            {
-                                self.category_name_edit = category.name.clone();
-                            }
-                        }
-                    });
-                let name = ui.text_edit_singleline(&mut self.category_name_edit);
-                self.naming |= name.has_focus();
-                if ui.button("Rename").clicked() {
-                    actions.push(UiAction::RenameCategory(
-                        self.managed_category,
-                        self.category_name_edit.clone(),
-                    ));
-                }
-                if ui.button("Up").clicked() {
-                    actions.push(UiAction::MoveCategory(self.managed_category, -1));
-                }
-                if ui.button("Down").clicked() {
-                    actions.push(UiAction::MoveCategory(self.managed_category, 1));
-                }
-                if ui.button("Delete").clicked() {
-                    actions.push(UiAction::DeleteCategory(self.managed_category));
-                }
-            });
-            });
-            ui.separator();
-            // Room for Clear history, which a long list would push out of the window.
-            let list_height = (ui.available_height() - 64.0).max(80.0);
-            ScrollArea::vertical().max_height(list_height).show(ui, |ui| {
-                ui.heading("Pinned");
-                for (index, row) in pin_rows.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        ui.label(row.category_name.as_str());
-                        let selection = Selection::Pin(row.id);
-                        if ui
-                            .add(Button::selectable(
-                                self.selected == Some(selection),
-                                format!("{} [{}] {}", index + 1, row.kind, row.label),
-                            ))
-                            .clicked()
-                        {
-                            self.selected = Some(selection);
-                            self.search_focused = false;
-                        }
-                        ui.label(row.summary.as_str());
-                        if ui.button("Paste").clicked() {
-                            actions.push(UiAction::PastePin(row.id));
-                        }
-                        if ui.button("Queue").clicked() {
-                            actions.push(UiAction::Queue(selection));
-                        }
-                        if ui.button("Edit").clicked() {
-                            actions.push(UiAction::EditPin(row.id));
-                        }
-                        if ui.button("↑").clicked() {
-                            actions.push(UiAction::MovePin(row.id, -1));
-                        }
-                        if ui.button("↓").clicked() {
-                            actions.push(UiAction::MovePin(row.id, 1));
-                        }
-                        if self.confirm_delete == Some(row.id) {
-                            if ui.button("Delete for good").clicked() {
-                                actions.push(UiAction::DeletePin(row.id));
-                                self.confirm_delete = None;
-                            }
-                            if ui.button("Keep").clicked() {
-                                self.confirm_delete = None;
-                            }
-                        } else if ui.button("Delete").clicked() {
-                            self.confirm_delete = Some(row.id);
-                        }
-                    });
-                    ui.separator();
-                }
-                ui.heading("History");
-                for row in &history_rows {
-                    ui.horizontal(|ui| {
-                        let selection = Selection::History(row.id);
-                        if ui
-                            .add(Button::selectable(
-                                self.selected == Some(selection),
-                                format!("[{}] {}", row.kind, row.summary),
-                            ))
-                            .clicked()
-                        {
-                            self.selected = Some(selection);
-                            self.search_focused = false;
-                        }
-                        if ui.button("Paste").clicked() {
-                            actions.push(UiAction::PasteHistory(row.id));
-                        }
-                        if ui.button("Queue").clicked() {
-                            actions.push(UiAction::Queue(selection));
-                        }
-                        if ui.button("Pin").clicked() {
-                            actions.push(UiAction::NewPin(row.id));
-                        }
-                    });
-                }
-            });
-            ui.separator();
-            if self.confirm_clear {
-                ui.horizontal(|ui| {
-                    ui.label("Clear all history? Pins stay.");
-                    if ui.button("Clear for good").clicked() {
-                        actions.push(UiAction::ClearHistory);
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_clear = false;
-                    }
-                });
-            } else if ui.button("Clear history").clicked() {
-                self.confirm_clear = true;
-            }
-        });
-        self.show_edit_window(context, &mut actions);
+        self.draw(context, &mut actions);
+        // Nothing redraws on a timer, so ask for the frame that shows the result.
+        if !actions.is_empty() {
+            context.request_repaint();
+        }
         for action in actions {
             self.handle_action(context, action);
         }
@@ -1270,3 +1061,6 @@ fn unix_time_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+#[cfg(test)]
+mod tests;

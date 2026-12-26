@@ -322,3 +322,14 @@ fn copying_something_again_brings_it_to_the_top() {
     history.prune_expired(12_000);
     assert_eq!(history.entries().len(), 1);
 }
+
+#[test]
+fn removing_one_entry_keeps_the_rest() {
+    let mut history = History::default();
+    history.capture("first".into(), None, 1).unwrap();
+    history.capture("second".into(), None, 2).unwrap();
+    let ids = history.search("");
+    assert!(history.remove(ids[0]));
+    assert!(!history.remove(ids[0]));
+    assert_eq!(history.search(""), ids[1..]);
+}
