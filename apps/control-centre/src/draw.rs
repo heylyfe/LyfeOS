@@ -14,6 +14,75 @@ use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_core::{layout_map, Workspace};
 
+/// Draws `rect` off screen and copies it over in one go, so that nothing is
+/// ever seen half painted. `draw` uses the same coordinates and font as `hdc`.
+pub fn buffered(hdc: gdi::HDC, rect: RECT, draw: impl FnOnce(gdi::HDC)) {
+    let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+    unsafe {
+        let memory = gdi::CreateCompatibleDC(hdc);
+        let bitmap = gdi::CreateCompatibleBitmap(hdc, width, height);
+        if memory.is_null() || bitmap.is_null() {
+            draw(hdc);
+        } else {
+            let old = gdi::SelectObject(memory, bitmap);
+            let font = gdi::SelectObject(memory, gdi::GetCurrentObject(hdc, gdi::OBJ_FONT as u32));
+            gdi::SetViewportOrgEx(memory, -rect.left, -rect.top, null_mut());
+            draw(memory);
+            gdi::SetViewportOrgEx(memory, 0, 0, null_mut());
+            let (left, top) = (rect.left, rect.top);
+            gdi::BitBlt(hdc, left, top, width, height, memory, 0, 0, gdi::SRCCOPY);
+            gdi::SelectObject(memory, font);
+            gdi::SelectObject(memory, old);
+        }
+        gdi::DeleteObject(bitmap);
+        gdi::DeleteDC(memory);
+    }
+}
+
+/// How a button is being touched.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Touch {
+    Rest,
+    Hover,
+    Pressed,
+}
+
+impl Touch {
+    fn of(item: &controls::DRAWITEMSTRUCT) -> Self {
+        if item.itemState & controls::ODS_DISABLED != 0 {
+            Self::Rest
+        } else if item.itemState & controls::ODS_SELECTED != 0 {
+            Self::Pressed
+        } else if unsafe { ui::GetWindowLongPtrW(item.hwndItem, ui::GWLP_USERDATA) } != 0 {
+            Self::Hover
+        } else {
+            Self::Rest
+        }
+    }
+
+    /// A button's fill: a shade darker under the pointer, darker still when
+    /// pressed. A dark fill needs a larger step to show the same.
+    pub fn fill(self, fill: Rgb) -> Rgb {
+        let amount = match self {
+            Self::Rest => 0.0,
+            Self::Hover => 0.07,
+            Self::Pressed => 0.15,
+        };
+        let light = u32::from(fill.r) + u32::from(fill.g) + u32::from(fill.b) > 600;
+        let step = if light { amount } else { amount * 2.0 };
+        mix(fill, Rgb { r: 0, g: 0, b: 0 }, step)
+    }
+
+    /// How deep it sits, in 96-DPI pixels.
+    fn depth(self) -> i32 {
+        match self {
+            Self::Rest => 0,
+            Self::Hover => 1,
+            Self::Pressed => 2,
+        }
+    }
+}
+
 pub struct RoundButton {
     pub icon: Icon,
     pub label: &'static str,
@@ -131,18 +200,52 @@ impl Painter {
         round_box(hdc, rect, radius, self.px(2), fill, edge, theme.background);
     }
 
+    /// The fill for how it is touched. High contrast keeps its own colours.
+    fn shade(&self, touch: Touch, fill: Rgb) -> Rgb {
+        if self.high_contrast() {
+            fill
+        } else {
+            touch.fill(fill)
+        }
+    }
+
+    /// A touched button sits deeper: shaded, with a shadow under its top edge.
+    /// In high contrast, where shades do not show, its edge thickens instead.
+    fn sink(&self, hdc: gdi::HDC, rect: RECT, radius: i32, touch: Touch, fill: Rgb) {
+        if touch == Touch::Rest {
+            return;
+        }
+        let line = self.px(1);
+        // Over the box that is already there, inside its smooth edge.
+        let inner = inset(rect, line);
+        let radius = radius - line;
+        if self.high_contrast() {
+            let (width, ring) = (self.px(2), self.theme.focus_ring);
+            round_box(hdc, inner, radius, width, fill, ring, fill);
+            return;
+        }
+        let shadow = mix(fill, Rgb { r: 0, g: 0, b: 0 }, 0.4);
+        round_box(hdc, inner, radius, 0, shadow, shadow, fill);
+        let lower = RECT {
+            top: inner.top + self.px(touch.depth()),
+            ..inner
+        };
+        round_box(hdc, lower, radius, 0, fill, fill, shadow);
+    }
+
     /// The face of a button or tile. Returns its colour.
     fn face(&self, item: &controls::DRAWITEMSTRUCT, primary: bool, active: bool) -> Rgb {
         let theme = &self.theme;
-        let pressed = item.itemState & controls::ODS_SELECTED != 0;
+        let touch = Touch::of(item);
         let focused = item.itemState & controls::ODS_FOCUS != 0;
-        let fill = if primary {
-            theme.accent_fill
-        } else if pressed {
-            theme.surface
-        } else {
-            theme.surface_raised
-        };
+        let fill = self.shade(
+            touch,
+            if primary {
+                theme.accent_fill
+            } else {
+                theme.surface_raised
+            },
+        );
         let edge = if active {
             theme.accent
         } else if primary {
@@ -162,6 +265,14 @@ impl Painter {
             theme.focus_ring,
             self.dpi,
         );
+        // Inside the focus ring, as `ringed` places the box there.
+        let gap = if focused {
+            self.px(Metrics::standard().focus_width) + self.px(1)
+        } else {
+            0
+        };
+        let radius = self.px(Metrics::standard().radius) - gap;
+        self.sink(item.hDC, inset(item.rcItem, gap), radius, touch, fill);
         fill
     }
 
@@ -172,7 +283,11 @@ impl Painter {
         } else {
             self.theme.text
         };
-        draw_label(item, item.rcItem, color, gdi::DT_CENTER);
+        let mut words = item.rcItem;
+        if Touch::of(item) == Touch::Pressed {
+            words.top += self.px(2);
+        }
+        draw_label(item, words, color, gdi::DT_CENTER);
     }
 
     /// A circle with an icon, and its name below when it has one.
@@ -190,15 +305,14 @@ impl Painter {
             ..all
         };
         let circle = centered(circle, size);
-        let pressed = item.itemState & controls::ODS_SELECTED != 0;
+        let touch = Touch::of(item);
         let focused = item.itemState & controls::ODS_FOCUS != 0;
         let (fill, color) = if button.lit {
             (theme.accent_fill, theme.accent_text)
-        } else if pressed {
-            (theme.surface, theme.text)
         } else {
             (theme.surface_raised, theme.text)
         };
+        let fill = self.shade(touch, fill);
         let edge = if button.lit { fill } else { theme.border };
         let behind = if focused {
             // A ring with a gap, so it shows on a lit button too.
@@ -210,7 +324,12 @@ impl Painter {
         };
         let face = inset(circle, if focused { self.px(4) } else { 0 });
         round_box(hdc, face, size / 2, self.px(1), fill, edge, behind);
-        let place = centered(circle, self.px(22));
+        self.sink(hdc, face, size / 2, touch, fill);
+        let mut place = centered(circle, self.px(22));
+        if touch == Touch::Pressed {
+            place.top += self.px(1);
+            place.bottom += self.px(1);
+        }
         draw_icon(hdc, place, button.icon, button.crossed, color, fill);
         if button.opens_settings {
             self.arrow_badge(hdc, circle);
@@ -261,6 +380,21 @@ impl Painter {
     /// Words only: the quiet actions beside a heading.
     pub fn link(&self, item: &controls::DRAWITEMSTRUCT, behind: Rgb) {
         fill_rect(item.hDC, &item.rcItem, behind);
+        let touch = Touch::of(item);
+        let shaded = self.shade(touch, behind);
+        if touch != Touch::Rest {
+            let (radius, edge) = (self.px(6), self.theme.border);
+            round_box(
+                item.hDC,
+                item.rcItem,
+                radius,
+                self.px(1),
+                shaded,
+                edge,
+                behind,
+            );
+            self.sink(item.hDC, item.rcItem, radius, touch, shaded);
+        }
         if item.itemState & controls::ODS_FOCUS != 0 {
             let (radius, ring) = (self.px(6), self.theme.focus_ring);
             round_box(
@@ -268,7 +402,7 @@ impl Painter {
                 item.rcItem,
                 radius,
                 self.px(2),
-                behind,
+                shaded,
                 ring,
                 behind,
             );
@@ -636,5 +770,21 @@ impl Painter {
             edge,
             theme.surface,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_touched_button_gets_darker_and_a_resting_one_does_not() {
+        for theme in [UiTheme::light(), UiTheme::dark()] {
+            let fill = theme.surface_raised;
+            let sum = |c: Rgb| u32::from(c.r) + u32::from(c.g) + u32::from(c.b);
+            assert_eq!(Touch::Rest.fill(fill), fill);
+            assert!(sum(Touch::Hover.fill(fill)) < sum(fill), "{}", theme.name);
+            assert!(sum(Touch::Pressed.fill(fill)) < sum(Touch::Hover.fill(fill)));
+        }
     }
 }

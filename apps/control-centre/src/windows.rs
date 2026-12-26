@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-use crate::draw::{inset, text_width, Painter, RoundButton};
+use crate::draw::{buffered, inset, text_width, Painter, RoundButton};
 use crate::icons::Icon;
 use crate::radios::{self, Kind, Request, Switch};
 use crate::screens::{self, Screens};
@@ -10,10 +10,10 @@ use audio_core::{
 };
 use control_centre_core::{
     connection_text, game_label, game_mode, layouts, performance_mode, save_layout, set_game_mode,
-    set_performance_mode, set_theme, theme, THEMES,
+    set_performance_mode, set_theme, slider_position, theme, THEMES,
 };
 use design_tokens::ui::win32::{self, AppClass, Brushes, IconKind};
-use design_tokens::ui::{colorref, Metrics};
+use design_tokens::ui::{colorref, Metrics, UiTheme};
 use settings::{PerUserConfigBackend, PERFORMANCE_MODES};
 use std::cell::Cell;
 use std::mem::size_of;
@@ -27,7 +27,10 @@ use windows_sys::Win32::Graphics::Gdi as gdi;
 use windows_sys::Win32::System::Threading as threading;
 use windows_sys::Win32::UI::Controls as controls;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture, GetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetCapture, GetFocus, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent,
+    TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging as ui;
 use workspaces_core::{
@@ -179,6 +182,8 @@ struct State {
     deny: DenyList,
     history: History,
     brushes: Brushes,
+    /// The cards' colour, behind the labels on them.
+    card_brush: gdi::HBRUSH,
     font: gdi::HFONT,
     heading_font: gdi::HFONT,
     small_font: gdi::HFONT,
@@ -232,7 +237,13 @@ impl State {
             add_style(hwnd, SS_NOPREFIX | SS_ENDELLIPSIS);
             hwnd
         };
-        let button = |id: i32, text: &str| win32::button(hwnd, id, text, 0, 0, 1, 1);
+        let button = |id: i32, text: &str| {
+            let hwnd = win32::button(hwnd, id, text, 0, 0, 1, 1);
+            unsafe {
+                SetWindowSubclass(hwnd, Some(button_proc), 0, 0);
+            }
+            hwnd
+        };
         let main_mute = button(IDC_MAIN_MUTE, "");
         let main_label = label("Volume");
         show(main_label, false);
@@ -297,6 +308,8 @@ impl State {
         let network = button(IDC_NETWORK, "Network settings");
         let status = label(IDLE);
         let mut deny = DenyList::default();
+        let brushes = Brushes::new();
+        let card_brush = solid_brush(brushes.theme().surface);
         // This window is not part of the arrangement.
         deny.names.push("control-centre.exe".into());
         let mut state = Box::new(Self {
@@ -357,7 +370,8 @@ impl State {
             desktop: WindowsDesktop::new(),
             deny,
             history: History::default(),
-            brushes: Brushes::new(),
+            brushes,
+            card_brush,
             font: null_mut(),
             heading_font: null_mut(),
             small_font: null_mut(),
@@ -489,7 +503,14 @@ impl State {
             show(self.volume_note, self.applications.is_empty());
             self.fit_window();
         }
-        win32::invalidate_tree(self.hwnd);
+        // The icons are painted by the window, the knobs by the sliders. The
+        // rest repaints itself when its text changes.
+        unsafe {
+            gdi::InvalidateRect(self.hwnd, null(), 1);
+            for row in &self.rows {
+                gdi::InvalidateRect(row.slider, null(), 0);
+            }
+        }
     }
 
     fn load_icons(&mut self) {
@@ -781,6 +802,7 @@ impl State {
     }
 
     fn refresh_theme(&mut self) {
+        let before = (self.brushes.theme(), self.theme.clone());
         match theme(&self.settings_file) {
             Ok(theme) => self.theme = theme,
             Err(error) => self.say(&format!("Settings could not be read: {error}")),
@@ -803,6 +825,14 @@ impl State {
                 size_of::<i32>() as u32,
             );
         }
+        // Windows sends this news often. Repaint only for a real change.
+        if before == (self.brushes.theme(), self.theme.clone()) {
+            return;
+        }
+        unsafe {
+            gdi::DeleteObject(self.card_brush);
+        }
+        self.card_brush = solid_brush(self.brushes.theme().surface);
         win32::invalidate_tree(self.hwnd);
     }
 
@@ -858,7 +888,9 @@ impl State {
             EnableWindow(self.undo, i32::from(!self.history.is_empty()));
         }
         self.fit_window();
-        win32::invalidate_tree(self.hwnd);
+        for tile in &self.tiles {
+            unsafe { gdi::InvalidateRect(*tile, null(), 0) };
+        }
         if let Some(problem) = problems.first() {
             self.say(problem);
         }
@@ -1271,6 +1303,23 @@ impl State {
         }
     }
 
+    fn draw_slider(&self, slider: HWND, hdc: gdi::HDC) {
+        let paint = self.painter();
+        let focused = unsafe { GetFocus() } == slider;
+        let position = unsafe { ui::SendMessageW(slider, TBM_GETPOS, 0, 0) } as i32;
+        if slider == self.main_slider {
+            let level = self.main.map(|level| (position, level.muted));
+            paint.main_slider(hdc, slider, level, focused, self.font);
+        } else if slider == self.brightness {
+            let level = Some((position, false));
+            paint.main_slider(hdc, slider, level, focused, self.font);
+        } else {
+            let row = self.rows.iter().position(|row| row.slider == slider);
+            let app = row.and_then(|row| self.applications.get(row));
+            paint.slider(hdc, slider, app.is_some_and(|app| app.muted), focused);
+        }
+    }
+
     fn draw_background(&self, hdc: gdi::HDC) {
         let paint = self.painter();
         paint.dot(hdc, self.dot.get(), self.online);
@@ -1335,8 +1384,59 @@ impl Drop for State {
             gdi::DeleteObject(self.font);
             gdi::DeleteObject(self.heading_font);
             gdi::DeleteObject(self.small_font);
+            gdi::DeleteObject(self.card_brush);
         }
     }
+}
+
+/// A brush of its own colour. The stock `DC_BRUSH` takes its colour from the
+/// drawing surface, which is white unless it was set on that very surface.
+fn solid_brush(color: design_tokens::Rgb) -> gdi::HBRUSH {
+    unsafe { gdi::CreateSolidBrush(colorref(color)) }
+}
+
+/// What is behind a label: the window itself, or a card on it.
+fn behind_label(theme: &UiTheme, on_window: bool) -> design_tokens::Rgb {
+    if on_window {
+        theme.background
+    } else {
+        theme.surface
+    }
+}
+
+/// Buttons know when the pointer is over them, for the hover look. Nonzero
+/// `GWLP_USERDATA` means it is.
+unsafe extern "system" fn button_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: usize,
+    lparam: isize,
+    _: usize,
+    _: usize,
+) -> isize {
+    let hot = ui::GetWindowLongPtrW(hwnd, ui::GWLP_USERDATA) != 0;
+    let now = match message {
+        ui::WM_MOUSEMOVE => true,
+        controls::WM_MOUSELEAVE => false,
+        ui::WM_ENABLE | ui::WM_SHOWWINDOW if wparam == 0 => false,
+        // Painted whole, off screen: nothing to erase first.
+        ui::WM_ERASEBKGND => return 1,
+        _ => hot,
+    };
+    if now != hot {
+        ui::SetWindowLongPtrW(hwnd, ui::GWLP_USERDATA, isize::from(now));
+        if now {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut track);
+        }
+        gdi::InvalidateRect(hwnd, null(), 0);
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
 }
 
 fn add_style(hwnd: HWND, style: u32) {
@@ -1376,8 +1476,9 @@ fn slider(parent: HWND, id: i32) -> HWND {
     hwnd
 }
 
-/// Windows moves a clicked slider by one page. Here it goes where you click,
-/// and the same press can drag on from there.
+/// Windows moves a clicked slider by one page, and drags only from its own
+/// thumb, which is not what is painted. Here the slider goes where you press,
+/// anywhere on it, and follows until you let go. Keys stay Windows' own.
 unsafe extern "system" fn slider_proc(
     hwnd: HWND,
     message: u32,
@@ -1386,7 +1487,19 @@ unsafe extern "system" fn slider_proc(
     _: usize,
     _: usize,
 ) -> isize {
-    if message == ui::WM_LBUTTONDOWN {
+    let press = [ui::WM_LBUTTONDOWN, ui::WM_LBUTTONDBLCLK].contains(&message);
+    if press {
+        SetFocus(hwnd);
+        SetCapture(hwnd);
+    }
+    if message == ui::WM_LBUTTONUP && GetCapture() == hwnd {
+        ReleaseCapture();
+        return 0;
+    }
+    if message == ui::WM_ERASEBKGND {
+        return 1;
+    }
+    if press || (message == ui::WM_MOUSEMOVE && GetCapture() == hwnd) {
         let (mut track, mut knob) = (RECT::default(), RECT::default());
         ui::SendMessageW(
             hwnd,
@@ -1395,19 +1508,20 @@ unsafe extern "system" fn slider_proc(
             &raw mut track as isize,
         );
         ui::SendMessageW(hwnd, controls::TBM_GETTHUMBRECT, 0, &raw mut knob as isize);
+        let x = i32::from(lparam as i16);
         let knob = knob.right - knob.left;
-        let room = (track.right - track.left - knob).max(1);
-        let x = i32::from(lparam as i16) - track.left - knob / 2;
-        let position = (x * 100 + room / 2) / room;
-        let position = position.clamp(0, 100) as isize;
-        ui::SendMessageW(hwnd, controls::TBM_SETPOS, 1, position);
-        let parent = ui::GetParent(hwnd);
-        ui::SendMessageW(
-            parent,
-            ui::WM_HSCROLL,
-            controls::TB_THUMBTRACK as usize,
-            hwnd as isize,
-        );
+        let position = slider_position(x, track.left, track.right, knob) as isize;
+        if press || position != ui::SendMessageW(hwnd, TBM_GETPOS, 0, 0) {
+            ui::SendMessageW(hwnd, controls::TBM_SETPOS, 1, position);
+            let parent = ui::GetParent(hwnd);
+            ui::SendMessageW(
+                parent,
+                ui::WM_HSCROLL,
+                controls::TB_THUMBTRACK as usize,
+                hwnd as isize,
+            );
+        }
+        return 0;
     }
     DefSubclassProc(hwnd, message, wparam, lparam)
 }
@@ -1599,8 +1713,11 @@ unsafe extern "system" fn window_proc(
             0
         }
         ui::WM_DRAWITEM => {
-            let item = &*(lparam as *const controls::DRAWITEMSTRUCT);
-            state.draw_item(item);
+            let mut item = *(lparam as *const controls::DRAWITEMSTRUCT);
+            buffered(item.hDC, item.rcItem, |hdc| {
+                item.hDC = hdc;
+                state.draw_item(&item);
+            });
             1
         }
         ui::WM_NOTIFY => {
@@ -1612,23 +1729,9 @@ unsafe extern "system" fn window_proc(
             if draw.dwDrawStage != controls::CDDS_PREPAINT {
                 return controls::CDRF_DODEFAULT as isize;
             }
-            let (slider, paint) = (header.hwndFrom, state.painter());
-            let focused = GetFocus() == slider;
-            if slider == state.main_slider {
-                let level = state.main.map(|level| {
-                    let position = ui::SendMessageW(slider, TBM_GETPOS, 0, 0);
-                    (position as i32, level.muted)
-                });
-                paint.main_slider(draw.hdc, slider, level, focused, state.font);
-            } else if slider == state.brightness {
-                let position = ui::SendMessageW(slider, TBM_GETPOS, 0, 0) as i32;
-                let level = Some((position, false));
-                paint.main_slider(draw.hdc, slider, level, focused, state.font);
-            } else {
-                let row = state.rows.iter().position(|row| row.slider == slider);
-                let app = row.and_then(|row| state.applications.get(row));
-                paint.slider(draw.hdc, slider, app.is_some_and(|app| app.muted), focused);
-            }
+            let mut all = RECT::default();
+            ui::GetClientRect(header.hwndFrom, &mut all);
+            buffered(draw.hdc, all, |hdc| state.draw_slider(header.hwndFrom, hdc));
             controls::CDRF_SKIPDEFAULT as isize
         }
         // The box is a little larger than the field inside it.
@@ -1656,19 +1759,22 @@ unsafe extern "system" fn window_proc(
             win32::static_colors(&state.brushes, hdc, false, muted.contains(&hwnd));
             let on_window = [state.connection, state.status].contains(&hwnd);
             let theme = state.brushes.theme();
-            let behind = colorref(if on_window {
-                theme.background
+            gdi::SetBkColor(hdc, colorref(behind_label(&theme, on_window)));
+            let brush = if on_window {
+                state.brushes.background()
             } else {
-                theme.surface
-            });
-            gdi::SetBkColor(hdc, behind);
-            gdi::SetDCBrushColor(hdc, behind);
-            gdi::GetStockObject(gdi::DC_BRUSH) as isize
+                state.card_brush
+            };
+            brush as isize
         }
         ui::WM_ERASEBKGND => {
-            let erased = win32::erase_background(hwnd, wparam as gdi::HDC, &state.brushes);
-            state.draw_background(wparam as gdi::HDC);
-            erased as isize
+            let mut all = RECT::default();
+            ui::GetClientRect(hwnd, &mut all);
+            buffered(wparam as gdi::HDC, all, |hdc| {
+                win32::erase_background(hwnd, hdc, &state.brushes);
+                state.draw_background(hdc);
+            });
+            1
         }
         ui::WM_SETTINGCHANGE | ui::WM_THEMECHANGED => {
             state.refresh_theme();
@@ -1685,5 +1791,38 @@ unsafe extern "system" fn window_proc(
             ui::DefWindowProcW(hwnd, message, wparam, lparam)
         }
         _ => ui::DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+#[path = "render_test.rs"]
+mod render_test;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The colour a brush really paints.
+    fn painted(brush: gdi::HBRUSH) -> u32 {
+        let mut info = gdi::LOGBRUSH::default();
+        let size = size_of::<gdi::LOGBRUSH>() as i32;
+        let read = unsafe { gdi::GetObjectW(brush, size, (&raw mut info).cast()) };
+        assert_ne!(read, 0);
+        info.lbColor
+    }
+
+    #[test]
+    fn labels_are_painted_in_their_theme() {
+        for theme in [UiTheme::light(), UiTheme::dark(), UiTheme::high_contrast()] {
+            let brushes = Brushes::for_theme(theme);
+            let window = colorref(behind_label(&theme, true));
+            assert_eq!(painted(brushes.background()), window, "{}", theme.name);
+            let card = solid_brush(behind_label(&theme, false));
+            assert_eq!(painted(card), colorref(theme.surface), "{}", theme.name);
+            unsafe { gdi::DeleteObject(card) };
+        }
+        // No light box in the dark.
+        let dark = behind_label(&UiTheme::dark(), false);
+        assert!(dark.r < 0x80 && dark.g < 0x80 && dark.b < 0x80);
     }
 }
