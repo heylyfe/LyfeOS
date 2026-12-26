@@ -88,6 +88,18 @@ impl GroupedResults {
         }
     }
 
+    /// The hit `delta` places from `hit` in display order, clamped to the ends.
+    /// Keyboard movement must use this: `hits` is in rank order, which jumps
+    /// between sections.
+    pub fn step_hit(&self, hit: usize, delta: isize) -> Option<usize> {
+        let order: Vec<usize> = (0..self.rows.len())
+            .filter_map(|row| self.hit_of_row(row))
+            .collect();
+        let at = order.iter().position(|index| *index == hit).unwrap_or(0);
+        let last = order.len().checked_sub(1)?;
+        Some(order[at.saturating_add_signed(delta).min(last)])
+    }
+
     /// Next row at or after `from` that contains a hit.
     pub fn next_hit_row(&self, from: usize) -> Option<usize> {
         (from..self.rows.len()).find(|row| matches!(self.rows[*row], Row::Hit { .. }))
@@ -118,6 +130,29 @@ impl GroupedResults {
             })
             .collect()
     }
+}
+
+/// Lowest top row that still fills the view: the furthest the list scrolls.
+pub fn max_top(heights: impl DoubleEndedIterator<Item = i32> + ExactSizeIterator, view: i32) -> usize {
+    let rows = heights.len();
+    let mut used = 0;
+    let fit = heights
+        .rev()
+        .take_while(|height| {
+            used += height;
+            used <= view
+        })
+        .count();
+    rows.saturating_sub(fit.max(1))
+}
+
+/// Top row after a wheel turn (`delta` is 120 per notch, negative scrolls
+/// down). `remainder` carries the partial rows of precision touchpads.
+pub fn wheel_top(top: usize, delta: i32, lines: usize, max_top: usize, remainder: &mut i32) -> usize {
+    *remainder = remainder.saturating_add(delta.saturating_mul(lines as i32));
+    let rows = *remainder / 120;
+    *remainder %= 120;
+    top.saturating_add_signed(-rows as isize).min(max_top)
 }
 
 /// Everything-style modifiers that signal an explicit file query.
@@ -697,5 +732,63 @@ mod tests {
                 count: 1
             }
         );
+    }
+
+    /// Apps outrank and underrank the files, so rank order (0..5) differs from
+    /// display order (Apps 0, 2, 4 then Files 1, 3).
+    fn mixed() -> GroupedResults {
+        let hits = vec![
+            make_app_hit("a0"),
+            make_hit("f1", Source::File, "C:\\x\\f1"),
+            make_app_hit("a2"),
+            make_hit("f3", Source::File, "C:\\x\\f3"),
+            make_app_hit("a4"),
+        ];
+        build(&hits, &Query::parse("zzz"), 10)
+    }
+
+    #[test]
+    fn step_follows_display_order_across_sections() {
+        let grouped = mixed();
+        let mut hit = 0;
+        let mut seen = vec![hit];
+        for _ in 0..6 {
+            hit = grouped.step_hit(hit, 1).unwrap();
+            seen.push(hit);
+        }
+        assert_eq!(seen, [0, 2, 4, 1, 3, 3, 3]);
+        assert_eq!(grouped.step_hit(1, -1), Some(4));
+    }
+
+    #[test]
+    fn step_pages_and_clamps_home_end() {
+        let grouped = mixed();
+        assert_eq!(grouped.step_hit(0, 3), Some(1));
+        assert_eq!(grouped.step_hit(3, -3), Some(2));
+        assert_eq!(grouped.step_hit(2, isize::MAX), Some(3));
+        assert_eq!(grouped.step_hit(3, isize::MIN), Some(0));
+        assert_eq!(GroupedResults::default().step_hit(0, 1), None);
+    }
+
+    #[test]
+    fn max_top_counts_the_rows_that_fit_from_the_end() {
+        // 24 + 40 + 40 fits in 110; the fourth row from the end does not.
+        assert_eq!(max_top([24, 40, 40, 24, 40, 40].into_iter(), 110), 3);
+        assert_eq!(max_top([24, 40].into_iter(), 110), 0);
+        assert_eq!(max_top([40, 40].into_iter(), 10), 1);
+        assert_eq!(max_top(std::iter::empty(), 110), 0);
+    }
+
+    #[test]
+    fn wheel_scrolls_clamps_and_keeps_partial_notches() {
+        let mut rest = 0;
+        assert_eq!(wheel_top(0, -120, 3, 10, &mut rest), 3);
+        assert_eq!(wheel_top(3, 120, 3, 10, &mut rest), 0);
+        assert_eq!(wheel_top(9, -120, 3, 10, &mut rest), 10);
+        assert_eq!(wheel_top(0, 120, 3, 10, &mut rest), 0);
+        // A touchpad sends small deltas; 3 lines per 120 is one row per 40.
+        assert_eq!(wheel_top(5, -30, 3, 10, &mut rest), 5);
+        assert_eq!(wheel_top(5, -30, 3, 10, &mut rest), 6);
+        assert_eq!(rest, -60);
     }
 }

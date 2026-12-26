@@ -229,6 +229,7 @@ pub struct App {
     file_hits: Vec<SearchHit>,
     pub(crate) grouped: sections::GroupedResults,
     pub(crate) selected_hit: usize,
+    wheel_remainder: i32,
     pub(crate) icons: icon_cache::IconCache,
     pub(crate) seal_glyph: Option<GlyphEntry>,
     pub(crate) spark_glyph: Option<GlyphEntry>,
@@ -326,6 +327,7 @@ impl App {
             file_hits: Vec::new(),
             grouped: sections::GroupedResults::default(),
             selected_hit: 0,
+            wheel_remainder: 0,
             icons: icon_cache::IconCache::new(hwnd),
             seal_glyph: None,
             spark_glyph: None,
@@ -971,12 +973,38 @@ impl App {
     }
 
     pub(crate) fn move_selection(&mut self, delta: isize) {
-        let len = self.grouped.hits.len();
-        if len == 0 {
+        if let Some(next) = self.grouped.step_hit(self.selected_hit, delta) {
+            self.set_selected_hit(next);
+        }
+    }
+
+    /// Scroll the list by a mouse wheel turn; the selection stays put.
+    fn on_wheel(&mut self, delta: i32) {
+        if self.list == 0 || self.grouped.rows.is_empty() {
             return;
         }
-        let next = (self.selected_hit as isize + delta).clamp(0, len as isize - 1);
-        self.set_selected_hit(next as usize);
+        let mut lines: u32 = 3;
+        unsafe {
+            SystemParametersInfoW(
+                SPI_GETWHEELSCROLLLINES,
+                0,
+                &mut lines as *mut u32 as *mut _,
+                0,
+            );
+        }
+        // u32::MAX means "one screen per notch".
+        let lines = lines.min(self.page_hits() as u32) as usize;
+        let heights = (0..self.grouped.rows.len()).map(|row| self.row_height(row));
+        let max_top = sections::max_top(heights, self.layout.list.h());
+        let top = unsafe { SendMessageW(self.list, LB_GETTOPINDEX, 0, 0) } as usize;
+        let next = sections::wheel_top(top, delta, lines, max_top, &mut self.wheel_remainder);
+        if next != top {
+            unsafe {
+                SendMessageW(self.list, LB_SETTOPINDEX, next, 0);
+                // Repaints the scroll thumb, which the main window draws.
+                InvalidateRect(self.hwnd, std::ptr::null(), 0);
+            }
+        }
     }
 
     fn start_file_search(&mut self) {
@@ -1351,11 +1379,11 @@ impl App {
                 true
             }
             VK_HOME if focus == Focus::List => {
-                self.set_selected_hit(0);
+                self.move_selection(isize::MIN);
                 true
             }
             VK_END if focus == Focus::List => {
-                self.set_selected_hit(usize::MAX);
+                self.move_selection(isize::MAX);
                 true
             }
             VK_RETURN => {
@@ -1874,6 +1902,10 @@ pub unsafe fn pre_translate(main: HWND, msg: &MSG) -> bool {
     match msg.message {
         WM_KEYDOWN | WM_SYSKEYDOWN => app.on_key(msg.hwnd, msg.wParam),
         WM_CHAR => app.on_char(msg.hwnd, msg.wParam, msg.lParam),
+        WM_MOUSEWHEEL => {
+            app.on_wheel(((msg.wParam >> 16) as u16 as i16).into());
+            true
+        }
         _ => false,
     }
 }

@@ -63,7 +63,7 @@ impl App {
         self.grouped.row_of_hit(self.selected_hit)
     }
 
-    fn row_height(&self, row: usize) -> i32 {
+    pub(crate) fn row_height(&self, row: usize) -> i32 {
         match self.grouped.rows.get(row) {
             Some(Row::Header { .. }) => self.s(24),
             _ => self.row_h(),
