@@ -115,7 +115,7 @@ fn names_and_roles(menu: HWND) -> Vec<(String, u64)> {
 }
 
 fn capture(menu: HWND, name: &str) {
-    let Some(dir) = std::env::var_os("LYFE_MENU_SHOTS") else {
+    let Some(dir) = std::env::var_os("LYFE_MENU_SHOTS").filter(|d| !d.is_empty()) else {
         return;
     };
     unsafe {
