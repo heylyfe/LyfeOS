@@ -64,7 +64,7 @@ pub fn open_windows(front: isize) -> (Vec<Open>, bool) {
 /// The icons, found by a thread: a file on a slow drive can take a while.
 pub struct Icons {
     known: HashMap<App, Option<Icon>>,
-    ask: Sender<(App, [i32; 2])>,
+    ask: Sender<(App, i32)>,
 }
 
 pub type Found = (App, Icon);
@@ -72,13 +72,13 @@ pub type Found = (App, Icon);
 impl Icons {
     /// `message` brings a boxed [`Found`] in its `lparam`.
     pub fn new(hwnd: HWND, message: u32) -> Self {
-        let (ask, asked) = channel::<(App, [i32; 2])>();
+        let (ask, asked) = channel::<(App, i32)>();
         let hwnd = hwnd as isize;
         std::thread::spawn(move || unsafe {
             com::CoInitializeEx(null_mut(), com::COINIT_APARTMENTTHREADED as u32);
-            while let Ok((app, sides)) = asked.recv() {
-                let [small, large] = sides.map(|side| (picture(&app, side), side));
-                let found: Found = (app, Icon { small, large });
+            while let Ok((app, side)) = asked.recv() {
+                let icon = (picture(&app, side), side);
+                let found: Found = (app, icon);
                 let found = Box::into_raw(Box::new(found));
                 if ui::PostMessageW(hwnd as HWND, message, 0, found as isize) == 0 {
                     drop(Box::from_raw(found));
@@ -93,10 +93,10 @@ impl Icons {
     }
 
     /// Asks for the icon of an app that is new here.
-    pub fn want(&mut self, app: &App, sides: [i32; 2]) {
+    pub fn want(&mut self, app: &App, side: i32) {
         if !self.known.contains_key(app) {
             self.known.insert(app.clone(), None);
-            let _ = self.ask.send((app.clone(), sides));
+            let _ = self.ask.send((app.clone(), side));
         }
     }
 

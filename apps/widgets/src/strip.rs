@@ -2,7 +2,7 @@
 //! screen with the islands on it, and what the mouse does there.
 
 use crate::apps::{self, Found, Icons};
-use crate::draw::bar::{bubble, island, Part, Span, HIGH, ICON, ICON_NEAR};
+use crate::draw::bar::{bubble, compose, island, Part, Span, Touch, HIGH, ICON, SLOT};
 use crate::draw::Picture;
 use crate::windows::{
     local_time, open, open_app, open_outside, open_picker, popup, screen_scale, show, try_app,
@@ -49,7 +49,6 @@ const PET_STEPS: u32 = 8;
 /// In 96-DPI pixels: above and below the islands, and between two of them.
 const EDGE: i32 = 8;
 const GAP: i32 = 8;
-const SLOT: i32 = 40;
 /// A press that moves less than this is a click.
 const STILL: i32 = 5;
 const HOP: f32 = 0.42;
@@ -88,6 +87,7 @@ struct Shown {
 struct Press {
     at: POINT,
     island: Island,
+    part: Option<Part>,
     /// From the island's left to the mouse.
     grip: f32,
     moved: bool,
@@ -385,7 +385,9 @@ pub fn preview(kind: Island, theme: UiTheme, scale: f32) -> Option<Picture> {
         }),
         _ => content(app, kind, false),
     });
-    let drawn = island(&now.flatten()?, &|_| (0.0, 0.0), &|_| None, theme, scale);
+    let still = |_: Part| (0.0, 0.0);
+    let (content, touch) = (now.flatten()?, Touch::default());
+    let drawn = island(&content, &still, &|_| None, touch, theme, scale);
     drawn.map(|(picture, _)| picture)
 }
 
@@ -537,9 +539,9 @@ impl Strip {
             self.drawn = how;
             self.shown.clear();
         }
-        let sides = [self.px(ICON), self.px(ICON_NEAR)];
+        let side = self.px(ICON);
         for button in &self.buttons {
-            self.icons.want(&button.app, sides);
+            self.icons.want(&button.app, side);
         }
         let moving = self.pet_step % 2 == 1;
         let islands = self.bar.places.iter().filter(|place| place.on);
@@ -613,7 +615,16 @@ impl Strip {
             moving.map_or((0.0, 0.0), |moving| (moving.near.at, moving.hop()))
         };
         let icons = |app: &App| self.icons.get(app);
-        if let Some((picture, spans)) = island(&shown.content, &moves, &icons, theme, scale) {
+        let held = self
+            .press
+            .as_ref()
+            .filter(|press| press.island == shown.island);
+        let touch = Touch {
+            over: self.hover == Some((shown.island, None)),
+            down: held.map(|press| press.part),
+        };
+        let drawn = island(&shown.content, &moves, &icons, touch, theme, scale);
+        if let Some((picture, spans)) = drawn {
             self.shown[index].picture = picture;
             self.shown[index].spans = spans;
         }
@@ -711,15 +722,24 @@ impl Strip {
         self.present();
     }
 
+    /// Draws one island again, after the mouse changed how it looks.
+    fn redraw(&mut self, island: Island) {
+        if let Some(index) = self.shown.iter().position(|shown| shown.island == island) {
+            self.draw(index);
+        }
+    }
+
     fn present(&self) {
         let (width, height) = (
             self.place.right - self.place.left,
             self.place.bottom - self.place.top,
         );
+        let Some((theme, scale)) = self.drawn else {
+            return;
+        };
         if width <= 0 || height <= 0 {
             return;
         }
-        let mut pixels = vec![0u32; (width * height) as usize];
         let down = ((1.0 - self.up.at) * height as f32).round() as i32;
         let held = self.press.as_ref().filter(|press| press.moved);
         let held = held.map(|press| press.island);
@@ -728,30 +748,13 @@ impl Strip {
             .shown
             .iter()
             .partition(|shown| Some(shown.island) == held);
-        for shown in rest.into_iter().chain(top) {
-            let picture = &shown.picture;
-            let left = shown.left.at.round() as i32;
-            let top = self.px(EDGE) + down;
-            // From an island to the edge of the screen is the island too: the
-            // edge is where the mouse stops by itself.
-            for y in top.max(0)..height {
-                for x in left.max(0)..(left + picture.width).min(width) {
-                    let pixel = &mut pixels[(y * width + x) as usize];
-                    let row = y - top;
-                    let new = if row < picture.height {
-                        picture.pixels[(row * picture.width + x - left) as usize]
-                    } else {
-                        0
-                    };
-                    *pixel = on_top(new, *pixel).max(0x0100_0000);
-                }
-            }
-        }
-        let picture = Picture {
-            width,
-            height,
-            pixels,
-        };
+        let islands: Vec<(i32, &Picture)> = rest
+            .into_iter()
+            .chain(top)
+            .map(|shown| (shown.left.at.round() as i32, &shown.picture))
+            .collect();
+        let edge = self.px(EDGE) + down;
+        let picture = compose(&islands, (width, height), edge, theme, scale);
         show(self.hwnd, (self.place.left, self.place.top), &picture);
     }
 
@@ -797,7 +800,10 @@ impl Strip {
         }
         let was_open = unsafe { ui::IsWindowVisible(self.bubble) } != 0;
         self.hide_bubble();
-        self.hover = new;
+        let old = std::mem::replace(&mut self.hover, new);
+        for (island, _) in [old, new].into_iter().flatten() {
+            self.redraw(island);
+        }
         if new.is_some() {
             // From one icon to the next there is nothing to wait for.
             let after = if was_open { 10 } else { BUBBLE_AFTER };
@@ -866,14 +872,17 @@ impl Strip {
     fn press(&mut self, at: POINT) {
         let x = at.x - self.place.left;
         self.hide_bubble();
-        if let Some((island, _)) = self.at(x) {
+        if let Some((island, part)) = self.at(x) {
             let shown = self.shown.iter().find(|shown| shown.island == island);
             self.press = Some(Press {
                 at,
                 island,
+                part,
                 grip: x as f32 - shown.map_or(0.0, |shown| shown.left.at),
                 moved: false,
             });
+            self.redraw(island);
+            self.present();
         }
     }
 
@@ -918,6 +927,8 @@ impl Strip {
     /// Ends a press. What was clicked, when it was a click.
     fn let_go(&mut self, at: POINT) -> Option<(Island, Option<Part>)> {
         let press = self.press.take()?;
+        self.redraw(press.island);
+        self.present();
         if press.moved {
             self.save();
             self.line_up(false);
@@ -933,17 +944,6 @@ impl Strip {
             self.move_on();
         }
     }
-}
-
-/// Premultiplied `new` over `old`.
-fn on_top(new: u32, old: u32) -> u32 {
-    let (new, old) = (new.to_le_bytes(), old.to_le_bytes());
-    let rest = 255 - u32::from(new[3]);
-    if rest == 0 {
-        return u32::from_le_bytes(new);
-    }
-    let part = |at: usize| (u32::from(new[at]) + u32::from(old[at]) * rest / 255) as u8;
-    u32::from_le_bytes([part(0), part(1), part(2), part(3)])
 }
 
 fn words(island: Island, content: &Content) -> String {

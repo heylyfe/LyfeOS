@@ -317,6 +317,16 @@ impl Button {
     }
 }
 
+/// Which small picture stands before a number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gauge {
+    Processor,
+    Memory,
+    Disk,
+    /// A bar of a widget from a file.
+    Own,
+}
+
 /// What an island shows. It is only drawn again when this changes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -334,7 +344,7 @@ pub enum Content {
     Event(String, String),
     Jar {
         level: u32,
-        color: &'static str,
+        gauge: Gauge,
         value: String,
         label: String,
     },
@@ -386,14 +396,14 @@ impl Content {
     }
 
     pub fn part(island: Island, level: u32) -> Self {
-        let (color, label) = match island {
-            Island::Processor => ("sky", "CPU"),
-            Island::Memory => ("lilac", "RAM"),
-            _ => ("mint", "disk"),
+        let (gauge, label) = match island {
+            Island::Processor => (Gauge::Processor, "CPU"),
+            Island::Memory => (Gauge::Memory, "RAM"),
+            _ => (Gauge::Disk, "disk"),
         };
         Self::Jar {
             level,
-            color,
+            gauge,
             value: format!("{level}%"),
             label: label.into(),
         }
@@ -428,7 +438,7 @@ impl Content {
             }
             (None, Some((name, level))) => Self::Jar {
                 level,
-                color: "butter",
+                gauge: Gauge::Own,
                 value: format!("{level}%"),
                 label: short(name),
             },
