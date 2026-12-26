@@ -1,0 +1,55 @@
+diff --git a/clients/core/src/disclosure.rs b/clients/core/src/disclosure.rs
+index 8455a08..8ddcbf7 100644
+--- a/clients/core/src/disclosure.rs
++++ b/clients/core/src/disclosure.rs
+@@ -194,6 +194,10 @@ pub fn recipients(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<St
+ pub fn line(created: &SessionCreated, base_url: &dyn Fn(&str) -> Option<String>) -> String {
+     let to = recipients_with_jobs(created, base_url);
+     if to.is_empty() {
++        // Only a loopback address may claim "this PC".
++        if let Some(at) = created.local_planner.as_deref().filter(|at| is_loopback(host(at))) {
++            return format!("hosted services: none, this PC only (local planner at {at})");
++        }
+         return "hosted services: none, the brain's planner, safety check and speech-to-text stay on this computer"
+             .into();
+     }
+@@ -220,6 +224,7 @@ mod tests {
+             decider: Some(decider.into()),
+             stt: Some(stt.into()),
+             voice_local: Some(voice_local),
++            local_planner: None,
+             owner_proof: None,
+         }
+     }
+@@ -279,6 +284,15 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn a_local_planner_is_named_with_its_address() {
++        let mut c = created("local", "local", "off", true);
++        c.local_planner = Some("127.0.0.1:8080".into());
++        assert_eq!(line(&c, &none), "hosted services: none, this PC only (local planner at 127.0.0.1:8080)");
++        c.local_planner = Some("gpu-box.lan:8080".into());
++        assert!(line(&c, &none).ends_with("stay on this computer"));
++    }
++
+     #[test]
+     fn specs_name_their_company_like_the_app() {
+         assert_eq!(recipient("openai:gpt-6-luna", &none).as_deref(), Some("OpenAI"));
+diff --git a/clients/protocol/src/lib.rs b/clients/protocol/src/lib.rs
+index cc816f1..c1e33f2 100644
+--- a/clients/protocol/src/lib.rs
++++ b/clients/protocol/src/lib.rs
+@@ -412,6 +412,11 @@ pub struct SessionCreated {
+     /// Speech-to-text runs on this computer. Absent from older brains.
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub voice_local: Option<bool>,
++    /// Where the brain's model listens on this computer, such as
++    /// `127.0.0.1:8080`. Shown when no hosted service is named. Absent from
++    /// older brains.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub local_planner: Option<String>,
+     /// The brain's answer to the owner proof: HMAC-SHA256(token,
+     /// "freefall owner brain\n" + nonce). Absent when no proof was asked or
+     /// the brain holds no token.
