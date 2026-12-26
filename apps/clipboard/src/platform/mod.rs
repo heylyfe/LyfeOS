@@ -8,8 +8,8 @@ mod windows;
 
 #[cfg(windows)]
 pub use windows::{
-    press_paste, press_paste_after_hiding, system_reduced_motion, system_work_area, wake_popup,
-    WindowsClipboard, WindowsClipboardListener,
+    map_file, press_paste, press_paste_after_hiding, system_reduced_motion, system_work_area,
+    wake_popup, WindowsClipboard, WindowsClipboardListener,
 };
 
 #[derive(PartialEq, Eq)]
@@ -95,7 +95,13 @@ pub trait ClipboardBackend {
     fn write(&mut self, content: &ClipboardContent) -> Result<(), ClipboardError>;
 }
 
+/// Called from the listener's thread when the clipboard changes, so nothing
+/// has to poll for it.
+pub type Waker = std::sync::Arc<dyn Fn() + Send + Sync>;
+
 pub trait ClipboardListener {
+    /// Takes effect at the next `start`.
+    fn set_waker(&mut self, _waker: Waker) {}
     fn start(&mut self) -> Result<(), ClipboardError>;
     fn stop(&mut self) -> Result<(), ClipboardError>;
     fn take_changed(&mut self) -> bool;

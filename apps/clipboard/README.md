@@ -42,24 +42,36 @@ Encryption is optional and off by default. History and pins use independent salt
 
 ## Popup
 
-Run `clipboard popup` on Windows. The popup contains searchable **Pinned** and **History** sections, category management, pin editing/reordering, explicit paste controls, and confirmed history clearing.
+Run `clipboard popup` on Windows. The popup is a picker: the search box has the focus, and under it are cards in **Pinned** and **History** sections, each with a preview (text, picture thumbnail or file names), a type icon and its age. The selected or hovered card shows **Paste**, **Queue**, **Pin** or **Edit**, **Change** and **Delete**. The settings button holds the theme, **Collect what I copy**, **Paste as plain text**, **Change text**, **Pin what is on the clipboard**, categories, **Clear history**, **Hide** and **Exit**.
+
+| Key | Does |
+|---|---|
+| Up / Down | Choose a card (the first is chosen when the popup opens) |
+| Enter / Shift+Enter | Paste / paste as plain text |
+| Ctrl+P | Pin the chosen item, or edit the pin |
+| Del | Remove it from history at once; a pin asks first. With words in the search box it edits them |
+| Tab | Move from the search box to the cards, where **1–9** pastes a pin and **P** pins |
+| Ctrl+, | Settings |
+| Esc | Back, then close |
 
 - The theme defaults to **System**, with light as the fallback when the OS preference is unavailable. System/Light/Dark/High contrast can be selected manually for the current session; the override is not persisted.
 - Colors, spacing, radii, and font sizes come from [`design_tokens::EMBEDDED_JSON`](../../crates/design-tokens/src/lib.rs) through the shared `design-tokens` path dependency. The old duplicate JSON snapshot and its provenance file are removed. The JSON is embedded at compile time and never downloaded. It names font stacks but supplies no font files, so egui's proportional and monospace families are used at the exact token sizes.
 - Windows animation settings are polled while the app runs. If either animation flag is disabled, egui animation and scroll durations are zero and loading spinners are disabled.
-- The initial 700×640 logical-pixel window and 480×320 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
+- The initial 480×640 logical-pixel window and 440×360 minimum are fitted to 90% of primary work-area width and 85% of height using egui's creation-time scale. Native DPI scaling is retained without a second font multiplier; tests cover 100%, 150%, and 200%.
 - Focus rings are 2 logical pixels, or 3 in high contrast. Active and selected controls use raised surfaces so the ring remains visible; Linux tests check the actual egui colors and WCAG ratios for text, selection, and focus pairs.
 - Type in the search field to filter. All whitespace-separated terms must match, case-insensitively.
 - Pin search covers label, category, and textual content. Image search uses label and category.
-- Click a result or use arrow keys to select it; Enter pastes it.
+- Click a card or use the arrow keys to select it; Enter or a double click pastes it.
 - **Paste as plain text** drops fonts, colours and links for every paste while it is ticked; Shift+Enter does it once. Files become their paths. Images stay images.
-- **Paste in order**: tick **Collect what I copy** and copy several things, or press **Queue** on rows. Then click where the text should go and press **Ctrl+Alt+B** once per item. The popup can be hidden meanwhile. The hotkey is taken only while something is queued, and the queue lives in memory only. Content that history refuses, such as passwords, is not collected.
-- **Change text** makes a changed copy of the chosen text, or of the text on the clipboard when nothing is chosen: links without tracking parts, one line, tidy spaces, upper or lower case, sorted lines, no repeated lines, or tidy JSON. The changed text becomes the current clipboard and a new history entry; the original stays. The idea comes from Boop (MIT); no code from it is used.
+- **Paste in order**: tick **Collect what I copy** and copy several things, or press **Queue** on cards. Then click where the text should go and press **Ctrl+Alt+B** once per item. The popup can be hidden meanwhile. The hotkey is taken only while something is queued, and the queue lives in memory only. Content that history refuses, such as passwords, is not collected.
+- **Change** on a card, or **Change text** in settings, makes a changed copy of that text (in settings: of the chosen card, or of the text on the clipboard when none was chosen): links without tracking parts, one line, tidy spaces, upper or lower case, sorted lines, no repeated lines, or tidy JSON. The changed text becomes the current clipboard and a new history entry; the original stays. The idea comes from Boop (MIT); no code from it is used.
 - **Paste** (also Enter and 1–9) hides the popup and presses Ctrl+V in the window you used before. Windows ignores that for apps that run as administrator; the item is on the clipboard either way, so press Ctrl+V there.
-- Press Tab to move focus from search to the results. With results focused, **1–9** immediately pastes the first nine visible pins. Search retains normal numeric input while focused.
-- **Pin current** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.
+- **Pin what is on the clipboard** assesses the current clipboard directly, including sensitive-content warnings that automatic history capture would block.
 - Editing rich text and saving changed text replaces it with plain text. Images and file lists retain their original content when only metadata is edited.
-- Image rows currently show dimensions and paste the image; thumbnails and OCR are not included.
+- Picture cards show a thumbnail and the size. Thumbnails live in memory only while the popup is open; there is no OCR.
+- The popup draws only on input, on a clipboard change and on a hotkey. Nothing repaints on a timer and the caret does not blink.
+- Text is drawn with Yu Gothic UI from Windows (memory-mapped, not bundled), so Japanese text is readable.
+- `cargo test` draws the popup without a window. Set `CLIPBOARD_PICTURES` to a folder to keep the pictures.
 
 ## CLI
 

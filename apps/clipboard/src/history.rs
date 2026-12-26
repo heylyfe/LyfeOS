@@ -349,6 +349,13 @@ impl History {
         previous_len - self.entries.len()
     }
 
+    /// Removes one entry. `false` when it is already gone.
+    pub fn remove(&mut self, id: u64) -> bool {
+        let previous_len = self.entries.len();
+        self.entries.retain(|entry| entry.id != id);
+        previous_len != self.entries.len()
+    }
+
     pub fn clear(&mut self) -> usize {
         let removed = self.entries.len();
         self.entries.clear();

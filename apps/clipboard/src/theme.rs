@@ -629,6 +629,8 @@ impl ThemeMapping {
         style.visuals.menu_corner_radius = CornerRadius::same(radius_u8(radii.md));
         style.visuals.window_highlight_topmost = false;
         style.visuals.button_frame = true;
+        // A blinking caret redraws the window twice a second for as long as it is open.
+        style.visuals.text_cursor.blink = false;
         style.visuals.striped = false;
         style.visuals.image_loading_spinners = !reduced_motion;
         style.visuals.clip_rect_margin = self.focus_width() + 2.0;

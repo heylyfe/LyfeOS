@@ -7,7 +7,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 ### Non-goals
 
 - Cloud sync, accounts, telemetry, crash reporting, updates, or network file access.
-- Reading copied file contents, OCR, thumbnails, or guaranteed secret detection.
+- Reading copied file contents, OCR, or guaranteed secret detection.
 - Password-manager functionality or automatic pin capture.
 - Installer, shell replacement, elevation, startup registration, or OS optimization.
 - Physical Windows compatibility claims without owner-hardware testing.
@@ -24,6 +24,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - `platform/windows.rs`: owner opt-out handling, source process lookup, HDROP/RTF/PNG/DIB/Unicode readers, HDROP/RTF/DIB/Unicode writers, primary work-area queries, and animation preferences.
 - `platform/windows/listener.rs`: message-only clipboard notification window; it never reads clipboard data.
 - `theme.rs` with `design_tokens::EMBEDDED_JSON` from the shared path crate: canonical token loading, alias resolution, WCAG math, light/dark/high-contrast `egui::Style` mapping, theme resolution, reduced motion, and DPI fitting/readability logic.
+- `app/view.rs`: the popup drawing (search, cards, settings, pin editor); `app/tests.rs` drives it headlessly.
 - `app.rs`: hidden-by-default `egui`/`eframe` popup, Ctrl+Alt+V host, AccessKit, foreground listener lifecycle, search, pin/category editing, numbered paste, confirmed clear, and session-local theme selection.
 - `main.rs`: two-store CLI workspace, whole-content commands, pin/category management, Notepad export, local exchange, encryption, and popup startup.
 - `tools/check_licenses.py`: supported-target metadata license check and `DEPENDENCIES.md` generator.
@@ -43,7 +44,7 @@ P2 standalone prototype in `apps/clipboard`, expanding draft PR #22. The require
 - `send-to-notepad` defaults to `%USERPROFILE%\Documents\LyfeOS Notes\Inbox`, uses current UTC dates and create-new collision suffixes, and never overwrites. Excluded apps and sensitive content are skipped before folder creation. Rich text exports its plain fallback. Images export as PNG files in the sibling `Attachments/` folder with relative Markdown links; image destinations must be named `Inbox`.
 - Popup theme defaults to System with a light fallback. Manual System/Light/Dark/High contrast overrides last for the current session only.
 - Canonical JSON comes from `design_tokens::EMBEDDED_JSON` through the `design-tokens` path dependency. The old PR #18 snapshot and provenance file are removed; there is no runtime download.
-- Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 700×460 initial and 480×320 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
+- Token font sizes are exact, but the JSON supplies font stacks rather than font files, so egui proportional/monospace families are the fallback. Native DPI scaling is not multiplied again. The 480×640 initial and 440×360 minimum logical sizes fit within 90% of primary work-area width and 85% of height using egui's creation-time scale.
 - Reduced motion zeroes egui animation/scroll durations and disables spinners when either Windows animation flag is off. Focus rings are 2 logical pixels, or 3 for high contrast. Active/selected controls use raised surfaces and selection uses accent text so focused and selected states retain visible, tested contrast.
 
 ## Dependencies and licenses
