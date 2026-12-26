@@ -60,12 +60,25 @@ fn a_song_and_a_video_open_and_play() {
     std::fs::copy(&song, &long_song).expect("copy the test song");
     let long_video = std::fs::canonicalize(&video).expect("find the test video");
 
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn waveOutGetNumDevs() -> u32;
+    }
+    // SAFETY: takes nothing and only counts devices.
+    let has_sound = unsafe { waveOutGetNumDevs() } > 0;
+
     for (path, kind) in [
         (&song, MediaKind::Audio),
         (&video, MediaKind::Video),
         (&long_song, MediaKind::Audio),
         (&long_video, MediaKind::Video),
     ] {
+        // Media Foundation refuses a song (error 4) on a PC without a sound output,
+        // such as GitHub's. The videos still cover the byte stream and its URL there.
+        if kind == MediaKind::Audio && !has_sound {
+            eprintln!("no sound output: did not open {}", path.display());
+            continue;
+        }
         // No sound on the owner's speakers.
         backend
             .open_with_settings(path, kind, 0.0, 1.0)
