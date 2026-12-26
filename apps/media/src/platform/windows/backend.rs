@@ -155,10 +155,11 @@ impl WindowsMediaBackend {
         let setup = (|| -> Result<(), BackendError> {
             unsafe { engine.SetAutoPlay(false) }
                 .map_err(|error| map_error("disabling automatic playback", error))?;
-            unsafe { engine.SetSourceFromByteStream(&stream, &BSTR::new()) }
+            // The URL may not be null, as `BSTR::new()` is (E_POINTER). This call starts
+            // the load: `Load()` afterwards would drop the stream and reopen the URL.
+            let url = BSTR::from_wide(&wide[..wide.len() - 1]);
+            unsafe { engine.SetSourceFromByteStream(&stream, &url) }
                 .map_err(|error| map_error("assigning the local media source", error))?;
-            unsafe { engine.Load() }
-                .map_err(|error| map_error("loading the local media source", error))?;
             Ok(())
         })();
         if let Err(error) = setup {
