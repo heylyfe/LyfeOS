@@ -180,6 +180,52 @@ extern "system" {
     fn CoUninitialize();
 }
 
+/// Windows' type names, one lookup per extension. No file is touched.
+#[derive(Default)]
+pub struct TypeNames(HashMap<String, String>);
+
+impl TypeNames {
+    pub fn name(&mut self, path: &Path, directory: bool) -> String {
+        if directory {
+            return "File folder".to_string();
+        }
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        self.0
+            .entry(ext.clone())
+            .or_insert_with(|| {
+                let probe = if ext.is_empty() {
+                    "x".to_string()
+                } else {
+                    format!("x.{ext}")
+                };
+                let wide: Vec<u16> = probe.encode_utf16().chain([0]).collect();
+                let mut info: FileInfo = unsafe { std::mem::zeroed() };
+                // SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES
+                let ok = unsafe {
+                    SHGetFileInfoW(
+                        wide.as_ptr(),
+                        0x80,
+                        &mut info,
+                        std::mem::size_of::<FileInfo>() as u32,
+                        0x410,
+                    )
+                };
+                let n = info.kind.iter().position(|&c| c == 0).unwrap_or(0);
+                if ok != 0 && n > 0 {
+                    String::from_utf16_lossy(&info.kind[..n])
+                } else if ext.is_empty() {
+                    "File".to_string()
+                } else {
+                    format!("{} File", ext.to_uppercase())
+                }
+            })
+            .clone()
+    }
+}
+
 fn lookup(path: &Path, directory: bool, large: bool, synthetic: bool) -> Option<Icon> {
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let attributes = if directory { 0x10 } else { 0x80 };
