@@ -113,6 +113,10 @@ impl VisionResolver for LlamaVisionResolver {
     }
 }
 
+/// The desktop with its icons switched off looks like this: nothing to name.
+const NOTHING_LISTED: &str = ". No item on the screen was listed. On the desktop, check that \
+    its icons are shown: right-click it, then View, Show desktop icons";
+
 pub(crate) struct NamedClickResolver<'context, 'vision, 'object> {
     context: &'context PlanContext,
     vision: Option<&'vision mut (dyn VisionResolver + 'object)>,
@@ -153,9 +157,14 @@ impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> 
             None => None,
         };
         let Some((x, y)) = point else {
-            return Err(format!(
+            let mut error = format!(
                 "could not resolve {target:?} through UI Automation or the configured local vision fallback"
-            ));
+            );
+            let elements = self.context.elements.as_ref();
+            if elements.is_none_or(|table| table.elements.is_empty()) {
+                error.push_str(NOTHING_LISTED);
+            }
+            return Err(error);
         };
         // The point alone loses the name the safety gate has to judge.
         if crate::risk::risky(&target) {

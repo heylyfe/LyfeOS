@@ -50,6 +50,12 @@ Use a normal, non-elevated user terminal throughout. No administrator rights, Wi
 4. Press **Esc twice** to kill the session and release held input. The client also stops on your takeover where its mode rules allow it. If an elevated window prevents the hook from receiving Esc, click a normal-user window first or close the client terminal; do not elevate the agent to bypass this.
 5. Stop the client, agent, and llama-server with Ctrl+C. Check that no model, server binary, screenshot, or other binary was written into the repository.
 
+## Desktop icons, and what the client says about your screen
+
+- **Desktop icons switched off** (right-click the desktop, View, Show desktop icons) leaves nothing on the desktop for Echo to name, so `open the Recycle Bin` cannot work there. Turn them on before a desktop test. A click on a name then fails with a line that says so.
+- **At connect** the agent names who receives the screen. With local engines the client says `hosted services: none, ... stay on this computer`. A cloud engine picked in Settings is named there, and asked about once.
+- **The planner's address** (`this PC only (local planner at 127.0.0.1:8080)`) needs a change in Echo's client, which is not in the pinned commit: [echo-client-local-planner.patch](echo-client-local-planner.patch) adds an optional `local_planner` field to `session.created` and shows it. After an Echo commit holds it, move the pin and fill the field in `session.rs`.
+
 ## Phase 6 instant commands, saved macros, and Echo history
 
 These checks need no administrator rights and no model. You can stop `llama-server` before the instant-command and macro-replay checks to demonstrate that the fast path does not call it. No real-hardware timing is claimed; the branch's timing output comes only from fake capture/UIA backends.
