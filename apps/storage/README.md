@@ -4,7 +4,7 @@ A read-only storage-analysis engine and treemap prototype for LyfeOS Explorer.
 
 - `lyfe-storage` (library): SoA directory tree, parallel non-admin scanning, NTFS `$MFT` parsing, USN incremental changes, checksummed snapshot cache, squarified treemap layout.
 - `storage-cli`: scan/export/cache/MFT-image/USN/treemap timing commands.
-- `storage-prototype`: dependency-free Win32/GDI treemap UI with drill-down, folder list, largest files, metric switch, search, progress, cancellation and cached sizes.
+- `storage-prototype` (installed as Storage): dependency-free Win32/GDI treemap UI with drive and folder choice, drill-down, folder list, largest files, metric switch, search, progress, cancellation and cached sizes. Follows Windows light, dark and contrast themes and per-monitor DPI; colours come from `apps/explorer/src/palette.rs`.
 
 No third-party crates are linked. See `THIRD_PARTY.md` and `NOTICE.md` for the RustyFiles (MIT) attribution.
 
@@ -21,8 +21,9 @@ cargo test
 # Interactive treemap (defaults to C:\Program Files; loads the snapshot cache if present)
 cargo run --release --bin storage-prototype -- "C:\Program Files"
 
-# Headless render (no window)
-cargo run --release --bin storage-prototype -- "C:\Program Files" --render out.bmp
+# Headless render: the real window on a private desktop, with sample drives
+# (--dpi 96..384, --theme light|dark|contrast, --size WxH at 96 DPI)
+cargo run --release --bin storage-prototype -- "C:\Program Files" --render out.bmp --dpi 144 --theme dark
 
 # Scan and cache
 cargo run --release --bin storage-cli -- scan "C:\Program Files" --threads 8 --cache D:\LyfeOS\cache\programfiles.snap --out D:\LyfeOS\benchmarks\programfiles.csv
@@ -41,7 +42,9 @@ cargo run --release --bin storage-cli -- demo D:\LyfeOS\cache\programfiles.snap 
 cargo run --release --bin storage-cli -- parse-mft C:\mft\d.mft --record-size 1024 --root "D:\"
 ```
 
-The prototype cache path defaults to `D:\LyfeOS\cache\storage-prototype.snap`; override it with `LYFE_STORAGE_CACHE`.
+The prototype cache path defaults to `%LOCALAPPDATA%\LyfeOS\storage\storage-prototype.snap`; override it with `LYFE_STORAGE_CACHE`. Started without a folder, the window scans the folder of the cached scan, or `C:\Program Files` when there is none.
+
+Keys: Tab and Shift+Tab move between controls, arrows move in the lists, Enter opens a folder, Backspace goes up, F5 scans, Esc cancels a scan or clears the search, Ctrl+F searches, Ctrl+O chooses a folder.
 
 ## Privileges
 
@@ -54,6 +57,7 @@ Everything above is read-only and unprivileged. Live NTFS `$MFT` access (`Storag
 - USN V2 records only.
 - Delta refresh requires a walk-built tree with file ids (MFT-sourced trees are not refreshable yet).
 - The Win32 UI is a prototype, not the final Explorer integration.
+- The treemap itself is a mouse view: it has no keyboard focus and is not exposed to screen readers (the folder and file lists are). Status bar changes are not announced.
 
 ## Storage Changes
 
