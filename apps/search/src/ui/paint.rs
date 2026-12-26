@@ -4,14 +4,24 @@
 use std::path::Path;
 use std::time::Instant;
 
+use search_core::engine::FileSourceKind;
 use search_core::model::{ProviderStatus, Source, SourceMask};
 
 use super::app::{App, LIST_ID};
+use super::present;
 use super::render::{
-    draw_empty, draw_raster, draw_raster_clipped_round, draw_row, Paint, Theme,
+    draw_empty, draw_keycap, draw_raster, draw_row, keycap_width, Paint, RowView, Theme,
 };
 use super::sections::{Row, Section};
 use super::win32::*;
+
+/// The source filters, in Ctrl+1..4 order.
+pub(crate) const FILTERS: [(&str, SourceMask); 4] = [
+    ("All", SourceMask::ALL),
+    ("Apps", SourceMask::APPS),
+    ("Settings", SourceMask::SETTINGS),
+    ("Files", SourceMask::FILES),
+];
 
 impl App {
     pub(crate) fn on_paint(&mut self) {
@@ -65,7 +75,7 @@ impl App {
 
     pub(crate) fn row_height(&self, row: usize) -> i32 {
         match self.grouped.rows.get(row) {
-            Some(Row::Header { .. }) => self.s(24),
+            Some(Row::Header { .. }) => self.header_h(),
             _ => self.row_h(),
         }
     }
@@ -78,43 +88,20 @@ impl App {
         } else {
             paint.stroke_round(
                 RECT::new(1, 1, client.w() - 1, client.h() - 1),
-                self.s(12),
+                self.s(16),
                 self.palette.border,
                 1,
             );
         }
 
-        // The seal: rounded cobalt tile with the cached antialiased magnifier.
-        paint.fill_round(self.layout.seal, self.s(5), self.palette.accent);
-        match &self.seal_glyph {
-            Some(entry) => {
-                draw_raster_clipped_round(paint, &entry.raster, self.layout.seal, self.s(5))
-            }
-            None => super::render::draw_seal(paint, self.layout.seal),
-        }
-
-        if draw_rows {
-            // Child EDIT/STATIC windows are not part of the offscreen
-            // screenshot, so render the input text here for captures.
-            let (text, color) = if self.query.is_empty() {
-                ("Search apps, files and settings…".to_string(), self.palette.muted)
-            } else {
-                (self.query.clone(), self.palette.text)
-            };
-            paint.text(
-                self.fonts.input,
-                &text,
-                self.layout.edit,
-                color,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-            );
-        }
+        self.paint_field(paint, draw_rows);
+        self.paint_filters(paint);
         paint.line(
             self.s(14),
             self.layout.header_rule_y,
             client.right - self.s(14),
             self.layout.header_rule_y,
-            self.palette.rule,
+            self.palette.border,
             1,
         );
 
@@ -128,6 +115,7 @@ impl App {
                 &self.fonts,
                 self.layout.list,
                 self.service.is_everything_available(),
+                &self.query,
             );
         } else {
             if draw_rows {
@@ -139,18 +127,115 @@ impl App {
         self.paint_footer(paint);
     }
 
+    fn paint_field(&self, paint: &Paint, draw_text: bool) {
+        let field = self.layout.field;
+        let radius = self.s(16);
+        paint.fill_round(field, radius, self.palette.input_bg);
+        paint.stroke_round(field, radius, self.palette.border, 1);
+        if self.focus() == super::app::Focus::Edit && self.theme != Theme::HighContrast {
+            paint.fill(
+                RECT::new(
+                    field.left + self.s(8),
+                    field.bottom - self.s(2),
+                    field.w() - self.s(16),
+                    self.s(2),
+                ),
+                self.palette.accent,
+            );
+        }
+        // The cached antialiased magnifier; high contrast keeps system colors.
+        match &self.seal_glyph {
+            Some(entry) => draw_raster(paint, &entry.raster, self.layout.seal),
+            None => super::render::draw_seal(paint, self.layout.seal),
+        }
+        if draw_text {
+            // Child EDIT/STATIC windows are not part of the offscreen
+            // screenshot, so render the input text here for captures.
+            let (text, color) = if self.query.is_empty() {
+                ("Search apps, files and settings…", self.palette.muted)
+            } else {
+                (self.query.as_str(), self.palette.text)
+            };
+            paint.text(
+                self.fonts.input,
+                text,
+                self.layout.edit,
+                color,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+
+    /// Where each source filter is drawn, for painting and for the pointer.
+    fn filter_rects(&self, paint: &Paint) -> [RECT; 4] {
+        let tabs = self.layout.tabs;
+        let mut x = tabs.left;
+        FILTERS.map(|(label, _)| {
+            let width = paint.text_width(self.fonts.footer, label) + self.s(26);
+            let rect = RECT::new(x, tabs.top, width, tabs.h());
+            x = rect.right + self.s(6);
+            rect
+        })
+    }
+
+    pub(crate) fn chip_at(&self, x: i32, y: i32) -> Option<usize> {
+        if !self.layout.tabs.contains(x, y) {
+            return None;
+        }
+        unsafe {
+            let hdc = GetDC(self.hwnd);
+            let rects = self.filter_rects(&self.paint_context(hdc));
+            ReleaseDC(self.hwnd, hdc);
+            rects.iter().position(|rect| rect.contains(x, y))
+        }
+    }
+
+    fn paint_filters(&self, paint: &Paint) {
+        let rects = self.filter_rects(paint);
+        for (index, ((label, mask), rect)) in FILTERS.into_iter().zip(rects).enumerate() {
+            let active = self.filter == mask;
+            let radius = rect.h();
+            if active {
+                paint.fill_round(rect, radius, self.palette.accent);
+            } else {
+                if self.hover_chip == Some(index) {
+                    paint.fill_round(rect, radius, self.palette.hover);
+                }
+                paint.stroke_round(rect, radius, self.palette.border, 1);
+            }
+            paint.text(
+                self.fonts.footer,
+                label,
+                rect,
+                if active {
+                    self.palette.accent_text
+                } else {
+                    self.palette.text
+                },
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+
     fn paint_rows(&self, paint: &Paint) {
         let list = self.layout.list;
         let top = self.top_index();
         let mut y = list.top;
-        for row_index in top..self.grouped.rows.len() {
-            let height = self.row_height(row_index);
-            if y + height > list.bottom {
-                break;
+        // Clip like the real listbox does, so a last partial row shows.
+        unsafe {
+            let saved = SaveDC(paint.hdc);
+            let clip = CreateRoundRectRgn(list.left, list.top, list.right + 1, list.bottom + 1, 0, 0);
+            SelectClipRgn(paint.hdc, clip);
+            for row_index in top..self.grouped.rows.len() {
+                if y >= list.bottom {
+                    break;
+                }
+                let height = self.row_height(row_index);
+                self.paint_row(paint, row_index, RECT::new(list.left, y, list.w(), height));
+                y += height;
             }
-            let rect = RECT::new(list.left, y, list.w(), height);
-            self.paint_row(paint, row_index, rect);
-            y += height;
+            RestoreDC(paint.hdc, saved);
+            DeleteObject(clip);
         }
     }
 
@@ -163,62 +248,51 @@ impl App {
                 let Some(hit) = self.grouped.hits.get(*index) else {
                     return;
                 };
-                let icon = self.icons.get_for_hit(hit);
-                draw_row(
-                    paint,
-                    &self.fonts,
-                    rect,
-                    hit,
-                    self.selected_row() == Some(row_index),
-                    self.focus() == super::app::Focus::List,
-                    icon,
-                );
+                let marks = present::marks(&hit.item.title, &self.query);
+                let subtitle = present::subtitle(hit, self.home.as_deref());
+                let view = RowView {
+                    selected: self.selected_row() == Some(row_index),
+                    focused: self.focus() == super::app::Focus::List,
+                    hovered: self.hover_row == Some(row_index),
+                    marks: &marks,
+                    subtitle: &subtitle,
+                    icon: self.icons.get_for_hit(hit),
+                };
+                draw_row(paint, &self.fonts, rect, hit, view);
             }
             None => {}
         }
     }
 
     fn paint_header(&self, paint: &Paint, section: Section, count: usize, rect: RECT) {
-        let mid = rect.top + rect.h() / 2;
-        let mut x = rect.left + self.s(18);
-        let label = section.label().to_uppercase();
-        let accent = section == Section::BestMatch;
-        if accent {
+        // Text sits low in the row: the space above separates the groups.
+        let area = RECT::new(rect.left, rect.top + self.s(6), rect.w(), rect.h() - self.s(6));
+        let mid = area.top + area.h() / 2;
+        let mut x = rect.left + self.s(14);
+        let label = section.label();
+        if section == Section::BestMatch {
             if let Some(entry) = &self.spark_glyph {
                 let size = self.s(12);
-                draw_raster(
-                    paint,
-                    &entry.raster,
-                    RECT::new(x, mid - size / 2, size, size),
-                );
+                draw_raster(paint, &entry.raster, RECT::new(x, mid - size / 2, size, size));
                 x += size + self.s(6);
             }
         }
-        let color = if accent {
-            self.palette.accent
-        } else {
-            self.palette.muted
-        };
+        let width = paint.text_width(self.fonts.section, label);
         paint.text(
             self.fonts.section,
-            &label,
-            RECT::new(x, rect.top, self.s(220), rect.h()),
-            color,
+            label,
+            RECT::new(x, area.top, width, area.h()),
+            self.palette.text,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        x += paint.text_width(self.fonts.section, &label) + self.s(6);
-        let count_text = count.to_string();
-        paint.text(
-            self.fonts.section,
-            &count_text,
-            RECT::new(x, rect.top, self.s(40), rect.h()),
-            self.palette.muted,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-        );
-        x += paint.text_width(self.fonts.section, &count_text) + self.s(10);
-        let right = rect.right - self.s(18);
-        if right > x {
-            paint.line(x, mid, right, mid, self.palette.rule, 1);
+        if section != Section::BestMatch {
+            paint.text(
+                self.fonts.footer,
+                &count.to_string(),
+                RECT::new(x + width + self.s(8), area.top, self.s(60), area.h()),
+                self.palette.muted,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
         }
     }
 
@@ -246,70 +320,59 @@ impl App {
     fn paint_footer(&self, paint: &Paint) {
         let footer = self.layout.footer;
         paint.fill(footer, self.palette.footer_bg);
-        paint.line(footer.left, footer.top, footer.right, footer.top, self.palette.rule, 1);
-        let pad = self.s(14);
-        let chip_h = self.s(18);
-        let chip_y = footer.top + (footer.h() - chip_h) / 2;
-        let mut x = pad;
-        let chips: [(&str, SourceMask); 4] = [
-            ("All", SourceMask::ALL),
-            ("Apps", SourceMask::APPS),
-            ("Settings", SourceMask::SETTINGS),
-            ("Files", SourceMask::FILES),
-        ];
-        for (label, mask) in chips {
-            let width = paint.text_width(self.fonts.footer, label) + self.s(14);
-            let rect = RECT::new(x, chip_y, width, chip_h);
-            let active = self.filter == mask;
-            paint.fill_round(
-                rect,
-                self.s(9),
-                if active {
-                    self.palette.accent
-                } else {
-                    self.palette.chip_bg
-                },
-            );
+        paint.line(footer.left, footer.top, footer.right, footer.top, self.palette.border, 1);
+        let pad = self.s(16);
+        let mid = footer.top + footer.h() / 2;
+        let status = self.status_text();
+        let status_w = paint.text_width(self.fonts.footer, &status);
+
+        // Key hints, most useful first; what does not fit beside the status
+        // is left out rather than overlapped.
+        let hints: &[(&str, &str)] = if self.query.is_empty() && !self.grouped.hits.is_empty() {
+            &[("Enter", "Open"), ("Ctrl+Shift+Bksp", "Clear history")]
+        } else if self.grouped.hits.is_empty() {
+            &[("Esc", "Close")]
+        } else {
+            &[("Enter", "Open"), ("Tab", "Actions"), ("Esc", "Close"), ("↑↓", "Move")]
+        };
+        let gap = self.s(16);
+        let width_of = |(key, label): &(&str, &str)| {
+            keycap_width(paint, &self.fonts, key)
+                + self.s(6)
+                + paint.text_width(self.fonts.footer, label)
+        };
+        let room = footer.w() - pad * 2 - status_w.min(footer.w() / 2) - gap;
+        let mut used = 0;
+        let shown = hints
+            .iter()
+            .take_while(|hint| {
+                used += width_of(hint) + gap;
+                used - gap <= room
+            })
+            .count();
+        let total: i32 = hints[..shown].iter().map(|h| width_of(h) + gap).sum();
+        let mut x = footer.right - pad - (total - gap).max(0);
+        let status_right = if shown > 0 { x - gap } else { footer.right - pad };
+        for (key, label) in &hints[..shown] {
+            let key_w = draw_keycap(paint, &self.fonts, x, mid, key);
+            x += key_w + self.s(6);
+            let label_w = paint.text_width(self.fonts.footer, label);
             paint.text(
                 self.fonts.footer,
                 label,
-                rect,
-                if active {
-                    self.palette.accent_text
-                } else {
-                    self.palette.muted
-                },
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                RECT::new(x, footer.top, label_w, footer.h()),
+                self.palette.text,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
-            x = rect.right + self.s(5);
+            x += label_w + gap;
         }
-
-        let hints = if self.query.is_empty() && !self.grouped.hits.is_empty() {
-            "↑↓ move · Enter open · Ctrl+Shift+Bksp clear"
-        } else {
-            "↑↓ move · Enter open · Tab actions · Esc hide"
-        };
-        let hints_w = paint.text_width(self.fonts.footer, hints);
-        let hints_left = footer.right - pad - hints_w;
-        // At high DPI (or narrow windows) the footer cannot hold chips,
-        // status and hints: drop the hints rather than overlap the status.
-        if hints_left > x + self.s(120) {
-            paint.text(
-                self.fonts.footer,
-                hints,
-                RECT::new(hints_left, footer.top, hints_w, footer.h()),
-                self.palette.muted,
-                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
-            );
-        }
-        let status = self.status_text();
         paint.text(
             self.fonts.footer,
             &status,
             RECT::new(
-                x + self.s(6),
+                footer.left + pad,
                 footer.top,
-                (hints_left.max(footer.right - pad) - x - self.s(12)).max(self.s(30)),
+                (status_right - pad).max(self.s(30)),
                 footer.h(),
             ),
             self.palette.muted,
@@ -322,37 +385,37 @@ impl App {
             return;
         };
         let area = self.layout.actions;
-        let pad = self.s(14);
-        let chip_h = self.s(20);
+        let chip_h = self.s(28);
         let y = area.top + (area.h() - chip_h) / 2;
-        let mut x = pad;
+        let mut x = area.left;
+        let label_w = paint.text_width(self.fonts.section, "Actions") + self.s(12);
         paint.text(
             self.fonts.section,
             "Actions",
-            RECT::new(x, area.top, self.s(52), area.h()),
+            RECT::new(x, area.top, label_w, area.h()),
             self.palette.muted,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
-        x += self.s(54);
+        x += label_w;
         for (index, choice) in actions.choices.iter().enumerate() {
             let label = choice.label();
-            let width = paint.text_width(self.fonts.footer, label) + self.s(16);
-            if x + width > area.right - pad {
+            let width = paint.text_width(self.fonts.footer, label) + self.s(24);
+            if x + width > area.right {
                 break;
             }
             let rect = RECT::new(x, y, width, chip_h);
             let active = index == actions.index;
             paint.fill_round(
                 rect,
-                self.s(10),
+                self.s(12),
                 if active {
                     self.palette.accent
                 } else {
-                    self.palette.chip_bg
+                    self.palette.surface
                 },
             );
             if !active {
-                paint.stroke_round(rect, self.s(10), self.palette.border, 1);
+                paint.stroke_round(rect, self.s(12), self.palette.border, 1);
             }
             paint.text(
                 self.fonts.footer,
@@ -369,31 +432,37 @@ impl App {
         }
     }
 
+    /// The footer's left side: how many results, and only what a person needs
+    /// to know about file search. `--debug` adds the raw scan figures.
     pub(crate) fn status_text(&self) -> String {
         if let Some(notice) = &self.notice {
             return notice.clone();
         }
         let total = self.grouped.hits.len();
-        let mut parts = vec![format!(
-            "{total} result{}",
-            if total == 1 { "" } else { "s" }
-        )];
+        let mut parts = Vec::new();
+        // "0 results" under an empty box would only be noise.
+        if total > 0 || !self.query.is_empty() {
+            parts.push(format!(
+                "{total} result{}",
+                if total == 1 { "" } else { "s" }
+            ));
+        }
         if !self.query.is_empty() && self.filter.contains(Source::File) {
-            parts.push(format!("files: {}", self.file_source.label()));
-            if self.file_source != search_core::engine::FileSourceKind::Disabled {
-                match self.file_status {
-                    ProviderStatus::Scanning => parts.push("searching".into()),
-                    ProviderStatus::Partial => parts.push("partial".into()),
-                    ProviderStatus::Unavailable => parts.push("no index".into()),
-                    ProviderStatus::Error => parts.push("error".into()),
-                    _ => {}
-                }
-            }
-            if self.file_scanned > 0 {
-                parts.push(format!("{} scanned", self.file_scanned));
-            }
-            if self.file_elapsed_ms > 0 {
-                parts.push(format!("{} ms", self.file_elapsed_ms));
+            let file = match (self.file_source, self.file_status) {
+                (FileSourceKind::Disabled, _) => None,
+                (_, ProviderStatus::Scanning) => Some("searching files…".to_string()),
+                (_, ProviderStatus::Partial) => Some("some files not searched".to_string()),
+                (_, ProviderStatus::Unavailable) => Some("no file index".to_string()),
+                (_, ProviderStatus::Error) => Some("file search failed".to_string()),
+                (source, _) if self.debug => Some(format!("files: {}", source.label())),
+                _ => None,
+            };
+            parts.extend(file);
+            if self.debug {
+                parts.push(format!(
+                    "{} scanned in {} ms",
+                    self.file_scanned, self.file_elapsed_ms
+                ));
             }
         }
         if self.debug {
@@ -412,13 +481,22 @@ impl App {
         if dis.CtlID != LIST_ID as u32 || dis.itemID == u32::MAX {
             return;
         }
-        let paint = Paint {
-            hdc: dis.hDC,
-            dpi: self.dpi,
-            palette: self.palette,
-            theme: self.theme,
-        };
-        self.paint_row(&paint, dis.itemID as usize, dis.rcItem);
+        // Compose each row off screen: filling and then drawing straight to
+        // the listbox would flicker under the pointer.
+        let item = dis.rcItem;
+        let rect = RECT::new(0, 0, item.w(), item.h());
+        unsafe {
+            let hdc = CreateCompatibleDC(dis.hDC);
+            let bitmap = CreateCompatibleBitmap(dis.hDC, rect.right, rect.bottom);
+            let old = SelectObject(hdc, bitmap);
+            let paint = self.paint_context(hdc);
+            paint.fill(rect, self.palette.bg);
+            self.paint_row(&paint, dis.itemID as usize, rect);
+            BitBlt(dis.hDC, item.left, item.top, rect.right, rect.bottom, hdc, 0, 0, SRCCOPY);
+            SelectObject(hdc, old);
+            DeleteObject(bitmap);
+            DeleteDC(hdc);
+        }
     }
 
     /// Render the whole launcher (rows included) into an offscreen DIB.

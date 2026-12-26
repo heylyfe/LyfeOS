@@ -8,6 +8,7 @@ pub mod icon_tone;
 pub mod icons;
 pub mod log;
 pub mod paint;
+pub mod present;
 pub mod render;
 pub mod sections;
 pub mod testscript;

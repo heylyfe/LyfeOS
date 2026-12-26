@@ -181,6 +181,21 @@ quit
 }
 
 #[test]
+fn filters_answer_the_pointer() {
+    let _guard = gui_lock();
+    let workspace = Workspace::new("pointer");
+    let shot = workspace.path("hover.bmp");
+    let config = "tray=0\nhide_on_blur=0\nrecent=0\nfile_scan=0\n";
+    // At 96 DPI the filter row spans y 74..102; x=153 is on "Settings".
+    let script = format!(
+        "wait 250\ntype display\nwait 150\nassert sections contains Apps\nclick 153 88\nwait 100\nassert sections startswith Settings\nassert focus == edit\nassert query == display\nhover 86 88\nhover 200 200\nscreenshot {}\nquit\n",
+        shot.display()
+    );
+    let result = run_app(&workspace, config, &script, &["--dpi".into(), "96".into()]);
+    assert_passed(&result);
+}
+
+#[test]
 fn dark_theme_renders() {
     let _guard = gui_lock();
     let workspace = Workspace::new("dark");

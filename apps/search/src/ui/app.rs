@@ -28,12 +28,16 @@ const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 
 const WINDOW_W: i32 = 760;
-const WINDOW_H: i32 = 520;
+const WINDOW_H: i32 = 580;
 const PAD: i32 = 14;
-const INPUT_H: i32 = 54;
-const FOOTER_H: i32 = 30;
-const ACTION_H: i32 = 30;
-const ROW_H: i32 = 46;
+const FIELD_H: i32 = 52;
+const EDIT_H: i32 = 32;
+const TABS_H: i32 = 28;
+const FOOTER_H: i32 = 40;
+const ACTION_H: i32 = 36;
+const ROW_H: i32 = 52;
+const HEADER_H: i32 = 30;
+const ICON: i32 = 32;
 
 const GWLP_USERDATA: i32 = -21;
 
@@ -71,8 +75,11 @@ pub struct ActionsState {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Layout {
     pub client: RECT,
+    /// The rounded query box, with the magnifier and the edit control.
+    pub field: RECT,
     pub seal: RECT,
     pub edit: RECT,
+    pub tabs: RECT,
     pub header_rule_y: i32,
     pub actions: RECT,
     pub list: RECT,
@@ -84,24 +91,30 @@ impl Layout {
     pub fn compute(width: i32, height: i32, dpi: i32, actions_open: bool) -> Self {
         let s = |v: i32| (v * dpi + 48) / 96;
         let pad = s(PAD);
-        let input_h = s(INPUT_H);
         let footer_h = s(FOOTER_H);
+        let field = RECT::new(pad, pad, width - pad * 2, s(FIELD_H));
+        let tabs = RECT::new(pad, field.bottom + s(8), width - pad * 2, s(TABS_H));
         let action_h = if actions_open { s(ACTION_H) } else { 0 };
-        let list_top = pad + input_h + action_h + s(4);
+        let actions = RECT::new(pad, tabs.bottom + s(4), width - pad * 2, action_h);
+        let header_rule_y = actions.bottom + s(4);
+        let list_top = header_rule_y + s(2);
         let list_bottom = (height - footer_h - s(2)).max(list_top + s(40));
+        let edit_left = field.left + s(48);
         Self {
             client: RECT::new(0, 0, width, height),
-            seal: RECT::new(pad + s(2), pad + s(16), s(22), s(22)),
+            field,
+            seal: RECT::new(field.left + s(16), field.top + s(15), s(22), s(22)),
             edit: RECT::new(
-                pad + s(36),
-                pad + s(9),
-                (width - pad * 2 - s(36)).max(s(80)),
-                input_h - s(18),
+                edit_left,
+                field.top + (field.h() - s(EDIT_H)) / 2,
+                (field.right - s(14) - edit_left).max(s(80)),
+                s(EDIT_H),
             ),
-            header_rule_y: pad + input_h - s(2),
-            actions: RECT::new(pad, pad + input_h, width - pad * 2, action_h),
-            list: RECT::new(pad, list_top, width - pad * 2 - s(8), list_bottom - list_top),
-            scroll: RECT::new(width - pad - s(4), list_top, s(3), list_bottom - list_top),
+            tabs,
+            header_rule_y,
+            actions,
+            list: RECT::new(s(8), list_top, width - s(20), list_bottom - list_top),
+            scroll: RECT::new(width - s(8), list_top, s(3), list_bottom - list_top),
             footer: RECT::new(0, height - footer_h, width, footer_h),
         }
     }
@@ -230,6 +243,10 @@ pub struct App {
     pub(crate) grouped: sections::GroupedResults,
     pub(crate) selected_hit: usize,
     wheel_remainder: i32,
+    pub(crate) hover_row: Option<usize>,
+    pub(crate) hover_chip: Option<usize>,
+    /// The profile folder, stripped from painted paths.
+    pub(crate) home: Option<String>,
     pub(crate) icons: icon_cache::IconCache,
     pub(crate) seal_glyph: Option<GlyphEntry>,
     pub(crate) spark_glyph: Option<GlyphEntry>,
@@ -328,6 +345,9 @@ impl App {
             grouped: sections::GroupedResults::default(),
             selected_hit: 0,
             wheel_remainder: 0,
+            hover_row: None,
+            hover_chip: None,
+            home: std::env::var("USERPROFILE").ok(),
             icons: icon_cache::IconCache::new(hwnd),
             seal_glyph: None,
             spark_glyph: None,
@@ -371,6 +391,12 @@ impl App {
             quitting: false,
         };
         app.hotkey_label = app.config.hotkey.label();
+        app.icons.set_size(app.s(ICON));
+        // A hidden test window is never positioned, so size it here to match
+        // what `show` would give at this scaling.
+        if app.offscreen {
+            unsafe { MoveWindow(hwnd, 0, 0, app.s(WINDOW_W), app.s(WINDOW_H), 0) };
+        }
         app
     }
 
@@ -428,6 +454,8 @@ impl App {
                 std::ptr::null_mut(),
             );
             SendMessageW(self.edit, WM_SETFONT, self.fonts.input as usize, 1);
+            // No inner margin: the field's padding comes from the layout.
+            SendMessageW(self.edit, EM_SETMARGINS, 3, 0);
             let static_class = wide("STATIC");
             let placeholder = wide("Search apps, files and settings…");
             self.placeholder = CreateWindowExW(
@@ -464,12 +492,16 @@ impl App {
         self.s(ROW_H)
     }
 
+    pub(crate) fn header_h(&self) -> i32 {
+        self.s(HEADER_H)
+    }
+
     /// Regenerate the cached antialiased glyph rasters for the current DPI and
     /// palette. Cheap no-op when nothing changed.
     pub(crate) fn refresh_glyphs(&mut self) {
         let size = self.s(22).max(8);
-        let fg = self.palette.accent_text;
-        let bg = self.palette.accent;
+        let fg = self.palette.accent;
+        let bg = self.palette.input_bg;
         let stale = self
             .seal_glyph
             .as_ref()
@@ -531,6 +563,11 @@ impl App {
 
     fn set_focus(&mut self, focus: Focus) {
         self.focus_state = focus;
+        // The query box underline and the selection's focus mark follow it.
+        unsafe {
+            InvalidateRect(self.hwnd, &self.layout.field, 0);
+            InvalidateRect(self.list, std::ptr::null(), 0);
+        }
         let target = match focus {
             Focus::Edit => self.edit,
             Focus::List => self.list,
@@ -579,7 +616,7 @@ impl App {
             );
             MoveWindow(
                 self.placeholder,
-                self.layout.edit.left + 2,
+                self.layout.edit.left,
                 self.layout.edit.top,
                 self.layout.edit.w(),
                 self.layout.edit.h(),
@@ -603,8 +640,23 @@ impl App {
             unsafe { SetWindowRgn(self.hwnd, 0, 1) };
             return;
         }
+        // Windows 11 rounds the corners itself, smoothly and with a shadow;
+        // the region is only for systems that refuse.
+        let round = DWMWCP_ROUND;
+        let rounded = unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
+                &round as *const u32 as *const _,
+                4,
+            )
+        } == 0;
+        if rounded {
+            unsafe { SetWindowRgn(self.hwnd, 0, 1) };
+            return;
+        }
         let client = self.layout.client;
-        let radius = self.s(12);
+        let radius = self.s(16);
         unsafe {
             let region = CreateRoundRectRgn(0, 0, client.w() + 1, client.h() + 1, radius, radius);
             if region != 0 {
@@ -887,6 +939,7 @@ impl App {
     }
 
     pub(crate) fn sync_list(&mut self) {
+        self.hover_row = None;
         if self.list == 0 {
             return;
         }
@@ -999,11 +1052,50 @@ impl App {
         let top = unsafe { SendMessageW(self.list, LB_GETTOPINDEX, 0, 0) } as usize;
         let next = sections::wheel_top(top, delta, lines, max_top, &mut self.wheel_remainder);
         if next != top {
+            self.hover_row = None;
             unsafe {
                 SendMessageW(self.list, LB_SETTOPINDEX, next, 0);
                 // Repaints the scroll thumb, which the main window draws.
                 InvalidateRect(self.hwnd, std::ptr::null(), 0);
             }
+        }
+    }
+
+    /// Track which row or filter the pointer is over. Hover only tints; it
+    /// never moves the selection.
+    fn on_mouse_move(&mut self, target: HWND, lparam: isize) {
+        let x = (lparam & 0xFFFF) as i16 as i32;
+        let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+        let (mut row, mut chip) = (None, None);
+        if target == self.list {
+            let found = unsafe { SendMessageW(self.list, LB_ITEMFROMPOINT, 0, lparam) } as usize;
+            // The high word is set when the point is past the last row.
+            if found >> 16 == 0 {
+                row = self.grouped.hit_of_row(found).map(|_| found);
+            }
+        } else if target == self.hwnd {
+            chip = self.chip_at(x, y);
+        }
+        if !self.offscreen {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: target,
+                dwHoverTime: 0,
+            };
+            unsafe { TrackMouseEvent(&mut track) };
+        }
+        self.set_hover(row, chip);
+    }
+
+    fn set_hover(&mut self, row: Option<usize>, chip: Option<usize>) {
+        if row != self.hover_row {
+            self.hover_row = row;
+            unsafe { InvalidateRect(self.list, std::ptr::null(), 0) };
+        }
+        if chip != self.hover_chip {
+            self.hover_chip = chip;
+            unsafe { InvalidateRect(self.hwnd, &self.layout.tabs, 0) };
         }
     }
 
@@ -1902,6 +1994,14 @@ pub unsafe fn pre_translate(main: HWND, msg: &MSG) -> bool {
     match msg.message {
         WM_KEYDOWN | WM_SYSKEYDOWN => app.on_key(msg.hwnd, msg.wParam),
         WM_CHAR => app.on_char(msg.hwnd, msg.wParam, msg.lParam),
+        WM_MOUSEMOVE => {
+            app.on_mouse_move(msg.hwnd, msg.lParam);
+            false
+        }
+        WM_MOUSELEAVE => {
+            app.set_hover(None, None);
+            false
+        }
         WM_MOUSEWHEEL => {
             app.on_wheel(((msg.wParam >> 16) as u16 as i16).into());
             true
@@ -1947,6 +2047,7 @@ pub unsafe extern "system" fn wnd_proc(
         WM_DPICHANGED => {
             let dpi = (w_param & 0xFFFF) as i32;
             app.dpi = dpi.max(48);
+            app.icons.set_size(app.s(ICON));
             app.fonts = Fonts::create(app.dpi);
             unsafe {
                 SendMessageW(app.edit, WM_SETFONT, app.fonts.input as usize, 1);
@@ -1965,6 +2066,8 @@ pub unsafe extern "system" fn wnd_proc(
                 );
             }
             app.relayout();
+            // Re-measures the rows and asks for icons at the new size.
+            app.sync_list();
             unsafe { InvalidateRect(hwnd, std::ptr::null(), 1) };
             0
         }
@@ -1976,7 +2079,10 @@ pub unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (l_param & 0xFFFF) as i16 as i32;
             let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
-            if app.layout.edit.contains(x, y) {
+            if let Some(chip) = app.chip_at(x, y) {
+                app.set_filter(super::paint::FILTERS[chip].1);
+                app.set_focus(Focus::Edit);
+            } else if app.layout.field.contains(x, y) {
                 app.set_focus(Focus::Edit);
             }
             0
@@ -1993,10 +2099,7 @@ pub unsafe extern "system" fn wnd_proc(
             let measure = &mut *(l_param as *mut MEASUREITEMSTRUCT);
             if measure.CtlID == LIST_ID as u32 {
                 let row = measure.itemID as usize;
-                measure.itemHeight = match app.grouped.rows.get(row) {
-                    Some(Row::Header { .. }) => app.s(24) as u32,
-                    _ => app.row_h() as u32,
-                };
+                measure.itemHeight = app.row_height(row) as u32;
             }
             0
         }
@@ -2221,8 +2324,8 @@ mod tests {
         let at144 = Layout::compute(760, 520, 144, false);
         assert!(at144.edit.h() > at96.edit.h());
         assert!(at144.list.top > at96.list.top);
-        assert_eq!(at96.footer.h(), 30);
-        assert_eq!(at144.footer.h(), 45);
+        assert_eq!(at96.footer.h(), 40);
+        assert_eq!(at144.footer.h(), 60);
     }
 
     #[test]
