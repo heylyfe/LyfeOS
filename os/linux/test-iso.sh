@@ -138,6 +138,9 @@ wait $qemu || true
 
 echo "== The PC asks once to trust Bazzite's kernel, then LyfeOS starts"
 cat > "$work/check.sh" <<'E3'
+# The first start sets the PC up and may restart it once, which ends this
+# script; it runs again on the next start.
+until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do sleep 3; done
 sleep 45
 . /etc/os-release
 echo "$PRETTY_NAME, $(uname -r)"
@@ -147,7 +150,12 @@ findmnt -t btrfs
 systemctl --failed --no-pager
 free -m
 bootc status --json | jq -e '.status.booted.image.image.image == "ghcr.io/heylyfe/lyfeos-linux:stable"' &&
-  [ "$PRETTY_NAME" = LyfeOS ] && id test && echo TEST-STARTED || echo TEST-FAILED
+  [ "$PRETTY_NAME" = LyfeOS ] && id test && echo TEST-STARTED || { echo TEST-FAILED; exit; }
+for _ in {1..60}; do
+  pgrep -u test -x plasmashell > /dev/null && echo TEST-DESKTOP && exit
+  sleep 3
+done
+echo TEST-FAILED
 E3
 start installed "$work/check.sh"
 sleep 25
@@ -162,7 +170,8 @@ for second in 08 12 16 20; do sleep 2; picture "4-starting-$second"; done
 wait_for TEST-STARTED 15
 picture 5-sign-in
 press "${password[@]}" ret
-sleep 60
+wait_for TEST-DESKTOP 4
+sleep 45
 picture 6-desktop
 grep -a "SecureBoot enabled" "$log"
 echo "== All of it worked"

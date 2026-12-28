@@ -11,6 +11,7 @@ A Linux system of our own: Bazzite (KDE Plasma, Steam, AMD drivers) under the Ly
 3. Restart the PC, open its boot menu (often F8, F11 or F12) and pick the stick.
 4. The installer opens by itself. Pick the language, the spare SSD, and a name with a password. Press install, then restart and take the stick out.
 5. Only with Secure Boot on: a blue screen appears once. With the arrow keys and Enter, choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos` (nothing shows while you type), and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
+6. The first start says "Preparing System" and the PC may restart once by itself. Then sign in.
 
 Picked "Continue boot" by mistake, and now it says `bad shim signature`? Turn Secure Boot off in the BIOS, start LyfeOS, run `ujust enroll-secure-boot-key` in the terminal, turn Secure Boot on again, and do step 5 with the password `universalblue`.
 
@@ -38,7 +39,7 @@ Decisions, and why:
 
 Installed PCs look for updates at `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills it only after a merge into `vibe/main`, and only when the virtual PC test passed.
 
-GitHub makes that package private at first. Until the owner makes it public, installed PCs keep working but get no updates: [Packages](https://github.com/heylyfe?tab=packages) > `lyfeos-linux` > Package settings > Change visibility > Public.
+That image is public, like this repository: anyone can download it, and installed PCs need no account to update.
 
 ## Limits
 
@@ -46,4 +47,4 @@ GitHub makes that package private at first. Until the owner makes it public, ins
 - Bazzite's fixes arrive only when our image is built again, which is on a merge or by hand (Actions > Linux image > Run workflow builds a stick, but does not publish). A daily build needs the workflow on `main`.
 - Our image has no signature of its own yet; PCs trust the download from GitHub.
 - UEFI PCs only (nearly every PC since 2012).
-- Before giving it to other people: read Fedora's and Bazzite's rules about their names.
+- Before telling other people about it: read Fedora's and Bazzite's rules about their names.
