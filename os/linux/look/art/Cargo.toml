@@ -1,0 +1,15 @@
+[package]
+name = "lyfeos-linux-art"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Draws the icons, pointers and rose of the Linux LyfeOS"
+publish = false
+
+[workspace]
+
+[dependencies]
+backgrounds = { path = "../../../../apps/backgrounds" }
+design-tokens = { path = "../../../../crates/design-tokens" }
+noto-sans-mono-bitmap = { version = "=0.4.0", default-features = false, features = ["regular", "size_16", "size_32", "unicode-basic-latin"] }
+png = "=0.18.1"

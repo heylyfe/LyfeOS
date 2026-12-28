@@ -1,0 +1,10 @@
+{
+    "KPackageStructure": "Plasma/LookAndFeel",
+    "KPlugin": {
+        "Authors": [{ "Name": "LyfeOS" }],
+        "Description": "The LyfeOS look, light",
+        "Id": "org.lyfeos.light.desktop",
+        "Name": "LyfeOS light",
+        "Version": "1.0"
+    }
+}

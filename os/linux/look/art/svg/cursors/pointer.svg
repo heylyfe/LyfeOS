@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M50 22V80" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M68 52V80" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M84 56V82" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M28 74L46 96" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M44 74H92V92Q92 112 72 112H64Q52 112 46 102Z" fill="#F5F5F2" stroke="#F5F5F2" stroke-width="18"/>
+<path d="M50 22V80" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M68 52V80" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M84 56V82" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M28 74L46 96" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M44 74H92V92Q92 112 72 112H64Q52 112 46 102Z" fill="#17171B" stroke="#17171B" stroke-width="6"/>
+<path d="M59.5 58V78" fill="none" stroke="#F5F5F2" stroke-width="3"/>
+<path d="M76.5 60V78" fill="none" stroke="#F5F5F2" stroke-width="3"/>
+</svg>
