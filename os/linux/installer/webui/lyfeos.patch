@@ -621,10 +621,10 @@ index d0e0369..150cf61 100644
  }
 diff --git a/src/components/lyfeos.scss b/src/components/lyfeos.scss
 new file mode 100644
-index 0000000..c416c68
+index 0000000..24e7378
 --- /dev/null
 +++ b/src/components/lyfeos.scss
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,440 @@
 +/*
 + * The LyfeOS look for the installer: colours, letters, corners and the side
 + * panel with the rose. Loaded last. Values: crates/design-tokens in LyfeOS.
@@ -935,6 +935,12 @@ index 0000000..c416c68
 +/* Controls */
 +
 +.anaconda {
++  // One mark for the keyboard, on everything
++  :focus-visible {
++    outline: 2px solid var(--pf-t--global--focus-ring--color--default);
++    outline-offset: 2px;
++  }
++
 +  .pf-v6-c-button {
 +    --pf-v6-c-button--PaddingInlineStart: 1.25rem;
 +    --pf-v6-c-button--PaddingInlineEnd: 1.25rem;
@@ -1019,6 +1025,14 @@ index 0000000..c416c68
 +
 +  .pf-v6-c-form {
 +    --pf-v6-c-form--GridGap: 1.5rem;
++  }
++
++  .pf-v6-c-form__section > .pf-v6-c-form__section {
++    margin-block-start: 0;
++  }
++
++  .pf-v6-c-expandable-section__toggle .pf-v6-c-button {
++    padding-inline-start: 0;
 +  }
 +
 +  // Notes and warnings: a solid card with its colour in the icon
@@ -1272,7 +1286,7 @@ index 1572afd..70ad504 100644
  }
 diff --git a/src/components/storage/installation-method/BesideWindows.jsx b/src/components/storage/installation-method/BesideWindows.jsx
 new file mode 100644
-index 0000000..33de317
+index 0000000..865c7af
 --- /dev/null
 +++ b/src/components/storage/installation-method/BesideWindows.jsx
 @@ -0,0 +1,204 @@
@@ -1442,7 +1456,7 @@ index 0000000..33de317
 +            {/* As wide as what can be picked, so the handle sits under the line it moves */}
 +            <div style={{ marginInline: `${100 * room.min / room.size}% ${100 - 100 * room.max / room.size}%` }}>
 +                <Slider
-+                  aria-label="Space for LyfeOS"
++                  thumbAriaLabel="Space for LyfeOS"
 +                  id="beside-windows-slider"
 +                  max={room.max}
 +                  min={room.min}
@@ -2447,10 +2461,10 @@ index 3c2b748..b921ad3 100644
          this.isHidden = this.isHiddenForScenarios.includes(storageScenarioId);
          /* Reset partitioning on page load to prevent stacking planned changes */
 diff --git a/src/components/users/Accounts.jsx b/src/components/users/Accounts.jsx
-index 566f343..6828516 100644
+index 566f343..a02faed 100644
 --- a/src/components/users/Accounts.jsx
 +++ b/src/components/users/Accounts.jsx
-@@ -7,13 +7,13 @@ import cockpit from "cockpit";
+@@ -7,13 +7,12 @@ import cockpit from "cockpit";
  
  import { debounce } from "throttle-debounce";
  
@@ -2459,14 +2473,14 @@ index 566f343..6828516 100644
 +import React, { useContext, useEffect, useMemo, useState } from "react";
  import { Form, FormGroup, FormHelperText, FormSection } from "@patternfly/react-core/dist/esm/components/Form/index.js";
  import { HelperText, HelperTextItem } from "@patternfly/react-core/dist/esm/components/HelperText/index.js";
- import { InputGroup } from "@patternfly/react-core/dist/esm/components/InputGroup/index.js";
+-import { InputGroup } from "@patternfly/react-core/dist/esm/components/InputGroup/index.js";
  import { List, ListItem } from "@patternfly/react-core/dist/esm/components/List/index.js";
  import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput/index.js";
 +import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
  import { useWizardFooter } from "@patternfly/react-core/dist/esm/components/Wizard/index.js";
  import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
  
-@@ -43,11 +43,6 @@ const UsersReadOnlySummary = ({ users }) => {
+@@ -43,11 +42,6 @@ const UsersReadOnlySummary = ({ users }) => {
      if (!users?.length) return null;
      return (
          <Flex direction={{ default: "column" }} spaceItems={{ default: "spaceItemsSm" }}>
@@ -2478,7 +2492,7 @@ index 566f343..6828516 100644
              <List isPlain>
                  {users.map((u, i) => (
                      <ListItem
-@@ -128,8 +123,6 @@ const CreateAccount = ({
+@@ -128,8 +122,6 @@ const CreateAccount = ({
      idPrefix,
      setAccounts,
      setIsUserValid,
@@ -2487,7 +2501,7 @@ index 566f343..6828516 100644
  }) => {
      const accounts = useContext(UsersContext);
      const firstUser = accounts.users?.[0] ?? {};
-@@ -160,11 +153,8 @@ const CreateAccount = ({
+@@ -160,11 +152,8 @@ const CreateAccount = ({
      // isUserNameValid === true and isPasswordValid === true. Full name may be left
      // empty, so only reject explicit errors (isFullNameValid !== false).
      useEffect(() => {
@@ -2501,7 +2515,7 @@ index 566f343..6828516 100644
  
      useEffect(() => {
          let valid = true;
-@@ -202,21 +192,17 @@ const CreateAccount = ({
+@@ -202,21 +191,17 @@ const CreateAccount = ({
            policy={passwordPolicy}
            password={password}
            setPassword={setPassword}
@@ -2526,7 +2540,7 @@ index 566f343..6828516 100644
          setAccounts({
              firstUser: {
                  confirmPassword,
-@@ -230,7 +216,6 @@ const CreateAccount = ({
+@@ -230,7 +215,6 @@ const CreateAccount = ({
          fullName,
          password,
          setAccounts,
@@ -2534,7 +2548,7 @@ index 566f343..6828516 100644
          userName,
      ]);
  
-@@ -238,22 +223,10 @@ const CreateAccount = ({
+@@ -238,247 +222,88 @@ const CreateAccount = ({
      const userNameValidated = getValidatedVariant(isUserNameValid);
      const fullNameValidated = getValidatedVariant(isFullNameValid);
  
@@ -2552,27 +2566,131 @@ index 566f343..6828516 100644
 -
      const userFormBody = (
          <>
-             <FormSection>
+-            <FormSection>
 -                {_("A standard user account with admin access for making system-wide changes.")}
-+                For signing in, and for changing settings and apps on this PC.
-                 <FormGroup
-                   label={_("Full name")}
-                   fieldId={idPrefix + "-full-name"}
-@@ -315,170 +288,27 @@ const CreateAccount = ({
+-                <FormGroup
+-                  label={_("Full name")}
+-                  fieldId={idPrefix + "-full-name"}
+-                >
+-                    <TextInput
+-                      id={idPrefix + "-full-name"}
+-                      value={fullName}
+-                      onChange={(_event, val) => setFullName(val)}
+-                      onBlur={async (_event) => {
+-                          if (userName.trim() !== "") {
+-                              return;
+-                          }
+-
+-                          setGuessingUserName(true);
+-
+-                          const generatedUserName = await guessUsernameFromFullName(_event.target.value);
+-
+-                          setUserName(generatedUserName);
+-                          setGuessingUserName(false);
+-                      }}
+-                      validated={fullNameValidated}
+-                    />
+-                    {fullNameValidated === "error" &&
+-                        <FormHelperText>
+-                            <HelperText>
+-                                <HelperTextItem variant={fullNameValidated}>
+-                                    {fullNameInvalidHint}
+-                                </HelperTextItem>
+-                            </HelperText>
+-                        </FormHelperText>}
+-                </FormGroup>
+-                <FormGroup
+-                  label={_("User name")}
+-                  isRequired
+-                  fieldId={idPrefix + "-user-name"}
+-                >
+-                    <InputGroup id={idPrefix + "-user-name-input-group"}>
+-                        <TextInput
+-                          id={idPrefix + "-user-name"}
+-                          isAriaDisabled={guessingUserName}
+-                          value={userName}
+-                          onChange={(_event, val) => setUserName(val)}
+-                          validated={userNameValidated}
+-                        />
+-                    </InputGroup>
+-                    {userNameValidated === "error" &&
+-                        <FormHelperText>
+-                            <HelperText>
+-                                <HelperTextItem variant={userNameValidated}>
+-                                    {userNameInvalidHint}
+-                                </HelperTextItem>
+-                            </HelperText>
+-                        </FormHelperText>}
+-                </FormGroup>
+-            </FormSection>
++            For signing in, and for changing settings and apps on this PC.
++            <FormGroup
++              label={_("Full name")}
++              fieldId={idPrefix + "-full-name"}
++            >
++                <TextInput
++                  id={idPrefix + "-full-name"}
++                  value={fullName}
++                  onChange={(_event, val) => setFullName(val)}
++                  onBlur={async (_event) => {
++                      if (userName.trim() !== "") {
++                          return;
++                      }
++
++                      setGuessingUserName(true);
++
++                      const generatedUserName = await guessUsernameFromFullName(_event.target.value);
++
++                      setUserName(generatedUserName);
++                      setGuessingUserName(false);
++                  }}
++                  validated={fullNameValidated}
++                />
++                {fullNameValidated === "error" &&
++                    <FormHelperText>
++                        <HelperText>
++                            <HelperTextItem variant={fullNameValidated}>
++                                {fullNameInvalidHint}
++                            </HelperTextItem>
++                        </HelperText>
++                    </FormHelperText>}
++            </FormGroup>
++            <FormGroup
++              label={_("User name")}
++              isRequired
++              fieldId={idPrefix + "-user-name"}
++            >
++                <TextInput
++                  id={idPrefix + "-user-name"}
++                  isAriaDisabled={guessingUserName}
++                  value={userName}
++                  onChange={(_event, val) => setUserName(val)}
++                  validated={userNameValidated}
++                />
++                {userNameValidated === "error" &&
++                <FormHelperText>
++                    <HelperText>
++                        <HelperTextItem variant={userNameValidated}>
++                            {userNameInvalidHint}
++                        </HelperTextItem>
++                    </HelperText>
++                </FormHelperText>}
++            </FormGroup>
+             {passphraseForm}
+         </>
+     );
  
      return (
          <FormSection
 -          title={_("Create account")}
-+          title={<Title headingLevel="h2">Create your account</Title>}
-         >
+-        >
 -            {userAccountCheckbox(
 -                !skipAccountCreation ? userFormBody : null
 -            )}
-+            {userFormBody}
-         </FormSection>
-     );
- };
- 
+-        </FormSection>
+-    );
+-};
+-
 -/**
 - * Readonly "Root" section when root was specified via kickstart
 - */
@@ -2670,12 +2788,14 @@ index 566f343..6828516 100644
 -    return (
 -        <FormSection
 -          title={_("System")}
--        >
++          title={<Title headingLevel="h2">Create your account</Title>}
+         >
 -            {rootAccountCheckbox(isRootAccountEnabled ? passphraseForm : null)}
--        </FormSection>
--    );
--};
--
++            {userFormBody}
+         </FormSection>
+     );
+ };
+ 
 -const RootAccount = ({ idPrefix, setAccounts, setIsRootValid }) => {
 -    const accounts = useContext(UsersContext);
 -    const canModifyRootConfiguration = accounts.canModifyRootConfiguration !== false;
@@ -2733,7 +2853,7 @@ index 566f343..6828516 100644
  
      // Display custom footer
      const getFooter = useMemo(() => <CustomFooter />, []);
-@@ -500,15 +330,8 @@ export const Accounts = ({
+@@ -500,15 +325,8 @@ export const Accounts = ({
                        idPrefix={idPrefix + "-create-account"}
                        setIsUserValid={setIsUserValid}
                        setAccounts={setAccounts}
@@ -2749,6 +2869,18 @@ index 566f343..6828516 100644
          </Form>
      );
  };
+diff --git a/src/components/users/Accounts.scss b/src/components/users/Accounts.scss
+index 5def5f3..13f8141 100644
+--- a/src/components/users/Accounts.scss
++++ b/src/components/users/Accounts.scss
+@@ -11,7 +11,3 @@
+ #anaconda-screen-accounts .pf-v6-c-form__label-text {
+   white-space: nowrap;
+ }
+-
+-#anaconda-screen-accounts-create-account-user-name-input-group {
+-  width: min(39ch, 100%);
+-}
 diff --git a/src/components/users/index.js b/src/components/users/index.js
 index 40ee52d..4514297 100644
 --- a/src/components/users/index.js
