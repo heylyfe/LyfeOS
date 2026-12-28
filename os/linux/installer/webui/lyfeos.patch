@@ -661,10 +661,10 @@ index 0a420b3..c2c7bce 100644
 -    );
 -};
 diff --git a/src/components/storage/installation-method/InstallationDestination.scss b/src/components/storage/installation-method/InstallationDestination.scss
-index f3c5c87..928a4d7 100644
+index f3c5c87..f6117a7 100644
 --- a/src/components/storage/installation-method/InstallationDestination.scss
 +++ b/src/components/storage/installation-method/InstallationDestination.scss
-@@ -12,18 +12,30 @@
+@@ -12,18 +12,38 @@
    }
  }
  
@@ -677,10 +677,18 @@ index f3c5c87..928a4d7 100644
 +}
 +
 +.anaconda-screen-method-drive {
++  position: relative;
 +  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
    border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
 -  border-radius: var(--pf-t--global--border--radius--small);
 +  border-radius: var(--pf-t--global--border--radius--medium);
++
++  // A click anywhere on the card picks the drive
++  .pf-v6-c-radio__label::after {
++    content: "";
++    position: absolute;
++    inset: 0;
++  }
  
 -  .anaconda-screen-method-disk-selection-rescan {
 -    margin-top: var(--pf-t--global--spacer--md);
