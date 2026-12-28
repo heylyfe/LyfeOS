@@ -40,6 +40,7 @@ done
 if [ -n "$menu" ]; then
   for boot in /mnt/sysimage/boot /mnt/sysroot/boot; do
     if [ -f $boot/grub2/grub.cfg ]; then
+      mount -o remount,rw $boot   # bootc leaves it read-only.
       printf 'set timeout=5\n%s' "$menu" > $boot/grub2/custom.cfg
       break
     fi
