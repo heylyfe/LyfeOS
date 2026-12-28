@@ -10,7 +10,9 @@ A Linux system of our own: Bazzite (KDE Plasma, Steam, AMD drivers) under the Ly
 2. Write `LyfeOS.iso` to an empty USB stick of 16 GB or more with [Fedora Media Writer](https://fedoraproject.org/workstation/download) ("Select .iso file").
 3. Restart the PC, open its boot menu (often F8, F11 or F12) and pick the stick.
 4. The installer opens by itself. Pick the language, the spare SSD, and a name with a password. Press install, then restart and take the stick out.
-5. Only with Secure Boot on: a blue screen appears once. Press a key, then choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos`, and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
+5. Only with Secure Boot on: a blue screen appears once. With the arrow keys and Enter, choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos` (nothing shows while you type), and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
+
+Picked "Continue boot" by mistake, and now it says `bad shim signature`? Turn Secure Boot off in the BIOS, start LyfeOS, run `ujust enroll-secure-boot-key` in the terminal, turn Secure Boot on again, and do step 5 with the password `universalblue`.
 
 There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is in the menu.
 

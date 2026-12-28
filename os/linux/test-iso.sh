@@ -151,10 +151,9 @@ E3
 start installed "$work/check.sh"
 sleep 25
 picture 2-key-question
-press ret; sleep 3
-press down ret; sleep 2         # Enroll MOK
-press down ret; sleep 2         # Continue
-press down ret; sleep 2         # Yes
+press down ret; sleep 2; picture 2-key-enroll       # Enroll MOK
+press down ret; sleep 2; picture 2-key-sure         # Continue
+press down ret; sleep 2; picture 2-key-password     # Yes
 press l y f e o s ret; sleep 2
 picture 3-key-accepted
 press ret                       # Reboot
