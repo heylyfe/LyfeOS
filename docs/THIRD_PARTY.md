@@ -366,3 +366,15 @@ No code, art or text was copied, so there is no notice to carry. Whoever copies 
 - Monitor: [Argus v0.9.1 integration audit](monitor/ARGUS_AUDIT.md) - Ray-lea/Argus, AGPL-3.0-or-later.
 - Monitor: [Argus tray and graph integration](monitor/TRAY_INTEGRATION.md) - native tray inventory and companion contingency.
 - Monitor: [Argus fork candidate](monitor/FORK_CANDIDATE.md) - modifications, AGPL obligations and validation.
+
+## os/linux/look (look of the Linux LyfeOS)
+
+| Upstream | Version | Licence | Obligations and notices | Why, and how |
+|---|---|---|---|---|
+| [plasma-desktop lock screen](https://invent.kde.org/plasma/plasma-desktop) `LockScreenUi.qml` | 6.8.4 | GPL-2.0-or-later | Our change is under the same licence; copyright lines kept in the patch | Patched layout only, in the image build. Password code stays KDE's. Runs in KDE's own process, never in a LyfeOS binary. |
+| [KDecoration](https://invent.kde.org/plasma/kdecoration) | 6.8.4 | LGPL-2.1-only OR LGPL-3.0-only (KDE licences) | Dynamically linked; library unmodified | Interface for our window frames. Integrated, not forked. |
+| [Inter](https://github.com/rsms/inter) | 4.1, Fedora `rsms-inter-fonts` | OFL-1.1 | Licence file ships in the package | Text of the desktop. |
+| [noto-sans-mono-bitmap](https://github.com/phil-opp/noto-sans-mono-bitmap-rs) | 0.4.0 | MIT; Noto Sans Mono is OFL-1.1 | Keep both notices | Letters of the rose. Build tool only; the image gets pictures. |
+| [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 | Keep notice | Writes the pictures. Build tool only. |
+
+Icons, pointers and theme frames are drawn here. Icons that we did not draw come from KDE's Breeze, already in the base. Logos of other makers (Steam, Lutris, Bazaar, Waydroid) are left alone.

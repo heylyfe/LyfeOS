@@ -1,0 +1,12 @@
+{
+    "KPlugin": {
+        "Description": "Round solid windows with a bookmark and a blossom",
+        "EnabledByDefault": true,
+        "Id": "org.lyfeos.windows",
+        "Name": "LyfeOS"
+    },
+    "org.kde.kdecoration3": {
+        "blur": false,
+        "recommendedBorderSize": "None"
+    }
+}
