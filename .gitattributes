@@ -3,3 +3,6 @@
 /crates/design-tokens/art/*.txt text eol=lf
 # Sent to llama.cpp as it is.
 /apps/desktop-agent/src/echo.gbnf text eol=lf
+
+# These run on Linux, whatever PC they are checked out on.
+/os/linux/** text=auto eol=lf
