@@ -366,6 +366,8 @@ No code, art or text was copied, so there is no notice to carry. Whoever copies 
 - Monitor: [Argus v0.9.1 integration audit](monitor/ARGUS_AUDIT.md) - Ray-lea/Argus, AGPL-3.0-or-later.
 - Monitor: [Argus tray and graph integration](monitor/TRAY_INTEGRATION.md) - native tray inventory and companion contingency.
 - Monitor: [Argus fork candidate](monitor/FORK_CANDIDATE.md) - modifications, AGPL obligations and validation.
+- Linux system: [Bazzite](https://github.com/ublue-os/bazzite), image `ghcr.io/ublue-os/bazzite:stable`, Apache-2.0. Checked with 45.20261228, digest `sha256:be42c89009e806158c96b377d6d21169c10e8a18fcda2df491ce805ecafc4418`. Used as the base of `os/linux`, because it is a ready gaming system that takes changes on top. The image holds Fedora's and others' packages, each with its own licence in `/usr/share/licenses` (the kernel is GPL-2.0); nothing of it is in Git or in the Windows apps. Whoever gives the image to others must keep those notices and offer the sources, which Fedora and Bazzite publish. Fedora and Bazzite are names of their owners.
+- Linux ISO: laid out after [Titanoboa](https://github.com/ublue-os/titanoboa), Apache-2.0, no files copied. The stick also holds Fedora's installer [Anaconda](https://github.com/rhinstaller/anaconda), GPL-2.0-or-later, unchanged.
 
 ## os/linux/look (look of the Linux LyfeOS)
 

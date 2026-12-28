@@ -51,6 +51,10 @@ cp -r "$looks/org.lyfeos.desktop/contents/layouts" "$looks/org.lyfeos.light.desk
 # its pages. Its own name gets our logo without changing theirs.
 sed -i 's/^Icon=preferences-system$/Icon=systemsettings/' /usr/share/applications/systemsettings.desktop
 
+# The terminal's greeting: our name, and our page for problems.
+sed -i -e '1s/Bazzite.*/LyfeOS/' -e '/discord\.bazzite\|bluesky\.bazzite/d' \
+    -e 's|https://issues\.bazzite\.gg/|https://github.com/heylyfe/LyfeOS/issues|' /usr/share/ublue-os/motd/template*.md
+
 for theme in LyfeOS LyfeOS-dark; do
     gtk-update-icon-cache -qf "/usr/share/icons/$theme"
 done
