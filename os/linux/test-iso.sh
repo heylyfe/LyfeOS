@@ -8,6 +8,7 @@ iso=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
+password=(l y f e o s 1 2 3)
 qemu=
 trap '[ -z "$qemu" ] || kill "$qemu" 2>/dev/null || true; rm -rf "$work"' EXIT
 
@@ -42,12 +43,28 @@ UNIT
     -smbios type=11,path="$work/systemd.extra-unit.lyfeos-test.service" \
     -smbios type=11,path="$work/systemd.unit-dropin.graphical.target~test" \
     -device virtio-vga -display none -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
-    -serial file:"$log" -monitor unix:"$work/monitor",server,nowait "$@" &
+    -serial file:"$log" -monitor unix:"$work/monitor",server,nowait \
+    -qmp unix:"$work/qmp",server,nowait "$@" &
   qemu=$!
 }
 credential() { echo -n "io.systemd.credential.binary:$1=$(base64 -w0)" > "$work/$1"; }
 monitor() { echo "$1" | socat - "unix-connect:$work/monitor" > /dev/null; }
 picture() { monitor "screendump $work/screen.ppm"; sleep 2; pnmtopng "$work/screen.ppm" > "$out/$1.png" 2> /dev/null; }
+# click X Y: on the 1280x800 screen.
+click() {
+  {
+    echo '{"execute":"qmp_capabilities"}'
+    echo '{"execute":"input-send-event","arguments":{"events":[
+      {"type":"abs","data":{"axis":"x","value":'$(($1 * 32767 / 1280))'}},
+      {"type":"abs","data":{"axis":"y","value":'$(($2 * 32767 / 800))'}}]}}'
+    sleep 0.3
+    for down in true false; do
+      echo '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"button":"left","down":'$down'}}]}}'
+      sleep 0.2
+    done
+  } | socat - "unix-connect:$work/qmp" > /dev/null
+}
+next() { click 407 757; sleep 6; }
 press() { for key in "$@"; do monitor "sendkey $key"; sleep 1; done; }
 
 # wait_for TEXT MINUTES: until the virtual PC says TEXT.
@@ -63,47 +80,58 @@ wait_for() {
     sleep 5
   done
 }
-stick=(-drive if=none,id=stick,format=raw,readonly=on,file="$iso" -device usb-storage,drive=stick,bootindex=1)
 
 echo "== The stick starts and opens the installer"
-cat > "$work/look.sh" <<'E1'
+cat > "$work/install.sh" <<'E1'
 until pgrep -f slitherer > /dev/null; do sleep 3; done
-sleep 60
+sleep 45
 mokutil --sb-state
 echo TEST-READY
-E1
-start stick "$work/look.sh" "${stick[@]}"
-wait_for "SecureBoot enabled" 15
-wait_for TEST-READY 1
-picture 1-installer
-kill $qemu; wait $qemu || true
-
-echo "== The installer installs"
-cat > "$work/install.sh" <<'E2'
-rm /etc/xdg/autostart/liveinst.desktop
-{
-  cat /usr/share/anaconda/interactive-defaults.ks
-  cat <<'KS'
-lang en_US.UTF-8
-keyboard us
-timezone Europe/Paris
-rootpw --lock
-user --name=test --password=test --groups=wheel
-zerombr
-clearpart --all --initlabel --disklabel=gpt
-autopart --type=btrfs
-KS
-} > /tmp/test.ks
-# A person starts it from the desktop, which has a session bus.
-HOME=/root dbus-run-session -- anaconda --liveinst --cmdline --noninteractive --kickstart=/tmp/test.ks < /dev/null
-code=$?
-if [ $code != 0 ]; then tail -n 150 /tmp/anaconda.log /tmp/program.log; echo TEST-FAILED $code; exit; fi
+# says TEXT SECONDS: waits until the installer's log has TEXT.
+says() {
+  local end=$((SECONDS + $2))
+  until grep -q "$1" /tmp/anaconda.log; do
+    if ((SECONDS > end)); then
+      tail -n 150 /tmp/anaconda.log /tmp/program.log
+      echo TEST-FAILED
+      exit
+    fi
+    sleep 3
+  done
+}
+says "Queue started" 240
+echo TEST-INSTALLING
+says "Installation successfully finished" 1500
 echo TEST-INSTALLED
-sync
+sleep 20
 systemctl poweroff
-E2
-start install "$work/install.sh" "${stick[@]}"
-wait_for TEST-INSTALLED 40
+E1
+start install "$work/install.sh" \
+  -drive if=none,id=stick,format=raw,readonly=on,file="$iso" -device usb-storage,drive=stick,bootindex=1
+wait_for TEST-READY 10
+grep -a "SecureBoot enabled" "$log"
+
+echo "== Someone clicks through the installer"
+picture 1-language
+next; picture 1-time
+next; picture 1-drive
+next; picture 1-encryption
+next
+# A click on nothing, then Tab: the tick, the full name, the user name (filled
+# in by itself), the password, the eye, the password again.
+click 900 107
+press tab tab t e s t tab; sleep 3
+press tab "${password[@]}" tab tab "${password[@]}"; sleep 3
+picture 1-account
+next; sleep 5
+picture 1-review
+next
+wait_for TEST-INSTALLING 5
+sleep 30
+picture 1-installing
+wait_for TEST-INSTALLED 26
+sleep 3
+picture 1-installed
 wait $qemu || true
 
 echo "== The PC asks once to trust Bazzite's kernel, then LyfeOS starts"
@@ -132,7 +160,7 @@ press ret                       # Reboot
 for second in 08 12 16 20; do sleep 2; picture "4-starting-$second"; done
 wait_for TEST-STARTED 15
 picture 5-sign-in
-press t e s t ret
+press "${password[@]}" ret
 sleep 60
 picture 6-desktop
 grep -a "SecureBoot enabled" "$log"
