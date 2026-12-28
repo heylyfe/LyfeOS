@@ -87,12 +87,12 @@ until pgrep -f slitherer > /dev/null; do sleep 3; done
 sleep 45
 mokutil --sb-state
 echo TEST-READY
-# says TEXT SECONDS: waits until the installer's log has TEXT.
+# says TEXT SECONDS: waits until the installer has logged TEXT.
 says() {
   local end=$((SECONDS + $2))
-  until grep -q "$1" /tmp/anaconda.log; do
+  until journalctl -b --no-pager | grep -q "$1"; do
     if ((SECONDS > end)); then
-      tail -n 150 /tmp/anaconda.log /tmp/program.log
+      journalctl -b --no-pager | tail -n 250
       echo TEST-FAILED
       exit
     fi
