@@ -24,10 +24,10 @@ if [ "$1" = make ]; then
   esp=$(mktemp)
   dd if="$3" of="$esp" bs=512 status=none iflag=fullblock \
     skip="$(sgdisk -i2 "$3" | awk '/^First sector/ { print $3 }')" count=32768
-  mmd -i "${parts[1]}" ::/EFI ::/EFI/BOOT ::/EFI/Microsoft ::/EFI/Microsoft/Boot
+  mmd -i "${parts[1]}" ::/EFI ::/EFI/Microsoft ::/EFI/Microsoft/Boot
   mcopy -i "$esp" ::/EFI/BOOT/BOOTX64.EFI - | mcopy -i "${parts[1]}" - ::/EFI/Microsoft/Boot/bootmgfw.efi
   mcopy -i "$esp" ::/EFI/BOOT/grubx64.efi - | mcopy -i "${parts[1]}" - ::/EFI/Microsoft/Boot/grubx64.efi
-  printf 'echo FAKE-WINDOWS-STARTED\nsleep 300\n' | mcopy -i "${parts[1]}" - ::/EFI/BOOT/grub.cfg
+  printf 'echo FAKE-WINDOWS-STARTED\nsleep 300\n' | mcopy -i "${parts[1]}" - ::/EFI/Microsoft/Boot/grub.cfg
   rm "$esp"
 
   mkfs.ntfs -Q -F "${parts[3]}" > /dev/null

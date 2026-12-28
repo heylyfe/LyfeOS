@@ -117,6 +117,11 @@ echo TEST-INSTALLING
 # GitHub's machines need between 11 and more than 40 minutes for this.
 says "Installation successfully finished" 4200
 mokutil --list-new | grep "Subject:" || { echo "The kernel's key is not waiting for the next start"; echo TEST-FAILED; exit; }
+if blkid -t TYPE=ntfs > /dev/null; then
+  lsblk -o NAME,FSTYPE,PARTTYPE,MOUNTPOINTS
+  cat /mnt/sys{image,root}/boot/grub2/custom.cfg | grep "menuentry 'Windows'" ||
+    { echo "Windows is not in the start menu"; ls -l /mnt/sys*/boot/grub2; echo TEST-FAILED; exit; }
+fi
 echo TEST-INSTALLED
 sleep 20
 systemctl poweroff
@@ -200,7 +205,6 @@ grep -a "SecureBoot enabled" "$log"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"
-  grep -a "menuentry 'Windows'" "$log"
   monitor system_powerdown
   for _ in {1..60}; do kill -0 $qemu 2>/dev/null || break; sleep 2; done
   kill $qemu 2>/dev/null || true

@@ -17,8 +17,9 @@ fi
 %end
 
 # With Windows on any drive: put it in the start menu, and wait 5 seconds there
-# instead of 1. Windows' own files are only looked at, never changed.
-%post
+# instead of 1. Windows' own files are only looked at, never changed. Not in the
+# new system's chroot, where lsblk does not know what kind a partition is.
+%post --nochroot
 menu=
 for part in $(lsblk -nrpo NAME,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1 }'); do
   mkdir -p /tmp/efi
@@ -37,6 +38,11 @@ for part in $(lsblk -nrpo NAME,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00
   umount /tmp/efi
 done
 if [ -n "$menu" ]; then
-  printf 'set timeout=5\n%s' "$menu" > /boot/grub2/custom.cfg
+  for boot in /mnt/sysimage/boot /mnt/sysroot/boot; do
+    if [ -f $boot/grub2/grub.cfg ]; then
+      printf 'set timeout=5\n%s' "$menu" > $boot/grub2/custom.cfg
+      break
+    fi
+  done
 fi
 %end
