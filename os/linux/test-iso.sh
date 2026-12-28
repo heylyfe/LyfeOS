@@ -120,7 +120,7 @@ mokutil --list-new | grep "Subject:" || { echo "The kernel's key is not waiting 
 if blkid -t TYPE=ntfs > /dev/null; then
   lsblk -o NAME,FSTYPE,PARTTYPE,MOUNTPOINTS
   cat /mnt/sys{image,root}/boot/grub2/custom.cfg | grep "menuentry 'Windows'" ||
-    { echo "Windows is not in the start menu"; cat /tmp/ks-script-*.log; find /mnt/sysimage/boot/efi/EFI; echo TEST-FAILED; exit; }
+    { echo "Windows is not in the start menu"; cat /tmp/ks-script-*.log; mount /dev/vda1 /tmp/efi && find /tmp/efi; echo TEST-FAILED; exit; }
 fi
 echo TEST-INSTALLED
 sleep 20
