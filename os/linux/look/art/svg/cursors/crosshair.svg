@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M64 14V50" fill="none" stroke="#F5F5F2" stroke-width="16"/>
+<path d="M64 78V114" fill="none" stroke="#F5F5F2" stroke-width="16"/>
+<path d="M14 64H50" fill="none" stroke="#F5F5F2" stroke-width="16"/>
+<path d="M78 64H114" fill="none" stroke="#F5F5F2" stroke-width="16"/>
+<path d="M64 14V50" fill="none" stroke="#17171B" stroke-width="7"/>
+<path d="M64 78V114" fill="none" stroke="#17171B" stroke-width="7"/>
+<path d="M14 64H50" fill="none" stroke="#17171B" stroke-width="7"/>
+<path d="M78 64H114" fill="none" stroke="#17171B" stroke-width="7"/>
+<circle cx="64" cy="64" r="5" fill="#D96C8A"/>
+</svg>

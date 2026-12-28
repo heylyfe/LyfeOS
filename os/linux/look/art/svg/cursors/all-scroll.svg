@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M64 18V110" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M18 64H110" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M50 30L64 16L78 30" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M50 98L64 112L78 98" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M30 50L16 64L30 78" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M98 50L112 64L98 78" fill="none" stroke="#F5F5F2" stroke-width="20"/>
+<path d="M64 18V110" fill="none" stroke="#17171B" stroke-width="8"/>
+<path d="M18 64H110" fill="none" stroke="#17171B" stroke-width="8"/>
+<path d="M50 30L64 16L78 30" fill="none" stroke="#17171B" stroke-width="8"/>
+<path d="M50 98L64 112L78 98" fill="none" stroke="#17171B" stroke-width="8"/>
+<path d="M30 50L16 64L30 78" fill="none" stroke="#17171B" stroke-width="8"/>
+<path d="M98 50L112 64L98 78" fill="none" stroke="#17171B" stroke-width="8"/>
+</svg>

@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Authors": [{ "Name": "LyfeOS" }],
+        "Description": "Solid paper and ink surfaces with round ends",
+        "Id": "LyfeOS",
+        "Name": "LyfeOS",
+        "Version": "1.0"
+    },
+    "X-Plasma-API": "5.0"
+}

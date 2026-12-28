@@ -368,3 +368,15 @@ No code, art or text was copied, so there is no notice to carry. Whoever copies 
 - Monitor: [Argus fork candidate](monitor/FORK_CANDIDATE.md) - modifications, AGPL obligations and validation.
 - Linux system: [Bazzite](https://github.com/ublue-os/bazzite), image `ghcr.io/ublue-os/bazzite:stable`, Apache-2.0. Checked with 45.20261228, digest `sha256:be42c89009e806158c96b377d6d21169c10e8a18fcda2df491ce805ecafc4418`. Used as the base of `os/linux`, because it is a ready gaming system that takes changes on top. The image holds Fedora's and others' packages, each with its own licence in `/usr/share/licenses` (the kernel is GPL-2.0); nothing of it is in Git or in the Windows apps. Whoever gives the image to others must keep those notices and offer the sources, which Fedora and Bazzite publish. Fedora and Bazzite are names of their owners.
 - Linux ISO: laid out after [Titanoboa](https://github.com/ublue-os/titanoboa), Apache-2.0, no files copied. The stick also holds Fedora's installer [Anaconda](https://github.com/rhinstaller/anaconda), GPL-2.0-or-later, unchanged.
+
+## os/linux/look (look of the Linux LyfeOS)
+
+| Upstream | Version | Licence | Obligations and notices | Why, and how |
+|---|---|---|---|---|
+| [plasma-desktop lock screen](https://invent.kde.org/plasma/plasma-desktop) `LockScreenUi.qml` | 6.8.4 | GPL-2.0-or-later | Our change is under the same licence; copyright lines kept in the patch | Patched layout only, in the image build. Password code stays KDE's. Runs in KDE's own process, never in a LyfeOS binary. |
+| [KDecoration](https://invent.kde.org/plasma/kdecoration) | 6.8.4 | LGPL-2.1-only OR LGPL-3.0-only (KDE licences) | Dynamically linked; library unmodified | Interface for our window frames. Integrated, not forked. |
+| [Inter](https://github.com/rsms/inter) | 4.1, Fedora `rsms-inter-fonts` | OFL-1.1 | Licence file ships in the package | Text of the desktop. |
+| [noto-sans-mono-bitmap](https://github.com/phil-opp/noto-sans-mono-bitmap-rs) | 0.4.0 | MIT; Noto Sans Mono is OFL-1.1 | Keep both notices | Letters of the rose. Build tool only; the image gets pictures. |
+| [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 | Keep notice | Writes the pictures. Build tool only. |
+
+Icons, pointers and theme frames are drawn here. Icons that we did not draw come from KDE's Breeze, already in the base. Logos of other makers (Steam, Lutris, Bazaar, Waydroid) are left alone.

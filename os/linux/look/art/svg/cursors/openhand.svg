@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<style>.s{display:none}</style>
+<path d="M40 36V80" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M56 26V80" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M72 28V80" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M88 40V82" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M22 66L42 96" fill="none" stroke="#F5F5F2" stroke-width="28"/>
+<path d="M36 74H94V92Q94 112 72 112H62Q50 112 42 100Z" fill="#F5F5F2" stroke="#F5F5F2" stroke-width="18"/>
+<path d="M40 36V80" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M56 26V80" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M72 28V80" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M88 40V82" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M22 66L42 96" fill="none" stroke="#17171B" stroke-width="16"/>
+<path d="M36 74H94V92Q94 112 72 112H62Q50 112 42 100Z" fill="#17171B" stroke="#17171B" stroke-width="6"/>
+<path d="M48 44V76" fill="none" stroke="#F5F5F2" stroke-width="3"/>
+<path d="M64 40V76" fill="none" stroke="#F5F5F2" stroke-width="3"/>
+<path d="M80 44V76" fill="none" stroke="#F5F5F2" stroke-width="3"/>
+</svg>
