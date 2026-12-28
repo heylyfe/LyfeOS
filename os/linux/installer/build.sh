@@ -24,6 +24,12 @@ cat /tmp/system-release > /etc/system-release
 rm /tmp/{os,system}-release
 
 cp -r --no-preserve=ownership /ctx/files/. /
+
+# The installer's pages, with our drive page.
+cmp /tmp/webui/VERSION.txt /usr/share/cockpit/anaconda-webui/VERSION.txt
+rm -r /usr/share/cockpit/anaconda-webui
+mv /tmp/webui /usr/share/cockpit/anaconda-webui
+
 cat /ctx/lyfeos.ks >> /usr/share/anaconda/interactive-defaults.ks
 cp /usr/share/applications/liveinst.desktop /etc/xdg/autostart/
 sed -i 's/^livesys_session=.*/livesys_session="kde"/' /etc/sysconfig/livesys

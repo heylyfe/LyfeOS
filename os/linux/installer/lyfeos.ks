@@ -15,3 +15,28 @@ if mokutil --sb-state | grep -q enabled; then
   printf 'lyfeos\nlyfeos\n' | mokutil --import "$key"
 fi
 %end
+
+# With Windows on any drive: put it in the start menu, and wait 5 seconds there
+# instead of 1. Windows' own files are only looked at, never changed.
+%post
+menu=
+for part in $(lsblk -nrpo NAME,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1 }'); do
+  mkdir -p /tmp/efi
+  mount -o ro "$part" /tmp/efi 2>/dev/null || mount --bind "$(findmnt -nro TARGET "$part" | head -1)" /tmp/efi || continue
+  if [ -f /tmp/efi/EFI/Microsoft/Boot/bootmgfw.efi ]; then
+    uuid=$(blkid -s UUID -o value "$part")
+    menu+="menuentry 'Windows' --id windows-$uuid {
+  insmod part_gpt
+  insmod fat
+  insmod chain
+  search --no-floppy --fs-uuid --set=root $uuid
+  chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+}
+"
+  fi
+  umount /tmp/efi
+done
+if [ -n "$menu" ]; then
+  printf 'set timeout=5\n%s' "$menu" > /boot/grub2/custom.cfg
+fi
+%end

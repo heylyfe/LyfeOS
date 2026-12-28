@@ -1,4 +1,8 @@
 # What runs from the USB stick: LyfeOS itself, plus Fedora's installer.
+FROM ghcr.io/heylyfe/lyfeos-linux:stable AS webui
+RUN --mount=type=bind,source=webui,target=/ctx bash /ctx/build.sh /webui
+
 FROM ghcr.io/heylyfe/lyfeos-linux:stable
+COPY --from=webui /webui /tmp/webui
 
 RUN --mount=type=bind,source=.,target=/ctx bash /ctx/build.sh

@@ -1,0 +1,1215 @@
+diff --git a/src/components/review/ReviewConfiguration.jsx b/src/components/review/ReviewConfiguration.jsx
+index 34d4366..d471d83 100644
+--- a/src/components/review/ReviewConfiguration.jsx
++++ b/src/components/review/ReviewConfiguration.jsx
+@@ -40,6 +40,7 @@ import {
+     StorageInstallationReviewSummary,
+     StorageScenarioReviewDescription,
+ } from "../storage/index.js";
++import { useDrivePlan } from "../storage/installation-method/BesideWindows.jsx";
+ import { useScenario } from "../storage/installation-method/InstallationScenario.jsx";
+ import { usePageComplete as useStorageInstallationPageComplete } from "../storage/installation-method/usePageComplete.jsx";
+ import { AccountsReviewDescription } from "../users/index.js";
+@@ -181,6 +182,20 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+         ? <AccountsReviewDescription />
+         : <IncompleteStepIndicator />;
+ 
++    const { contents, drive, isErased, others } = useDrivePlan();
++    const drivePlan = (
++        <Alert
++          id={`${SCREEN_ID}-drive-plan`}
++          isInline
++          title={isErased && contents
++              ? cockpit.format("$0 will be erased", drive)
++              : cockpit.format("LyfeOS goes on $0", drive)}
++          variant={isErased && contents ? "warning" : "info"}
++        >
++            {others.length > 0 && cockpit.format("Not touched: $0", others.join(", "))}
++        </Alert>
++    );
++
+     return (
+         <Flex spaceItems={{ default: "spaceItemsMd" }} direction={{ default: "column" }}>
+             {reviewValidationPending
+@@ -215,6 +230,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+                                 {_("Some installation steps still need to be completed before you can continue.")}
+                             </Alert>
+                         </FlexItem>}
++                        {appliedPartitioning && <FlexItem>{drivePlan}</FlexItem>}
+                         <FlexItem>
+                             <ReviewDescriptionList>
+                                 <ReviewDescriptionList>
+@@ -290,7 +306,6 @@ const useConfirmationCheckboxLabel = () => {
+     const originalDevices = useOriginalDevices();
+     const plannedActions = usePlannedActions();
+     const { diskSelection } = useContext(StorageContext);
+-    const usableDisks = diskSelection.usableDisks;
+     const selectedDisks = diskSelection.selectedDisks;
+ 
+     const relevantDevices = selectedDisks
+@@ -304,17 +319,19 @@ const useConfirmationCheckboxLabel = () => {
+     const someDevicesDeleted = deletedDevices.length > 0 && deletedDevices.length < relevantDevices.length;
+     const someDevicesResized = resizedDevices.length > 0;
+ 
++    const { contents, drive, isErased } = useDrivePlan();
++
+     useEffect(() => {
+-        const allDevicesDeletedText = cockpit.ngettext(
+-            "I understand that all existing data will be erased",
+-            "I understand that all existing data will be erased from the selected disks",
+-            usableDisks.length
++        const allDevicesDeletedText = cockpit.format(
++            contents === "files" ? "Erase everything on $0" : "Erase everything on $0, including $1",
++            drive,
++            contents
+         );
+ 
+         const someDevicesDeletedText = _("I understand that some existing data will be erased");
+-        const someDevicesResizedText = _("I understand that some partitions will be modified");
++        const someDevicesResizedText = cockpit.format("Make Windows smaller on $0. My important files are copied somewhere else.", drive);
+ 
+-        if (allDevicesDeleted) {
++        if (allDevicesDeleted || (isErased && contents)) {
+             setScenarioConfirmationLabel(allDevicesDeletedText);
+         } else if (someDevicesDeleted) {
+             setScenarioConfirmationLabel(someDevicesDeletedText);
+@@ -323,7 +340,7 @@ const useConfirmationCheckboxLabel = () => {
+         } else {
+             setScenarioConfirmationLabel("");
+         }
+-    }, [allDevicesDeleted, someDevicesDeleted, someDevicesResized, usableDisks.length]);
++    }, [allDevicesDeleted, someDevicesDeleted, someDevicesResized, contents, drive, isErased]);
+ 
+     return scenarioConfirmationLabel;
+ };
+diff --git a/src/components/storage/installation-method/BesideWindows.jsx b/src/components/storage/installation-method/BesideWindows.jsx
+new file mode 100644
+index 0000000..1f0fdf3
+--- /dev/null
++++ b/src/components/storage/installation-method/BesideWindows.jsx
+@@ -0,0 +1,197 @@
++/*
++ * Copyright (C) 2026 LyfeOS contributors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++/* What the drive page needs to know about a drive, and how it makes room beside Windows. */
++import cockpit from "cockpit";
++
++import React, { useContext, useEffect, useState } from "react";
++import { Slider } from "@patternfly/react-core/dist/esm/components/Slider/index.js";
++
++import { DeviceTree } from "../../../apis/storage_devicetree.js";
++import { createPartitioning, getDeviceTree } from "../../../apis/storage_partitioning.js";
++import { shrinkDevice } from "../../../apis/storage_partitioning_automatic_resizable.js";
++
++import { error as loggerError } from "../../../helpers/log.js";
++import { getDeviceChildren } from "../../../helpers/storage.js";
++
++import { DialogsContext, StorageContext } from "../../../contexts/Common.jsx";
++
++import {
++    useDiskFreeSpace,
++    useOriginalDevices,
++    useOriginalExistingSystems,
++    useRequiredSize,
++} from "../../../hooks/Storage.jsx";
++
++const GB = 1000 ** 3;
++/* Windows needs some room to update itself. */
++const KEEP_FREE_IN_WINDOWS = 20 * GB;
++
++const partitionsOfType = (disk, devices, type) => (
++    getDeviceChildren({ device: disk, deviceData: devices })
++            .filter(device => devices[device]?.formatData?.type.v === type)
++);
++
++/* "Windows", "Fedora Linux 45", "files", or nothing for an empty drive. */
++export const getDiskContents = (disk, devices, existingSystems) => {
++    const children = getDeviceChildren({ device: disk, deviceData: devices });
++    const names = existingSystems
++            .filter(system => system.devices.v.some(device => children.includes(device)))
++            .map(system => system["os-name"].v);
++
++    if (names.length > 0) {
++        return [...new Set(names)].join(", ");
++    }
++    const hasFormat = !["", "disklabel"].includes(devices[disk]?.formatData?.type.v || "");
++    return children.length > 0 || hasFormat ? "files" : "";
++};
++
++export const describeDisk = (disk, devices) => cockpit.format(
++    "$0 ($1)",
++    (devices[disk]?.description.v || devices[disk]?.name.v || "").replace(/^ATA /, "").trim(),
++    cockpit.format_bytes(devices[disk]?.total.v)
++);
++
++/* After a normal shutdown with Fast Startup, or in hibernation, Windows still has
++ * the drive in use: its saved session starts with "hibr". Making it smaller then
++ * would damage files, and ntfsresize does not look. */
++const isWindowsAsleep = async path => {
++    const script = "if ntfsls -a -f \"$1\" | grep -qix hiberfil.sys; then ntfscat -f \"$1\" hiberfil.sys | head -c 4; fi";
++    const start = await cockpit.spawn(["bash", "-c", script, "bash", path], { err: "message", superuser: "try" });
++    return start.toLowerCase() === "hibr";
++};
++
++/**
++ * How LyfeOS fits beside what is on the chosen drive:
++ *   undefined          still measuring
++ *   { kind: "free" }   enough space is free, nothing has to shrink
++ *   { kind: "shrink", device, max, min, size }   Windows can give away min to max bytes
++ *   { kind: "locked" | "busy" | "full" }         it can't, and why
++ *   { kind: "other" }  no Windows here
++ */
++export const useRoomBesideWindows = () => {
++    const { diskSelection } = useContext(StorageContext);
++    const disk = diskSelection.selectedDisks[0];
++    const devices = useOriginalDevices();
++    const free = useDiskFreeSpace();
++    const required = useRequiredSize();
++    const [room, setRoom] = useState();
++
++    useEffect(() => {
++        let isStale = false;
++        const measure = async () => {
++            if (!disk || !devices[disk] || free === undefined || required === undefined) {
++                return undefined;
++            }
++            if (free >= required) {
++                return { kind: "free" };
++            }
++            const ntfs = partitionsOfType(disk, devices, "ntfs");
++            const locked = partitionsOfType(disk, devices, "bitlocker");
++            if (ntfs.length + locked.length === 0) {
++                return { kind: "other" };
++            }
++
++            // Only the devices of a new partitioning can tell how far they shrink.
++            const tree = new DeviceTree(await getDeviceTree({
++                partitioning: await createPartitioning({ method: "AUTOMATIC" })
++            }));
++            let best = { size: 0, spare: 0 };
++            for (const device of ntfs) {
++                if (await tree.callResizable("IsDeviceShrinkable", [device])) {
++                    const [smallest] = await tree.callResizable("GetDeviceSizeLimits", [device]);
++                    const size = Number(devices[device].total.v);
++                    if (size - smallest > best.spare) {
++                        best = { device, size, spare: size - smallest };
++                    }
++                }
++            }
++            const min = required - free;
++            const max = best.spare - KEEP_FREE_IN_WINDOWS;
++            if (best.device && await isWindowsAsleep(devices[best.device].path.v)) {
++                return { kind: "busy" };
++            }
++            if (best.device && max >= min) {
++                return { device: best.device, kind: "shrink", max, min, size: best.size };
++            }
++            if (locked.length > 0) {
++                return { kind: "locked" };
++            }
++            return { kind: best.device ? "full" : "busy" };
++        };
++        setRoom(undefined);
++        measure()
++                .catch(error => {
++                    loggerError("Measuring the room beside Windows failed:", error);
++                    return { kind: "busy" };
++                })
++                .then(result => !isStale && setRoom(result && { ...result, disk }));
++        return () => { isStale = true };
++    }, [disk, devices, free, required]);
++
++    // While another drive is measured, the last one's numbers don't count.
++    return room?.disk === disk ? room : undefined;
++};
++
++/* The slider under "Install beside Windows". */
++export const BesideWindows = ({ availability }) => {
++    const { setShrink, shrink } = useContext(DialogsContext);
++    const { storageScenarioId } = useContext(StorageContext);
++    const room = availability?.room;
++    const canShrink = room?.kind === "shrink";
++
++    useEffect(() => {
++        // Half of what Windows can spare, unless the person says otherwise.
++        setShrink(canShrink ? { by: Math.max(room.min, room.max / 2), device: room.device, disk: room.disk, size: room.size } : null);
++        return () => setShrink(null);
++    }, [canShrink, room, setShrink]);
++
++    if (!canShrink || !shrink || storageScenarioId !== "use-free-space") {
++        return null;
++    }
++
++    return (
++        <div id="beside-windows" className="beside-windows">
++            <Slider
++              aria-label="Space for LyfeOS"
++              id="beside-windows-slider"
++              max={room.max}
++              min={room.min}
++              onChange={(_event, by) => setShrink({ ...shrink, by })}
++              showBoundaries={false}
++              step={GB}
++              value={shrink.by}
++            />
++            <div className="beside-windows-sizes">
++                <span><b id="beside-windows-lyfeos">{cockpit.format_bytes(shrink.by)}</b> for LyfeOS</span>
++                <span><b id="beside-windows-windows">{cockpit.format_bytes(shrink.size - shrink.by)}</b> stay with Windows</span>
++            </div>
++            <p>Your Windows files stay. Still, copy what you can&apos;t lose to another drive first.</p>
++        </div>
++    );
++};
++
++export const applyShrink = async ({ partitioning, shrink }) => {
++    await shrinkDevice({
++        device: shrink.device,
++        deviceTree: await getDeviceTree({ partitioning }),
++        newSize: Math.floor(shrink.size - shrink.by),
++    });
++};
++
++/* On the last page: which drive changes, how, and which drives stay as they are. */
++export const useDrivePlan = () => {
++    const { diskSelection, storageScenarioId } = useContext(StorageContext);
++    const devices = useOriginalDevices();
++    const existingSystems = useOriginalExistingSystems();
++    const disk = diskSelection.selectedDisks[0];
++    const others = diskSelection.usableDisks.filter(other => !diskSelection.selectedDisks.includes(other));
++
++    return {
++        contents: getDiskContents(disk, devices, existingSystems),
++        drive: describeDisk(disk, devices),
++        isErased: storageScenarioId === "erase-all",
++        others: others.map(other => describeDisk(other, devices)),
++    };
++};
+diff --git a/src/components/storage/installation-method/InstallationDestination.jsx b/src/components/storage/installation-method/InstallationDestination.jsx
+index 0a420b3..c2c7bce 100644
+--- a/src/components/storage/installation-method/InstallationDestination.jsx
++++ b/src/components/storage/installation-method/InstallationDestination.jsx
+@@ -5,15 +5,10 @@
+ import cockpit from "cockpit";
+ 
+ import React, { useContext, useEffect, useRef, useState } from "react";
+-import { Alert } from "@patternfly/react-core/dist/esm/components/Alert/index.js";
+ import { Button } from "@patternfly/react-core/dist/esm/components/Button/index.js";
+-import { Divider } from "@patternfly/react-core/dist/esm/components/Divider/index.js";
+ import { FormGroup, FormSection } from "@patternfly/react-core/dist/esm/components/Form/index.js";
+-import { Menu, MenuContent, MenuItem, MenuList } from "@patternfly/react-core/dist/esm/components/Menu/index.js";
+-import { Modal, ModalBody, ModalFooter, ModalHeader } from "@patternfly/react-core/dist/esm/components/Modal/index.js";
++import { Radio } from "@patternfly/react-core/dist/esm/components/Radio/index.js";
+ import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
+-import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
+-import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack/index.js";
+ import { SyncAltIcon } from "@patternfly/react-icons/dist/esm/icons/sync-alt-icon";
+ 
+ import {
+@@ -24,13 +19,13 @@ import { setBootloaderDrive } from "../../../apis/storage_bootloader.js";
+ import { setSelectedDisks } from "../../../apis/storage_disks_selection.js";
+ import { resetPartitioning } from "../../../apis/storage_partitioning.js";
+ 
+-import { getDiskSelectionAction } from "../../../actions/storage-actions.js";
++import { getDiskSelectionAction, setStorageScenarioAction } from "../../../actions/storage-actions.js";
+ 
+ import { debug as loggerDebug } from "../../../helpers/log.js";
+-import { getDeviceChildren, selectDefaultDisks } from "../../../helpers/storage.js";
++import { selectDefaultDisks } from "../../../helpers/storage.js";
+ import { checkIfArraysAreEqual } from "../../../helpers/utils.js";
+ 
+-import { StorageContext } from "../../../contexts/Common.jsx";
++import { PageContext, StorageContext } from "../../../contexts/Common.jsx";
+ 
+ import {
+     useDiskTotalSpace,
+@@ -41,6 +36,8 @@ import {
+ 
+ import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
+ 
++import { describeDisk, getDiskContents } from "./BesideWindows.jsx";
++
+ import "./InstallationDestination.scss";
+ 
+ const _ = cockpit.gettext;
+@@ -49,131 +46,49 @@ const N_ = cockpit.noop;
+ const idPrefix = "anaconda-screen-method";
+ const debug = loggerDebug.bind(null, idPrefix + ":");
+ 
+-const DeviceExistingInstallation = ({ device }) => {
+-    const originalExistingSystems = useOriginalExistingSystems();
+-    const devices = useOriginalDevices();
+-    const children = getDeviceChildren({ device, deviceData: devices });
+-    const existingSystemsOnDevice = originalExistingSystems.filter(
+-        system => system.devices.v.some(device => children.includes(device))
+-    );
+-
+-    if (existingSystemsOnDevice.length === 0) {
+-        return null;
+-    }
+-
+-    return (
+-        cockpit.format(
+-            _("Currently installed: $0"),
+-            existingSystemsOnDevice.map(system => system["os-name"].v).join(", ")
+-        )
+-    );
+-};
+-
+-const LocalDisksSelect = ({
+-    dispatch,
+-    idPrefix,
+-    isRescanningDisks,
+-    onCritFail,
+-    setIsRescanningDisks,
+-    setUnappliedSelection,
+-    unappliedSelection,
+-}) => {
++const DriveList = ({ dispatch, idPrefix, isRescanningDisks }) => {
+     const { diskSelection } = useContext(StorageContext);
++    const { isFormDisabled } = useContext(PageContext) ?? {};
+     const devices = useOriginalDevices();
++    const existingSystems = useOriginalExistingSystems();
++    const requiredSize = useRequiredSize();
+ 
+-    const onSelect = (event, disk) => {
+-        if (disk === "rescan") {
+-            return;
+-        }
+-
+-        const newSelection = unappliedSelection.includes(disk)
+-            ? unappliedSelection.filter(selectedDisk => selectedDisk !== disk)
+-            : unappliedSelection.concat(disk);
+-
+-        setUnappliedSelection(newSelection);
++    const onSelect = async disk => {
++        // What was picked for another drive must not carry over to this one.
++        dispatch(setStorageScenarioAction(""));
++        await Promise.all([
++            setSelectedDisks({ drives: [disk] }),
++            setBootloaderDrive({ drive: "" }),
++        ]);
+     };
+ 
+-    const rescanErrorHandler = onCritFail({
+-        context: N_("Rescanning of the disks failed.")
+-    });
+-    const onClickRescan = () => rescanDisks(
+-        setIsRescanningDisks,
+-        dispatch,
+-        rescanErrorHandler,
+-    );
+-
+-    const rescanDisksButton = (
+-        <Button
+-          icon={!isRescanningDisks && <SyncAltIcon />}
+-          className={idPrefix + "-disk-selection-rescan"}
+-          id={idPrefix + "-rescan-disks"}
+-          isAriaDisabled={isRescanningDisks}
+-          isInline
+-          isLoading={isRescanningDisks}
+-          onClick={onClickRescan}
+-          variant="link"
+-        >
+-            {_("Rescan devices")}
+-        </Button>
+-    );
++    return diskSelection.usableDisks.map(disk => {
++        const contents = getDiskContents(disk, devices, existingSystems);
++        const isTooSmall = Number(devices[disk]?.total.v) < requiredSize;
++        let description = "Empty";
++        if (isTooSmall) {
++            description = cockpit.format("Too small. LyfeOS needs $0.", cockpit.format_bytes(requiredSize));
++        } else if (contents === "files") {
++            description = "Has files on it";
++        } else if (contents) {
++            description = cockpit.format("Has $0 on it", contents);
++        }
+ 
+-    return (
+-        <Stack className={idPrefix + "-disk-selection-stack"}>
+-            {rescanDisksButton}
+-            <Divider />
+-            {diskSelection.usableDisks.length === 0 && (
+-                <EmptyStatePanel paragraph={_("No disks available")} />
+-            )}
+-            {diskSelection.usableDisks.length > 0 &&
+-            <>
+-                <Menu
+-                  isScrollable
+-                  isPlain
+-                  onSelect={onSelect}
+-                  selected={unappliedSelection}
+-                >
+-                    <MenuContent>
+-                        <MenuList>
+-                            {diskSelection.usableDisks.map(disk => (
+-                                <MenuItem
+-                                  description={
+-                                      <Flex spaceItems={{ default: "spaceItemsSm" }}>
+-                                          <FlexItem>
+-                                              {cockpit.format(
+-                                                  _("$0 $1"),
+-                                                  cockpit.format_bytes(devices[disk]?.total.v),
+-                                                  devices[disk]?.type.v
+-                                              )}
+-                                          </FlexItem>
+-                                          <FlexItem>
+-                                              <DeviceExistingInstallation device={disk} />
+-                                          </FlexItem>
+-                                      </Flex>
+-                                  }
+-                                  hasCheckbox
+-                                  id={idPrefix + "-disk-selection-menu-item-" + disk}
+-                                  isAriaDisabled={isRescanningDisks}
+-                                  isSelected={unappliedSelection.includes(disk)}
+-                                  itemId={disk}
+-                                  key={disk}
+-                                >
+-                                    <Flex spaceItems={{ default: "spaceItemsSm" }}>
+-                                        <FlexItem>
+-                                            {cockpit.format(
+-                                                _("$0 ($1)"),
+-                                                devices[disk]?.description.v,
+-                                                devices[disk]?.name.v
+-                                            )}
+-                                        </FlexItem>
+-                                    </Flex>
+-                                </MenuItem>
+-                            ))}
+-                        </MenuList>
+-                    </MenuContent>
+-                </Menu>
+-            </>}
+-        </Stack>
+-    );
++        return (
++            <Radio
++              className={idPrefix + "-drive"}
++              data-contents={contents}
++              description={description}
++              id={idPrefix + "-drive-" + disk}
++              isChecked={diskSelection.selectedDisks.includes(disk)}
++              isDisabled={isRescanningDisks || isFormDisabled || isTooSmall}
++              key={disk}
++              label={describeDisk(disk, devices)}
++              name={idPrefix + "-drive"}
++              onChange={() => onSelect(disk)}
++            />
++        );
++    });
+ };
+ 
+ const rescanDisks = (setIsRescanningDisks, dispatch, errorHandler) => {
+@@ -207,6 +122,7 @@ export const InstallationDestination = ({
+     setIsDestinationValid,
+ }) => {
+     const refUsableDisks = useRef();
++    const [isRescanningDisks, setIsRescanningDisks] = useState(false);
+     const { diskSelection } = useContext(StorageContext);
+     const devices = useOriginalDevices();
+     const usableDisksStr = diskSelection.usableDisks.join(",");
+@@ -255,134 +171,27 @@ export const InstallationDestination = ({
+     }, [selectedDisksCnt, diskTotalSpace, requiredSize, setIsDestinationValid]);
+ 
+     const headingLevel = isFirstScreen ? "h3" : "h2";
++    const rescanErrorHandler = onCritFail({ context: N_("Rescanning of the disks failed.") });
+ 
+     return (
+         <FormSection
+-          title={<Title headingLevel={headingLevel} id={idPrefix + "-disk-selector-title"}>{_("Destination")}</Title>}
++          title={<Title headingLevel={headingLevel} id={idPrefix + "-disk-selector-title"}>Which drive should LyfeOS go on?</Title>}
+         >
+-            <FormGroup>
+-                <Flex direction={{ default: "column" }} spaceItems={{ default: "spaceItemsSm" }}>
+-                    {diskSelection.selectedDisks.map(disk => (
+-                        <Flex key={disk} id={idPrefix + "-target-disk-" + disk}>
+-                            <FlexItem>
+-                                {cockpit.format(
+-                                    _("$0 ($1)"),
+-                                    devices[disk]?.description.v,
+-                                    devices[disk]?.name.v
+-                                )}
+-                            </FlexItem>
+-                            <FlexItem className={idPrefix + "-target-disk-size"}>
+-                                {cockpit.format(
+-                                    _("$0 $1"),
+-                                    cockpit.format_bytes(devices[disk]?.total.v),
+-                                    devices[disk]?.type.v
+-                                )}
+-                            </FlexItem>
+-                            <FlexItem className={idPrefix + "-target-disk-existing-os"}>
+-                                <DeviceExistingInstallation device={disk} />
+-                            </FlexItem>
+-                        </Flex>
+-                    ))}
+-                    {diskSelection.selectedDisks.length > 0 && <InsufficientSpace />}
+-                    {diskSelection.selectedDisks.length === 0 && <NoDisksSelected />}
+-                    <ChangeDestination dispatch={dispatch} idPrefix={idPrefix} onCritFail={onCritFail} />
+-                </Flex>
++            <FormGroup isStack role="radiogroup" className={idPrefix + "-drives"}>
++                {diskSelection.usableDisks.length === 0 && <EmptyStatePanel paragraph={_("No disks available")} />}
++                <DriveList dispatch={dispatch} idPrefix={idPrefix} isRescanningDisks={isRescanningDisks} />
++                <Button
++                  icon={!isRescanningDisks && <SyncAltIcon />}
++                  id={idPrefix + "-rescan-disks"}
++                  isAriaDisabled={isRescanningDisks}
++                  isInline
++                  isLoading={isRescanningDisks}
++                  onClick={() => rescanDisks(setIsRescanningDisks, dispatch, rescanErrorHandler)}
++                  variant="link"
++                >
++                    Look for drives again
++                </Button>
+             </FormGroup>
+         </FormSection>
+     );
+ };
+-
+-const InsufficientSpace = () => {
+-    const diskTotalSpace = useDiskTotalSpace();
+-    const requiredSize = useRequiredSize();
+-
+-    if (diskTotalSpace >= requiredSize) {
+-        return null;
+-    }
+-
+-    return (
+-        <Alert
+-          isInline
+-          isPlain
+-          title={_("Insufficient disk space")}
+-          variant="warning"
+-        >
+-            {cockpit.format(_("Minimum of $0 required"), cockpit.format_bytes(requiredSize))}
+-        </Alert>
+-    );
+-};
+-
+-const NoDisksSelected = () => (
+-    <Alert
+-      isInline
+-      isPlain
+-      title={_("No disks selected")}
+-      variant="danger"
+-    >
+-        {_("Please select at least one disk to continue")}
+-    </Alert>
+-);
+-
+-const ChangeDestination = ({ dispatch, idPrefix, onCritFail }) => {
+-    const [isRescanningDisks, setIsRescanningDisks] = useState(false);
+-    const [isModalOpen, setIsModalOpen] = useState(false);
+-    const { diskSelection } = useContext(StorageContext);
+-    const [unappliedSelection, setUnappliedSelection] = useState(diskSelection.selectedDisks);
+-
+-    useEffect(() => {
+-        setUnappliedSelection(diskSelection.selectedDisks);
+-    }, [diskSelection.selectedDisks]);
+-
+-    const onSave = async () => {
+-        await Promise.all([
+-            setSelectedDisks({ drives: unappliedSelection }),
+-            setBootloaderDrive({ drive: "" }),
+-        ]);
+-        setIsModalOpen(false);
+-    };
+-
+-    return (
+-        <>
+-            <Button variant="link" id={idPrefix + "-change-destination-button"} isInline onClick={() => setIsModalOpen(true)}>
+-                {_("Change destination")}
+-            </Button>
+-            {isModalOpen && (
+-                <Modal
+-                  id={idPrefix + "-change-destination-modal"}
+-                  position="top" variant="small" isOpen onClose={() => setIsModalOpen(false)}
+-                >
+-                    <ModalHeader
+-                      title={_("Select destination")}
+-                    />
+-                    <ModalBody>
+-                        <LocalDisksSelect
+-                          dispatch={dispatch}
+-                          idPrefix={idPrefix}
+-                          isRescanningDisks={isRescanningDisks}
+-                          unappliedSelection={unappliedSelection}
+-                          onCritFail={onCritFail}
+-                          setUnappliedSelection={setUnappliedSelection}
+-                          setIsRescanningDisks={setIsRescanningDisks}
+-                        />
+-                    </ModalBody>
+-                    <ModalFooter>
+-                        {diskSelection.usableDisks.length > 0 && (
+-                            <>
+-                                <Button isAriaDisabled={isRescanningDisks} variant="primary" onClick={onSave}>
+-                                    {_("Select")}
+-                                </Button>
+-                                <Button isAriaDisabled={isRescanningDisks} variant="link" onClick={() => setIsModalOpen(false)}>
+-                                    {_("Cancel")}
+-                                </Button>
+-                            </>)}
+-                        {diskSelection.usableDisks.length === 0 && (
+-                            <Button variant="secondary" onClick={() => setIsModalOpen(false)}>
+-                                {_("Close")}
+-                            </Button>
+-                        )}
+-                    </ModalFooter>
+-                </Modal>
+-            )}
+-        </>
+-    );
+-};
+diff --git a/src/components/storage/installation-method/InstallationDestination.scss b/src/components/storage/installation-method/InstallationDestination.scss
+index f3c5c87..928a4d7 100644
+--- a/src/components/storage/installation-method/InstallationDestination.scss
++++ b/src/components/storage/installation-method/InstallationDestination.scss
+@@ -12,18 +12,30 @@
+   }
+ }
+ 
+-// Add some border to the disk selection menu
+-.anaconda-screen-method-disk-selection-stack {
++// Each drive is a card, and the picked one stands out
++.anaconda-screen-method-drives .pf-v6-c-form__group-control {
++  gap: var(--pf-t--global--spacer--sm);
++  max-inline-size: 40rem;
++}
++
++.anaconda-screen-method-drive {
++  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
+   border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
+-  border-radius: var(--pf-t--global--border--radius--small);
++  border-radius: var(--pf-t--global--border--radius--medium);
+ 
+-  .anaconda-screen-method-disk-selection-rescan {
+-    margin-top: var(--pf-t--global--spacer--md);
+-    margin-bottom: var(--pf-t--global--spacer--md);
+-    align-self: center;
++  &:has(input:checked) {
++    border-color: var(--pf-t--global--border--color--brand--default);
++    outline: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--brand--default);
+   }
++}
++
++.beside-windows {
++  max-inline-size: 40rem;
++  margin-block-start: var(--pf-t--global--spacer--md);
+ 
+-  .pf-v6-c-empty-state__body {
+-    margin-block-start: 0;
++  .beside-windows-sizes {
++    display: flex;
++    justify-content: space-between;
++    margin-block-end: var(--pf-t--global--spacer--sm);
+   }
+ }
+diff --git a/src/components/storage/installation-method/InstallationMethod.jsx b/src/components/storage/installation-method/InstallationMethod.jsx
+index 8f53f36..0a4eba0 100644
+--- a/src/components/storage/installation-method/InstallationMethod.jsx
++++ b/src/components/storage/installation-method/InstallationMethod.jsx
+@@ -2,8 +2,6 @@
+  * Copyright (C) 2022 Red Hat, Inc.
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+-import cockpit from "cockpit";
+-
+ import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
+ import { Form } from "@patternfly/react-core/dist/esm/components/Form/index.js";
+ import { HelperText, HelperTextItem } from "@patternfly/react-core/dist/esm/components/HelperText/index.js";
+@@ -27,11 +25,11 @@ import {
+ import { AnacondaWizardFooter } from "../../AnacondaWizardFooter.jsx";
+ import { createStorageValidationNotification } from "../Common.jsx";
+ import { scenarios } from "../scenarios/index.js";
++import { applyShrink } from "./BesideWindows.jsx";
+ import { InstallationDestination } from "./InstallationDestination.jsx";
+ import { InstallationScenario } from "./InstallationScenario.jsx";
+ import { ReclaimSpaceModal } from "./ReclaimSpaceModal.jsx";
+ 
+-const _ = cockpit.gettext;
+ const SCREEN_ID = "anaconda-screen-method";
+ 
+ export const InstallationMethod = ({
+@@ -44,6 +42,7 @@ export const InstallationMethod = ({
+ }) => {
+     const { setIsFormValid } = useContext(PageContext) ?? {};
+     const [isReclaimSpaceCheckboxChecked, setIsReclaimSpaceCheckboxChecked] = useState();
++    const [shrink, setShrink] = useState(null);
+     const [isDestinationValid, setIsDestinationValid] = useState(undefined);
+     const [isScenarioValid, setIsScenarioValid] = useState(false);
+ 
+@@ -54,8 +53,8 @@ export const InstallationMethod = ({
+ 
+     // Display custom footer
+     const getFooter = useMemo(() => (
+-        <CustomFooter isReclaimSpaceCheckboxChecked={isReclaimSpaceCheckboxChecked} />
+-    ), [isReclaimSpaceCheckboxChecked]);
++        <CustomFooter isReclaimSpaceCheckboxChecked={isReclaimSpaceCheckboxChecked} shrink={shrink} />
++    ), [isReclaimSpaceCheckboxChecked, shrink]);
+     useWizardFooter(getFooter);
+ 
+     return (
+@@ -72,7 +71,7 @@ export const InstallationMethod = ({
+               setIsDestinationValid={setIsDestinationValid}
+               onCritFail={onCritFail}
+             />
+-            <DialogsContext.Provider value={{ isReclaimSpaceCheckboxChecked, setIsReclaimSpaceCheckboxChecked }}>
++            <DialogsContext.Provider value={{ isReclaimSpaceCheckboxChecked, setIsReclaimSpaceCheckboxChecked, setShrink, shrink }}>
+                 <InstallationScenario
+                   dispatch={dispatch}
+                   idPrefix={idPrefix}
+@@ -85,7 +84,7 @@ export const InstallationMethod = ({
+     );
+ };
+ 
+-const CustomFooter = ({ isReclaimSpaceCheckboxChecked }) => {
++const CustomFooter = ({ isReclaimSpaceCheckboxChecked, shrink }) => {
+     const { setIsFormDisabled, setIsFormValid, setStepNotification } = useContext(PageContext) ?? {};
+     const [isReclaimSpaceModalOpen, setIsReclaimSpaceModalOpen] = useState(false);
+     const [isNextClicked, setIsNextClicked] = useState(false);
+@@ -93,7 +92,7 @@ const CustomFooter = ({ isReclaimSpaceCheckboxChecked }) => {
+     const [newPartitioning, setNewPartitioning] = useState(-1);
+     const [partitioningApplied, setPartitioningApplied] = useState(false);
+     const nextRef = useRef();
+-    const { partitioning, storageScenarioId } = useContext(StorageContext) ?? {};
++    const { diskSelection, partitioning, storageScenarioId } = useContext(StorageContext) ?? {};
+     const homeReuseOptions = useHomeReuseOptions();
+     /** Scenarios do not create or apply existing partitioning on this step. */
+     const SCENARIOS_WITHOUT_PARTITIONING_CREATION = ["mount-point-mapping", "use-configured-storage", "use-configured-storage-kickstart"];
+@@ -116,6 +115,14 @@ const CustomFooter = ({ isReclaimSpaceCheckboxChecked }) => {
+                 method: "AUTOMATIC",
+                 storageScenarioId,
+             });
++            if (storageScenarioId === "use-free-space" && shrink && shrink.disk === diskSelection.selectedDisks[0]) {
++                try {
++                    await applyShrink({ partitioning: part, shrink });
++                } catch (ex) {
++                    setStepNotification({ message: ex.message || String(ex), step: SCREEN_ID });
++                    return;
++                }
++            }
+             setNewPartitioning(part);
+ 
+             const scenarioSupportsReclaimSpace = scenarios.find(sc => sc.id === storageScenarioId)?.canReclaimSpace;
+@@ -195,7 +202,7 @@ const InstallationMethodFooterHelper = () => {
+         <HelperText id="next-helper-text">
+             <HelperTextItem
+               variant="indeterminate">
+-                {_("To continue, select the devices to install to.")}
++                Pick a drive and how to install to continue.
+             </HelperTextItem>
+         </HelperText>
+     );
+diff --git a/src/components/storage/installation-method/InstallationScenario.jsx b/src/components/storage/installation-method/InstallationScenario.jsx
+index d19f53a..73a9ed8 100644
+--- a/src/components/storage/installation-method/InstallationScenario.jsx
++++ b/src/components/storage/installation-method/InstallationScenario.jsx
+@@ -3,9 +3,7 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+-import React, { useContext, useEffect, useMemo } from "react";
++import React, { useContext, useEffect, useMemo, useRef } from "react";
+ import { Button } from "@patternfly/react-core/dist/esm/components/Button/index.js";
+ import { FormGroup, FormSection } from "@patternfly/react-core/dist/esm/components/Form/index.js";
+ import { Radio } from "@patternfly/react-core/dist/esm/components/Radio/index.js";
+@@ -22,17 +20,17 @@ import { PageContext, StorageContext } from "../../../contexts/Common.jsx";
+ import {
+     useLaunchStorageEditor,
+     useOriginalDevices,
++    useOriginalExistingSystems,
+ } from "../../../hooks/Storage.jsx";
+ 
+ import { scenarios, useScenariosAvailability } from "../scenarios/index.js";
+ import { USE_CONFIGURED_STORAGE_SCENARIO_IDS } from "../scenarios/use-configured-storage/index.js";
+ import { StorageReview } from "../StorageReview.jsx";
++import { getDiskContents } from "./BesideWindows.jsx";
+ import { EncryptedDevices } from "./EncryptedDevices.jsx";
+ 
+ import "./InstallationScenario.scss";
+ 
+-const _ = cockpit.gettext;
+-
+ export const useScenario = () => {
+     const { storageScenarioId } = useContext(StorageContext);
+     return useMemo(
+@@ -46,7 +44,14 @@ const InstallationScenarioSelector = ({
+     idPrefix,
+ }) => {
+     const { isFormDisabled } = useContext(PageContext) ?? {};
+-    const { appliedPartitioning, storageScenarioId } = useContext(StorageContext);
++    const { appliedPartitioning, diskSelection, storageScenarioId } = useContext(StorageContext);
++    const devices = useOriginalDevices();
++    const existingSystems = useOriginalExistingSystems();
++    const drive = diskSelection.selectedDisks[0];
++    const isDriveEmpty = !!drive && getDiskContents(drive, devices, existingSystems) === "";
++    // The drive for which the person themselves clicked on an option.
++    const clickedFor = useRef();
++    useEffect(() => { clickedFor.current = undefined }, [drive]);
+     const scenarioAvailability = useScenariosAvailability();
+     const scenarioAvailabilityLoading = scenarioAvailability === undefined;
+ 
+@@ -63,28 +68,35 @@ const InstallationScenarioSelector = ({
+             return;
+         }
+ 
+-        if (storageScenarioId && !scenarioAvailability[storageScenarioId].hidden && scenarioAvailability[storageScenarioId].available) {
++        // Erasing is only ever picked by a click, for the drive that shows, or on an empty drive.
++        const mayErase = isDriveEmpty || clickedFor.current === drive;
++
++        if ((storageScenarioId !== "erase-all" || mayErase) &&
++            storageScenarioId && !scenarioAvailability[storageScenarioId].hidden && scenarioAvailability[storageScenarioId].available) {
+             selectedScenarioId = storageScenarioId;
+         } else {
+             selectedScenarioId = scenarios.find(scenario => (
++                (scenario.id !== "erase-all" || isDriveEmpty) &&
+                 scenarioAvailability[scenario.id].available &&
+                 !scenarioAvailability[scenario.id].hidden
+             ))?.id;
+         }
+ 
+-        if (selectedScenarioId) {
+-            dispatch(setStorageScenarioAction(selectedScenarioId));
++        if ((selectedScenarioId || "") !== (storageScenarioId || "")) {
++            dispatch(setStorageScenarioAction(selectedScenarioId || ""));
+         }
+-    }, [appliedPartitioning, dispatch, scenarioAvailability, scenarioAvailabilityLoading, storageScenarioId]);
++    }, [appliedPartitioning, dispatch, drive, isDriveEmpty, scenarioAvailability, scenarioAvailabilityLoading, storageScenarioId]);
+ 
+     const onScenarioToggled = (scenarioId) => {
++        clickedFor.current = drive;
+         dispatch(setStorageScenarioAction(scenarioId));
+     };
+ 
+     if (scenarioAvailabilityLoading) {
+-        return null;
++        return <p id={idPrefix + "-scenario-loading"}>Looking at this drive...</p>;
+     }
+ 
++    const isUnused = scenario => scenario.id === "erase-all" && isDriveEmpty;
+     const scenarioItems = scenarios.filter(scenario => !scenarioAvailability[scenario.id].hidden).map(scenario => (
+         <Radio
+           className={idPrefix + "-scenario"}
+@@ -92,11 +104,11 @@ const InstallationScenarioSelector = ({
+           id={idPrefix + "-scenario-" + scenario.id}
+           value={scenario.id}
+           name={idPrefix + "-scenario"}
+-          label={scenario.getLabel()}
++          label={isUnused(scenario) ? "Use the whole drive" : scenario.getLabel()}
+           isDisabled={!scenarioAvailability[scenario.id].available || isFormDisabled}
+           isChecked={storageScenarioId === scenario.id}
+           onChange={() => onScenarioToggled(scenario.id)}
+-          description={scenario.getDetail()}
++          description={isUnused(scenario) ? "The drive is empty, so nothing gets lost." : scenario.getDetail()}
+           body={
+               <>
+                   {scenarioAvailability[scenario.id].reason &&
+@@ -123,7 +135,7 @@ const ModifyStorageButton = ({ setShowStorage }) => {
+           isInline
+           onClick={launchStorageEditor}
+         >
+-            {_("If none of the options above apply, use the storage editor to create a custom partitioning before proceeding.")}
++            Advanced: divide the drive yourself
+         </Button>
+     );
+ };
+@@ -151,16 +163,16 @@ export const InstallationScenario = ({
+     const showEncryptedUnlock = lockedEncryptedDevices?.length > 0;
+ 
+     useEffect(() => {
+-        setIsScenarioValid(!!storageScenarioId);
+-    }, [storageScenarioId, setIsScenarioValid]);
++        setIsScenarioValid(!!scenarioAvailability?.[storageScenarioId]?.available);
++    }, [scenarioAvailability, storageScenarioId, setIsScenarioValid]);
+ 
+-    if (noScenariosAvailable && !showEncryptedUnlock) {
++    if (diskSelection.selectedDisks.length === 0 || (noScenariosAvailable && !showEncryptedUnlock)) {
+         return null;
+     }
+ 
+     return (
+         <FormSection
+-          title={<Title headingLevel={headingLevel}>{_("How would you like to install?")}</Title>}
++          title={<Title headingLevel={headingLevel}>How should it be installed?</Title>}
+         >
+             <FormGroup className={idPrefix + "-scenario-group"} isStack data-scenario={storageScenarioId}>
+                 {showEncryptedUnlock &&
+diff --git a/src/components/storage/installation-method/index.js b/src/components/storage/installation-method/index.js
+index c96d59f..66730c1 100644
+--- a/src/components/storage/installation-method/index.js
++++ b/src/components/storage/installation-method/index.js
+@@ -3,16 +3,12 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+ import { usePartitioningReset } from "../../../hooks/Storage.jsx";
+ 
+ import { InstallationMethod } from "./InstallationMethod.jsx";
+ import { StorageInstallationReviewSummary } from "./StorageInstallationReviewSummary.jsx";
+ import { StorageScenarioReviewDescription } from "./StorageScenarioReviewDescription.jsx";
+ 
+-const _ = cockpit.gettext;
+-
+ export { StorageInstallationReviewSummary, StorageScenarioReviewDescription };
+ 
+ export class Page {
+@@ -21,7 +17,7 @@ export class Page {
+     constructor () {
+         this.component = InstallationMethod;
+         this.id = "anaconda-screen-method";
+-        this.label = _("Installation method");
++        this.label = "Drive";
+         /* Reset partitioning on page load to prevent stacking planned changes */
+         this.usePageInit = usePartitioningReset;
+     }
+diff --git a/src/components/storage/scenarios/erase-all/index.js b/src/components/storage/scenarios/erase-all/index.js
+index 8ba0a86..76e745b 100644
+--- a/src/components/storage/scenarios/erase-all/index.js
++++ b/src/components/storage/scenarios/erase-all/index.js
+@@ -3,12 +3,8 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+ import { useAvailabilityEraseAll } from "./EraseAll.jsx";
+ 
+-const _ = cockpit.gettext;
+-
+ /**
+  * @description Completely erases all data on the selected disks and
+  * automatically creates a new partition layout.
+@@ -17,9 +13,9 @@ const _ = cockpit.gettext;
+ export const scenario = {
+     buttonVariant: "danger",
+     getAvailability: useAvailabilityEraseAll,
+-    getButtonLabel: () => _("Erase data and install"),
+-    getDetail: () => _("Remove all partitions on the selected devices, including existing operating systems."),
+-    getLabel: () => _("Use entire disk"),
++    getButtonLabel: () => "Erase and install",
++    getDetail: () => "LyfeOS gets the whole drive. Everything on it is deleted for good.",
++    getLabel: () => "Erase the whole drive",
+     id: "erase-all",
+     // CLEAR_PARTITIONS_ALL = 1
+     initializationMode: 1,
+diff --git a/src/components/storage/scenarios/mount-point-mapping/MountPointMapping.jsx b/src/components/storage/scenarios/mount-point-mapping/MountPointMapping.jsx
+index 00a3542..f792acd 100644
+--- a/src/components/storage/scenarios/mount-point-mapping/MountPointMapping.jsx
++++ b/src/components/storage/scenarios/mount-point-mapping/MountPointMapping.jsx
+@@ -37,7 +37,8 @@ export const useAvailabilityMountPointMapping = () => {
+ 
+         const availability = new AvailabilityState();
+ 
+-        availability.hidden = false;
++        // For experts, who have "divide the drive yourself".
++        availability.hidden = true;
+         availability.available = !!selectedDisks.length;
+ 
+         const missingNMParts = getMissingNonmountablePartitions(usablePartitions, mountPointConstraints);
+diff --git a/src/components/storage/scenarios/use-free-space/UseFreeSpace.jsx b/src/components/storage/scenarios/use-free-space/UseFreeSpace.jsx
+index 070d352..686fb12 100644
+--- a/src/components/storage/scenarios/use-free-space/UseFreeSpace.jsx
++++ b/src/components/storage/scenarios/use-free-space/UseFreeSpace.jsx
+@@ -18,10 +18,13 @@ import {
+ import {
+     useDiskFreeSpace,
+     useDiskTotalSpace,
+-    usePlannedExistingSystems,
++    useOriginalDevices,
++    useOriginalExistingSystems,
+     useRequiredSize,
+ } from "../../../../hooks/Storage.jsx";
+ 
++import { BesideWindows, getDiskContents, useRoomBesideWindows } from "../../installation-method/BesideWindows.jsx";
++
+ const _ = cockpit.gettext;
+ 
+ export const useAvailabilityUseFreeSpace = (args) => {
+@@ -33,9 +36,11 @@ export const useAvailabilityUseFreeSpace = (args) => {
+     const diskFreeSpace = useDiskFreeSpace();
+     const diskTotalSpace = useDiskTotalSpace();
+     const requiredSize = useRequiredSize();
++    const room = useRoomBesideWindows();
+ 
+     useEffect(() => {
+-        if ([diskFreeSpace, diskTotalSpace, requiredSize].some((value) => value === undefined)) {
++        if ([diskFreeSpace, diskTotalSpace, requiredSize, room].some((value) => value === undefined) && selectedDisks.length) {
++            setScenarioAvailability(undefined);
+             return;
+         }
+ 
+@@ -47,12 +52,17 @@ export const useAvailabilityUseFreeSpace = (args) => {
+         if (diskFreeSpace > 0 && diskTotalSpace > 0) {
+             availability.hidden = diskFreeSpace === diskTotalSpace;
+         }
+-        if (diskFreeSpace < requiredSize) {
+-            availability.reason = _("Not enough free space on the selected disks.");
+-            availability.hint = cockpit.format(
+-                _("To use this option, resize or remove existing partitions to free up at least $0."),
+-                cockpit.format_bytes(requiredSize)
+-            );
++        availability.room = room;
++        if (["busy", "full", "locked"].includes(room?.kind)) {
++            const size = cockpit.format_bytes(requiredSize);
++            availability.available = false;
++            availability.hint = {
++                busy: "Windows was not shut down fully. Start Windows, hold Shift while you click Shut down, then start this stick again.",
++                full: cockpit.format("Windows has too little free space. Free up at least $0 in Windows, then start this stick again.", size),
++                locked: cockpit.format("BitLocker locks this drive. In Windows, open Disk Management, right-click C:, choose Shrink Volume and take off at least $0. Then start this stick again.", size),
++            }[room.kind];
++        } else if (room?.kind !== "shrink" && diskFreeSpace < requiredSize) {
++            availability.hint = "There is no free space on this drive. The next step lets you choose what to delete or make smaller.";
+             if (allowReclaim) {
+                 availability.enforceAction = true;
+             } else {
+@@ -60,16 +70,24 @@ export const useAvailabilityUseFreeSpace = (args) => {
+             }
+         }
+         setScenarioAvailability(availability);
+-    }, [allowReclaim, diskFreeSpace, diskTotalSpace, requiredSize, selectedDisks]);
++    }, [allowReclaim, diskFreeSpace, diskTotalSpace, requiredSize, room, selectedDisks]);
+ 
+     return scenarioAvailability;
+ };
+ 
+-export const ReclaimSpace = ({ availability }) => {
++export const ReclaimSpace = ({ availability }) => (
++    <>
++        <BesideWindows availability={availability} />
++        {availability?.enforceAction && <ReclaimOther availability={availability} />}
++    </>
++);
++
++const ReclaimOther = ({ availability }) => {
+     const { isReclaimSpaceCheckboxChecked, setIsReclaimSpaceCheckboxChecked } = useContext(DialogsContext);
+ 
+     useEffect(() => {
+         setIsReclaimSpaceCheckboxChecked(availability?.enforceAction);
++        return () => setIsReclaimSpaceCheckboxChecked(false);
+     }, [availability?.enforceAction, setIsReclaimSpaceCheckboxChecked]);
+ 
+     return (
+@@ -77,23 +95,22 @@ export const ReclaimSpace = ({ availability }) => {
+           id="reclaim-space-checkbox"
+           isChecked={isReclaimSpaceCheckboxChecked}
+           isDisabled={availability?.enforceAction}
+-          label={!availability?.enforceAction ? _("Reclaim additional space") : _("Reclaim space (required)")}
++          label={!availability?.enforceAction ? _("Reclaim additional space") : "Choose what to delete or make smaller"}
+           name="reclaim-space"
+           onChange={(_, value) => setIsReclaimSpaceCheckboxChecked(value)}
+         />
+     );
+ };
+ 
+-const LabelUserFreeSpace = ({ isReview }) => {
+-    const existingSystems = usePlannedExistingSystems();
+-
+-    if (isReview && existingSystems?.length) {
+-        return cockpit.format(_("Share disk with other operating systems: $0"), existingSystems?.map((system) => system["os-name"].v).join(", "));
+-    }
++const LabelUserFreeSpace = () => {
++    const { diskSelection } = useContext(StorageContext);
++    const devices = useOriginalDevices();
++    const existingSystems = useOriginalExistingSystems();
++    const name = getDiskContents(diskSelection.selectedDisks[0], devices, existingSystems);
+ 
+-    return _("Share disk with other operating systems");
++    return cockpit.format("Install beside $0", name === "files" ? "what is there" : name);
+ };
+ 
+-export const getLabelUseFreeSpace = (isReview) => {
+-    return <LabelUserFreeSpace isReview={isReview} />;
++export const getLabelUseFreeSpace = () => {
++    return <LabelUserFreeSpace />;
+ };
+diff --git a/src/components/storage/scenarios/use-free-space/index.js b/src/components/storage/scenarios/use-free-space/index.js
+index 5340caf..3ec454b 100644
+--- a/src/components/storage/scenarios/use-free-space/index.js
++++ b/src/components/storage/scenarios/use-free-space/index.js
+@@ -25,8 +25,8 @@ export const scenario = {
+     docsLabel: "Use free space",
+     getAvailability: useAvailabilityUseFreeSpace,
+     getButtonLabel: () => _("Install"),
+-    getDetail: () => _("Keep current disk layout and use available space, to dual-boot with another OS."),
+-    getLabel: params => getLabelUseFreeSpace(params?.isReview),
++    getDetail: () => "Everything on the drive stays. You pick what to start each time the PC starts.",
++    getLabel: () => getLabelUseFreeSpace(),
+     id: "use-free-space",
+     // CLEAR_PARTITIONS_NONE = 0
+     initializationMode: 0,
+diff --git a/src/components/storage/storage-configuration/DiskEncryption.jsx b/src/components/storage/storage-configuration/DiskEncryption.jsx
+index a193a04..07df630 100644
+--- a/src/components/storage/storage-configuration/DiskEncryption.jsx
++++ b/src/components/storage/storage-configuration/DiskEncryption.jsx
+@@ -103,11 +103,11 @@ export const DiskEncryption = ({ dispatch }) => {
+     return (
+         <Form onSubmit={e => { e.preventDefault(); return false }}>
+             <FormSection
+-              title={<Title headingLevel="h3">{_("Encryption")}</Title>}
++              title={<Title headingLevel="h3">Lock the drive with a password?</Title>}
+             >
+                 <Content>
+                     <Content component={ContentVariants.p}>
+-                        {_("Secure your data using disk-based encryption. Only applies to new partitions")}
++                        Optional. The PC then asks for a password each time it starts, so nobody can read your files if the drive is stolen. Without that password the files are lost, for you too.
+                     </Content>
+                 </Content>
+                 {encryptedDevicesCheckbox(luks.encrypted ? encryptionContent : null)}
+diff --git a/src/components/storage/storage-configuration/index.js b/src/components/storage/storage-configuration/index.js
+index 3c2b748..b1c9711 100644
+--- a/src/components/storage/storage-configuration/index.js
++++ b/src/components/storage/storage-configuration/index.js
+@@ -3,23 +3,19 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+ import { usePartitioningReset } from "../../../hooks/Storage.jsx";
+ 
+ import { USE_CONFIGURED_STORAGE_SCENARIO_IDS } from "../scenarios/use-configured-storage/index.js";
+ import { StorageConfiguration } from "./StorageConfiguration.jsx";
+ 
+-const _ = cockpit.gettext;
+-
+ export class Page {
+     _description = "Automatic partitioning configuration, disk encryption, and storage options.";
+ 
+     constructor ({ storageScenarioId }) {
+         this.component = StorageConfiguration;
+         this.id = "anaconda-screen-storage-configuration";
+-        this.label = _("Storage configuration");
+-        this.title = _("Storage configuration");
++        this.label = "Encryption";
++        this.title = "Encryption";
+         this.isHiddenForScenarios = ["mount-point-mapping", "home-reuse", ...USE_CONFIGURED_STORAGE_SCENARIO_IDS];
+         this.isHidden = this.isHiddenForScenarios.includes(storageScenarioId);
+         /* Reset partitioning on page load to prevent stacking planned changes */
+diff --git a/src/hooks/Storage.jsx b/src/hooks/Storage.jsx
+index 017b0d4..f027c4d 100644
+--- a/src/hooks/Storage.jsx
++++ b/src/hooks/Storage.jsx
+@@ -40,6 +40,10 @@ import { PageContext, StorageContext, StorageDefaultsContext, TargetSystemRootCo
+ 
+ import { scenarios } from "../components/storage/scenarios/index.js";
+ 
++/* The payload doesn't say how big it is. The system takes about 16 GB, an update
++ * keeps a second copy, and apps need room too. */
++const SMALLEST_LYFEOS = 40 * 1000 ** 3;
++
+ export const useDiskTotalSpace = () => {
+     const [diskTotalSpace, setDiskTotalSpace] = useState();
+ 
+@@ -149,7 +153,7 @@ export const useRequiredSize = () => {
+             const requiredSpace = await getRequiredSpace();
+             const requiredSize = await getRequiredDeviceSize({ requiredSpace });
+ 
+-            setRequiredSize(requiredSize);
++            setRequiredSize(Math.max(requiredSize, SMALLEST_LYFEOS));
+         };
+         update();
+     }, []);

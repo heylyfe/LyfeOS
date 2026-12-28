@@ -1,19 +1,32 @@
 #!/usr/bin/bash
 # Installs LyfeOS from the ISO onto a virtual PC with Secure Boot on, starts it,
-# and checks it. Needs root, KVM, qemu, OVMF and socat.
-#   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs
+# and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
+# mtools and dosfstools.
+#   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
+# Without the last word LyfeOS gets an empty drive. With it, the drive looks like
+# Windows made it, and everything on it has to be the same afterwards.
 set -euo pipefail
 
 iso=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
+mode=${3:-empty-drive}
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 password=(l y f e o s 1 2 3)
 qemu=
 trap '[ -z "$qemu" ] || kill "$qemu" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
-truncate -s 64G "$work/disk.img"
+other=()
+if [ "$mode" = beside-windows ]; then
+  "$(dirname "$(realpath "$0")")/test-windows-drive.sh" make "$work/disk.img" "$iso"
+  # A second drive, too small for LyfeOS.
+  truncate -s 8G "$work/other.img"
+  mkfs.ext4 -q "$work/other.img"
+  other=(-drive "if=none,id=other,format=raw,cache=unsafe,file=$work/other.img" -device virtio-blk-pci,drive=other)
+else
+  truncate -s 64G "$work/disk.img"
+fi
 
 # start NAME SCRIPT [qemu options]: runs SCRIPT inside the virtual PC, as root,
 # through systemd credentials, so the ISO and the disk stay as they are.
@@ -38,7 +51,7 @@ UNIT
     -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
     -drive if=pflash,format=raw,file="$work/vars.fd" \
     -drive if=none,id=disk,format=raw,cache=unsafe,discard=unmap,file="$work/disk.img" \
-    -device virtio-blk-pci,drive=disk,bootindex=2 \
+    -device virtio-blk-pci,drive=disk,bootindex=2 "${other[@]}" \
     -smbios type=11,path="$work/test.sh" \
     -smbios type=11,path="$work/systemd.extra-unit.lyfeos-test.service" \
     -smbios type=11,path="$work/systemd.unit-dropin.graphical.target~test" \
@@ -116,7 +129,12 @@ grep -a "SecureBoot enabled" "$log"
 echo "== Someone clicks through the installer"
 picture 1-language
 next; picture 1-time
-next; picture 1-drive
+next
+if [ "$mode" = beside-windows ]; then
+  picture 1-drives
+  click 594 168; sleep 15        # The first drive
+fi
+picture 1-drive
 next; picture 1-encryption
 next
 # A click on nothing, then Tab: the tick, the full name, the user name (filled
@@ -127,6 +145,9 @@ press tab "${password[@]}" tab tab "${password[@]}"; sleep 3
 picture 1-account
 next; sleep 5
 picture 1-review
+if [ "$mode" = beside-windows ]; then
+  click 280 712; sleep 2; picture 1-agreed
+fi
 next
 wait_for TEST-INSTALLING 5
 sleep 30
@@ -147,6 +168,8 @@ echo "$PRETTY_NAME, $(uname -r)"
 mokutil --sb-state
 bootc status
 findmnt -t btrfs
+lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
+cat /boot/grub2/custom.cfg 2>/dev/null
 systemctl --failed --no-pager
 free -m
 bootc status --json | jq -e '.status.booted.image.image.image == "ghcr.io/heylyfe/lyfeos-linux:stable"' &&
@@ -174,4 +197,22 @@ wait_for TEST-DESKTOP 4
 sleep 45
 picture 6-desktop
 grep -a "SecureBoot enabled" "$log"
+
+if [ "$mode" = beside-windows ]; then
+  echo "== Windows is in the start menu, and starts"
+  grep -a "menuentry 'Windows'" "$log"
+  monitor system_powerdown
+  for _ in {1..60}; do kill -0 $qemu 2>/dev/null || break; sleep 2; done
+  kill $qemu 2>/dev/null || true
+  wait $qemu || true
+  start windows "$work/check.sh"
+  for _ in {1..60}; do grep -aq "GRUB version" "$log" && break; sleep 0.5; done
+  picture 7-start-menu
+  press end ret
+  wait_for FAKE-WINDOWS-STARTED 3
+  picture 8-windows
+  kill $qemu; wait $qemu || true
+  echo "== Every file of Windows is the same"
+  "$(dirname "$(realpath "$0")")/test-windows-drive.sh" check "$work/disk.img"
+fi
 echo "== All of it worked"
