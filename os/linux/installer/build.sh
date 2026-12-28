@@ -17,7 +17,7 @@ depmod "$kernel"
 # name. Put ours back.
 cp /usr/lib/os-release /etc/system-release /tmp/
 dnf -y install --allowerasing \
-  anaconda-live libblockdev-btrfs livesys-scripts dracut-live grub2-efi-x64-cdboot
+  anaconda-live anaconda-install-env-deps livesys-scripts dracut-live grub2-efi-x64-cdboot
 dnf clean all
 cat /tmp/os-release > /usr/lib/os-release
 cat /tmp/system-release > /etc/system-release
