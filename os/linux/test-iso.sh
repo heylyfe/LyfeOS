@@ -94,7 +94,8 @@ clearpart --all --initlabel --disklabel=gpt
 autopart --type=btrfs
 KS
 } > /tmp/test.ks
-anaconda --liveinst --cmdline --noninteractive --kickstart=/tmp/test.ks < /dev/null
+# A person starts it from the desktop, which has a session bus.
+HOME=/root dbus-run-session -- anaconda --liveinst --cmdline --noninteractive --kickstart=/tmp/test.ks < /dev/null
 code=$?
 if [ $code != 0 ]; then tail -n 150 /tmp/anaconda.log /tmp/program.log; echo TEST-FAILED $code; exit; fi
 echo TEST-INSTALLED
