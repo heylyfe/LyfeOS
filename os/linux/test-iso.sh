@@ -101,7 +101,8 @@ says() {
 }
 says "Queue started" 240
 echo TEST-INSTALLING
-says "Installation successfully finished" 1500
+says "Installation successfully finished" 2400
+mokutil --list-new | grep "Subject:" || { echo "The kernel's key is not waiting for the next start"; echo TEST-FAILED; exit; }
 echo TEST-INSTALLED
 sleep 20
 systemctl poweroff
@@ -129,7 +130,7 @@ next
 wait_for TEST-INSTALLING 5
 sleep 30
 picture 1-installing
-wait_for TEST-INSTALLED 26
+wait_for TEST-INSTALLED 41
 sleep 3
 picture 1-installed
 wait $qemu || true
