@@ -1,0 +1,4 @@
+# What runs from the USB stick: LyfeOS itself, plus Fedora's installer.
+FROM ghcr.io/heylyfe/lyfeos-linux:stable
+
+RUN --mount=type=bind,source=.,target=/ctx bash /ctx/build.sh

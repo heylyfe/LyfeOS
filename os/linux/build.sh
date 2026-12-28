@@ -1,0 +1,49 @@
+#!/usr/bin/bash
+# Runs once, as root, inside the image build. /ctx is this folder.
+set -euo pipefail
+
+image=ghcr.io/heylyfe/lyfeos-linux
+site=https://github.com/heylyfe/LyfeOS
+
+# The name. ID stays "bazzite", because Fedora's boot scripts and other
+# programs look it up to know which system they are on.
+sed -i \
+  -e 's|^NAME=.*|NAME="LyfeOS"|' \
+  -e 's|^PRETTY_NAME=.*|PRETTY_NAME="LyfeOS"|' \
+  -e 's|^BOOTLOADER_NAME="Bazzite|BOOTLOADER_NAME="LyfeOS|' \
+  -e 's|^DEFAULT_HOSTNAME=.*|DEFAULT_HOSTNAME="lyfeos"|' \
+  -e "s|^\(HOME\|DOCUMENTATION\|SUPPORT\)_URL=.*|\1_URL=\"$site\"|" \
+  -e "s|^BUG_REPORT_URL=.*|BUG_REPORT_URL=\"$site/issues\"|" \
+  /usr/lib/os-release
+sed -i -e 's|^Name=.*|Name=LyfeOS|' -e "s|^Website=.*|Website=$site|" /etc/xdg/kcm-about-distrorc
+
+sed -i "s|^Bazzite |LyfeOS |" /etc/system-release
+
+# Where this system came from. "image-name" stays: Bazzite's scripts compare it.
+info=/usr/share/ublue-os/image-info.json
+jq --arg ref "docker://$image" '."image-vendor" = "heylyfe" | ."image-ref" = $ref' $info > /tmp/info
+cat /tmp/info > $info
+rm /tmp/info
+
+# Nothing opens by itself at the first sign-in. Steam and the Bazzite Portal
+# stay in the menu.
+rm /etc/skel/.config/autostart/{steam,bazzite-portal}.desktop /etc/xdg/autostart/bazzite-announcement.desktop
+
+# The look: look/files goes over /, then the pictures that look/make-art.sh
+# made before this build, then look/build.sh runs.
+for folder in files made; do
+  if [ -d /ctx/look/$folder ]; then cp -r --no-preserve=ownership /ctx/look/$folder/. /; fi
+done
+if [ -f /ctx/look/build.sh ]; then bash /ctx/look/build.sh; fi
+
+if [ -f /usr/share/pixmaps/lyfeos.svg ]; then
+  sed -i 's|^LogoPath=.*|LogoPath=/usr/share/pixmaps/lyfeos.svg|' /etc/xdg/kcm-about-distrorc
+fi
+
+# Stop the build if Bazzite renamed something this script counts on.
+. /usr/lib/os-release
+[ "$NAME $PRETTY_NAME $DEFAULT_HOSTNAME" = "LyfeOS LyfeOS lyfeos" ]
+[[ $BOOTLOADER_NAME == LyfeOS* ]]
+grep -qx Name=LyfeOS /etc/xdg/kcm-about-distrorc
+grep -q "^LyfeOS release " /etc/system-release
+jq -e --arg ref "docker://$image" '."image-ref" == $ref and ."image-name" == "bazzite"' $info > /dev/null

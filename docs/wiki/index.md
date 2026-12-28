@@ -26,6 +26,7 @@ Seeded at commit `d763fa2` on `main`. Re-checked against `vibe/main` at `b9d5e7a
 - [Decision 0009: Session, the per-user system layer](decisions/0009-session.md): how the apps are connected, and why it is not a service.
 - [Decision 0010: LyfeOS as an OS is a changed Windows stick](decisions/0010-os-stick.md): what the stick changes and keeps.
 - [Decision 0011: Calendar from the taskbar clock](decisions/0011-taskbar-clock.md): the one exception to "no injection".
+- [Decision 0012: LyfeOS for Linux is built on Bazzite](decisions/0012-linux-bazzite.md): what the Linux system is and where it is made.
 - [Architecture (proposed)](entities/architecture.md), [ASCII and startup](entities/ascii-and-startup.md), [storage and caps](entities/storage-and-caps.md).
 - [Upstream candidates](research/upstream-candidates.md): research status of candidate projects. Research is not approval.
 - [Repo documents map](relationships/repo-docs-map.md): how the owner documents relate to each other.

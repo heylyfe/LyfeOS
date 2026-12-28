@@ -1,0 +1,75 @@
+name: Linux image
+
+on:
+  pull_request:
+    paths:
+      - "os/linux/**"
+      - ".github/workflows/linux-image.yml"
+  push:
+    branches: [vibe/main]
+    paths:
+      - "os/linux/**"
+      - ".github/workflows/linux-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  LYFEOS_WORK: /var/tmp/lyfeos-iso
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Make room and get the tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift
+          sudo docker image prune --all --force > /dev/null
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            podman squashfs-tools xorriso mtools dosfstools qemu-system-x86 ovmf socat netpbm
+          df -h / /mnt
+      - name: Draw the pictures
+        run: if [ -f os/linux/look/make-art.sh ]; then bash os/linux/look/make-art.sh; fi
+      - name: Build the image and the ISO
+        run: |
+          mkdir -p out
+          # A quick, larger ISO is enough for a test.
+          sudo env LYFEOS_WORK=$LYFEOS_WORK LYFEOS_ZSTD=${{ github.event_name == 'pull_request' && 6 || 15 }} \
+            os/linux/make-iso.sh out/LyfeOS.iso
+          df -h /
+      - name: Install it on a virtual PC and start it
+        run: sudo os/linux/test-iso.sh out/LyfeOS.iso out/test
+      - name: Keep the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test
+          path: out/test
+      - name: Keep the ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: LyfeOS-iso
+          path: |
+            out/LyfeOS.iso
+            out/LyfeOS.iso.sha256
+          compression-level: 0
+          retention-days: 14
+      # Installed PCs update from here. Only what is merged gets here, tested.
+      - name: Publish the image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/vibe/main'
+        run: |
+          echo "$TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          sudo podman --root "$LYFEOS_WORK/store" push ghcr.io/heylyfe/lyfeos-linux:stable
+        env:
+          TOKEN: ${{ github.token }}
