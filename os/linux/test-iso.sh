@@ -101,7 +101,8 @@ says() {
 }
 says "Queue started" 240
 echo TEST-INSTALLING
-says "Installation successfully finished" 2400
+# GitHub's machines need between 11 and more than 40 minutes for this.
+says "Installation successfully finished" 4200
 mokutil --list-new | grep "Subject:" || { echo "The kernel's key is not waiting for the next start"; echo TEST-FAILED; exit; }
 echo TEST-INSTALLED
 sleep 20
@@ -130,7 +131,7 @@ next
 wait_for TEST-INSTALLING 5
 sleep 30
 picture 1-installing
-wait_for TEST-INSTALLED 41
+wait_for TEST-INSTALLED 71
 sleep 3
 picture 1-installed
 wait $qemu || true

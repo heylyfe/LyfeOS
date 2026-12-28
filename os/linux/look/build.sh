@@ -17,6 +17,7 @@ cmake -S "$here/windows" -B "$work" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_P
 cmake --build "$work"
 cmake --install "$work"
 comm -13 "$before" "$after" | xargs -r dnf5 -y remove --no-autoremove
+rm -rf /var/cache/libdnf5
 rm -rf "$work" "$before" "$after"
 test -f /usr/lib64/qt6/plugins/org.kde.kdecoration3/org.lyfeos.windows.so
 
