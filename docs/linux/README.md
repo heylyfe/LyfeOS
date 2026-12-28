@@ -38,7 +38,7 @@ Decisions, and why:
 
 Installed PCs look for updates at `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills it only after a merge into `vibe/main`, and only when the virtual PC test passed.
 
-GitHub makes that package private at first. Until the owner makes it public, installed PCs keep working but get no updates: [Packages](https://github.com/heylyfe?tab=packages) > `lyfeos-linux` > Package settings > Change visibility > Public.
+That image is public, like this repository: anyone can download it, and installed PCs need no account to update.
 
 ## Limits
 
@@ -46,4 +46,4 @@ GitHub makes that package private at first. Until the owner makes it public, ins
 - Bazzite's fixes arrive only when our image is built again, which is on a merge or by hand (Actions > Linux image > Run workflow builds a stick, but does not publish). A daily build needs the workflow on `main`.
 - Our image has no signature of its own yet; PCs trust the download from GitHub.
 - UEFI PCs only (nearly every PC since 2012).
-- Before giving it to other people: read Fedora's and Bazzite's rules about their names.
+- Before telling other people about it: read Fedora's and Bazzite's rules about their names.
