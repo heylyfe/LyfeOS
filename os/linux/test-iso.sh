@@ -77,7 +77,7 @@ click() {
     done
   } | socat - "unix-connect:$work/qmp" > /dev/null
 }
-next() { click 407 757; sleep 6; }
+next() { click 456 754; sleep 6; }
 press() { for key in "$@"; do monitor "sendkey $key"; sleep 1; done; }
 
 # wait_for TEXT MINUTES: until the virtual PC says TEXT.
@@ -133,25 +133,25 @@ grep -a "SecureBoot enabled" "$log"
 
 echo "== Someone clicks through the installer"
 picture 1-language
-next; picture 1-time
+click 365 754; sleep 6; picture 1-time      # No Back here, so Next is further left
 next
 if [ "$mode" = beside-windows ]; then
   picture 1-drives
-  click 594 168; sleep 15        # The first drive
+  click 594 140; sleep 15        # The first drive
 fi
 picture 1-drive
 next; picture 1-encryption
 next
-# A click on nothing, then Tab: the tick, the full name, the user name (filled
-# in by itself), the password, the eye, the password again.
+# A click on nothing, then Tab: the full name, the user name (filled in by
+# itself), the password, the eye, the password again.
 click 900 107
-press tab tab t e s t tab; sleep 3
+press tab t e s t tab; sleep 3
 press tab "${password[@]}" tab tab "${password[@]}"; sleep 3
 picture 1-account
 next; sleep 5
 picture 1-review
 if [ "$mode" = beside-windows ]; then
-  click 280 712; sleep 2; picture 1-agreed
+  click 400 700; sleep 2; picture 1-agreed
 fi
 next
 wait_for TEST-INSTALLING 5

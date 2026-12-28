@@ -1,7 +1,1112 @@
+diff --git a/build.js b/build.js
+index b32e32f..e560a69 100755
+--- a/build.js
++++ b/build.js
+@@ -77,7 +77,6 @@ const context = await esbuild.context({
+         // in the code. This is a problem for index.html and manifest.json which are not imported
+         copy({
+             assets: [
+-                { from: ["./images/qr-code-feedback.svg"], to: ["./qr-code-feedback.svg"] },
+                 { from: ["./src/manifest.json"], to: ["./manifest.json"] },
+                 { from: ["./src/index.html"], to: ["./index.html"] },
+                 { from: ["./src/login.html"], to: ["./login.html"] },
+diff --git a/src/components/AnacondaPage.jsx b/src/components/AnacondaPage.jsx
+index 051da5d..cf1f220 100644
+--- a/src/components/AnacondaPage.jsx
++++ b/src/components/AnacondaPage.jsx
+@@ -2,8 +2,6 @@
+  * Copyright (C) 2022 Red Hat, Inc.
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+-import cockpit from "cockpit";
+-
+ import React, { cloneElement, useContext, useEffect, useRef, useState } from "react";
+ import { Alert } from "@patternfly/react-core/dist/esm/components/Alert/index.js";
+ import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
+@@ -11,9 +9,7 @@ import { Stack } from "@patternfly/react-core/dist/esm/layouts/Stack/index.js";
+ 
+ import { error } from "../helpers/log.js";
+ 
+-import { OsReleaseContext, PageContext } from "../contexts/Common.jsx";
+-
+-const _ = cockpit.gettext;
++import { PageContext } from "../contexts/Common.jsx";
+ 
+ export const AnacondaPage = ({
+     children,
+@@ -82,8 +78,4 @@ export const AnacondaPage = ({
+     );
+ };
+ 
+-const InitialPageTitle = () => {
+-    const osRelease = useContext(OsReleaseContext);
+-
+-    return cockpit.format(_("Welcome. Let's install $0 now."), osRelease.NAME);
+-};
++const InitialPageTitle = () => "Pick your language";
+diff --git a/src/components/AnacondaWizard.jsx b/src/components/AnacondaWizard.jsx
+index 70d9ea9..e554e18 100644
+--- a/src/components/AnacondaWizard.jsx
++++ b/src/components/AnacondaWizard.jsx
+@@ -16,6 +16,7 @@ import { useGnomeKeyboardMonitor } from "../hooks/Localization.jsx";
+ 
+ import { AnacondaPage } from "./AnacondaPage.jsx";
+ import { AnacondaWizardFooter } from "./AnacondaWizardFooter.jsx";
++import { Rose } from "./Rose.jsx";
+ import { getSteps } from "./steps.js";
+ 
+ export const AnacondaWizard = ({ automatedInstall, currentStepId, dispatch, isFetching, onCritFail, pauseAtSummary, setCurrentStepId, setShowStorage, showStorage }) => {
+@@ -183,8 +184,13 @@ export const AnacondaWizard = ({ automatedInstall, currentStepId, dispatch, isFe
+         nextButtonVariant: stepProps?.nextButtonVariant,
+     };
+ 
++    // The rose opens with every step, up to picture 8. The rest is for installing.
++    const visibleIds = stepsOrder.filter(s => !s.isHidden && !s.isFinal).map(s => s.id);
++    const progress = Math.max(0, visibleIds.indexOf(currentStepId)) / Math.max(1, visibleIds.length - 1);
++
+     return (
+         <PageSection hasBodyWrapper={false} type={PageSectionTypes.wizard}>
++            <Rose className="lyfeos-rose-panel" frame={1 + Math.round(progress * 7)} />
+             <PageContext.Provider value={pageContextValue}>
+                 <Wizard
+                   className={"anaconda-wizard-step-" + currentStepId}
+diff --git a/src/components/AnacondaWizardFooter.jsx b/src/components/AnacondaWizardFooter.jsx
+index 146b3fc..fe2e196 100644
+--- a/src/components/AnacondaWizardFooter.jsx
++++ b/src/components/AnacondaWizardFooter.jsx
+@@ -53,15 +53,16 @@ export const AnacondaWizardFooter = ({
+                 {footerHelperText}
+                 <ActionList>
+                     <ActionListGroup>
++                        {!isFirstScreen &&
+                         <ActionListItem>
+                             <Button
+                               id="installation-back-btn"
+                               variant="secondary"
+-                              isAriaDisabled={isFirstScreen || isFormDisabled}
++                              isAriaDisabled={isFormDisabled}
+                               onClick={goToPrevStep}>
+                                 {_("Back")}
+                             </Button>
+-                        </ActionListItem>
++                        </ActionListItem>}
+                         <ActionListItem>
+                             <Button
+                               id="installation-next-btn"
+diff --git a/src/components/Password.jsx b/src/components/Password.jsx
+index 6dec49f..7335e39 100644
+--- a/src/components/Password.jsx
++++ b/src/components/Password.jsx
+@@ -275,7 +275,7 @@ export const PasswordFormFields = ({
+                           variant={ruleConfirmVariant}
+                           component="li"
+                         >
+-                            {_("Passphrases must match")}
++                            Both must be the same
+                         </HelperTextItem>
+                     </HelperText>
+                 </FormHelperText>
+diff --git a/src/components/Rose.jsx b/src/components/Rose.jsx
+new file mode 100644
+index 0000000..b1919f9
+--- /dev/null
++++ b/src/components/Rose.jsx
+@@ -0,0 +1,36 @@
++/*
++ * The LyfeOS rose. It opens a little with every step, and is fully open when
++ * LyfeOS is installed. build.sh of the installer puts the pictures here.
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++import React, { useEffect, useState } from "react";
++
++export const ROSE_OPEN = 12;
++const FRAME_MS = 70;
++
++const picture = frame => `rose/${frame}.png`;
++
++export const Rose = ({ className = "", frame, ...props }) => {
++    const [shown, setShown] = useState(frame);
++
++    useEffect(() => {
++        // Have them all ready, so that it opens without blinking
++        for (let i = 1; i <= ROSE_OPEN; i++) {
++            new Image().src = picture(i);
++        }
++    }, []);
++
++    useEffect(() => {
++        if (shown === frame) {
++            return;
++        }
++        if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
++            setShown(frame);
++            return;
++        }
++        const timer = setTimeout(() => setShown(shown + Math.sign(frame - shown)), FRAME_MS);
++        return () => clearTimeout(timer);
++    }, [frame, shown]);
++
++    return <img alt="" className={"lyfeos-rose " + className} src={picture(shown)} {...props} />;
++};
+diff --git a/src/components/app.jsx b/src/components/app.jsx
+index 00697e4..b3a5688 100644
+--- a/src/components/app.jsx
++++ b/src/components/app.jsx
+@@ -93,7 +93,7 @@ export const Application = ({ conf, dispatch, installationStatus, isFetching, on
+     }
+ 
+     // On live media rebooting the system will actually shut it off
+-    const title = cockpit.format(_("$0 installation"), osRelease.PRETTY_NAME);
++    const title = osRelease.NAME;
+ 
+     return (
+         <>
+diff --git a/src/components/datetime/DateAndTime.jsx b/src/components/datetime/DateAndTime.jsx
+index c725453..7c69554 100644
+--- a/src/components/datetime/DateAndTime.jsx
++++ b/src/components/datetime/DateAndTime.jsx
+@@ -130,7 +130,7 @@ const DateAndTimeSection = ({ locale, setSectionValid, timezone }) => {
+           disabled={!isConnected}
+           id={`${SCREEN_ID}-auto-date-time`}
+           isChecked={autoDateTime}
+-          label={_("Automatically set date and time, using time servers")}
++          label="Set the date and time automatically"
+           onChange={handleAutoDateTime}
+         />
+     );
+diff --git a/src/components/datetime/Timezone.jsx b/src/components/datetime/Timezone.jsx
+index 8b0c0bd..56246b6 100644
+--- a/src/components/datetime/Timezone.jsx
++++ b/src/components/datetime/Timezone.jsx
+@@ -127,7 +127,7 @@ export const TimezoneSection = ({ locale, setSectionValid, setTimezoneLabel }) =
+ 
+     return (
+         <>
+-            <Title headingLevel="h2">{_("Timezone")}</Title>
++            <Title headingLevel="h2">{_("Time zone")}</Title>
+             <FormGroup>
+                 <Stack hasGutter>
+                     <StackItem>
+@@ -137,8 +137,8 @@ export const TimezoneSection = ({ locale, setSectionValid, setTimezoneLabel }) =
+                                   id={`${SCREEN_ID}-auto-timezone`}
+                                   isChecked={autoTimezone}
+                                   onChange={() => setAutoTimezone(!autoTimezone)}
+-                                  label={_("Automatically set timezone")}
+-                                  aria-label={_("Automatically set timezone")}
++                                  label="Set the time zone automatically"
++                                  aria-label="Set the time zone automatically"
+                                 />
+                             </FlexItem>
+                         </Flex>
+diff --git a/src/components/installation/Feedback.jsx b/src/components/installation/Feedback.jsx
+deleted file mode 100644
+index 4c94995..0000000
+--- a/src/components/installation/Feedback.jsx
++++ /dev/null
+@@ -1,38 +0,0 @@
+-/*
+- * Copyright (C) 2023 Red Hat, Inc.
+- * SPDX-License-Identifier: LGPL-2.1-or-later
+- */
+-import cockpit from "cockpit";
+-
+-import React, { useContext } from "react";
+-import { Content } from "@patternfly/react-core/dist/esm/components/Content/index.js";
+-import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
+-
+-import { convertToExtlinkIfNeeded } from "../../helpers/extlink.js";
+-
+-import { SystemTypeContext } from "../../contexts/Common.jsx";
+-
+-import "./Feedback.scss";
+-
+-const _ = cockpit.gettext;
+-
+-export const Feedback = () => {
+-    const isBootIso = useContext(SystemTypeContext).systemType === "BOOT_ISO";
+-
+-    return (
+-        <Flex className="feedback-section">
+-            <img className="feedback-qr-code" src="qr-code-feedback.svg" />
+-            <Content>
+-                <Content component="h3">{_("Send us feedback on your installation")}</Content>
+-                <Content component="p" className="feedback-hint">{_("Scan the QR code with your phone or visit:")}</Content>
+-                <Content
+-                  component="a"
+-                  target={isBootIso ? "_blank" : ""}
+-                  rel={isBootIso ? "noreferrer" : ""}
+-                  href={convertToExtlinkIfNeeded("https://discussion.fedoraproject.org/tag/anaconda", !isBootIso)}>
+-                    https://discussion.fedoraproject.org/tag/anaconda
+-                </Content>
+-            </Content>
+-        </Flex>
+-    );
+-};
+diff --git a/src/components/installation/Feedback.scss b/src/components/installation/Feedback.scss
+deleted file mode 100644
+index 3c536d5..0000000
+--- a/src/components/installation/Feedback.scss
++++ /dev/null
+@@ -1,16 +0,0 @@
+-/*
+- * Copyright (C) 2023 Red Hat, Inc.
+- * SPDX-License-Identifier: LGPL-2.1-or-later
+- */
+-.feedback-section {
+-    align-self: center;
+-    align-items: center;
+-}
+-
+-.pf-v6-c-content p:not(:last-child).feedback-hint {
+-    margin-block-end: 0;
+-}
+-
+-.feedback-qr-code {
+-    max-width: 5rem;
+-}
+diff --git a/src/components/installation/InstallationProgress.jsx b/src/components/installation/InstallationProgress.jsx
+index 7f63fec..f1e5ed3 100644
+--- a/src/components/installation/InstallationProgress.jsx
++++ b/src/components/installation/InstallationProgress.jsx
+@@ -5,14 +5,12 @@
+ import cockpit from "cockpit";
+ 
+ import React, { useContext, useEffect, useRef, useState } from "react";
++import { ActionList } from "@patternfly/react-core/dist/esm/components/ActionList/index.js";
+ import { Button } from "@patternfly/react-core/dist/esm/components/Button/index.js";
+-import { Content } from "@patternfly/react-core/dist/esm/components/Content/index.js";
+-import { ProgressStep, ProgressStepper } from "@patternfly/react-core/dist/esm/components/ProgressStepper/index.js";
+-import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
+-import { CheckCircleIcon } from "@patternfly/react-icons/dist/esm/icons/check-circle-icon";
++import { Spinner } from "@patternfly/react-core/dist/esm/components/Spinner/index.js";
++import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
++import { CheckIcon } from "@patternfly/react-icons/dist/esm/icons/check-icon";
+ import { ExclamationCircleIcon } from "@patternfly/react-icons/dist/esm/icons/exclamation-circle-icon";
+-import { InProgressIcon } from "@patternfly/react-icons/dist/esm/icons/in-progress-icon";
+-import { PendingIcon } from "@patternfly/react-icons/dist/esm/icons/pending-icon";
+ 
+ import { BossClient, getActiveInstallationTask, getSteps, INSTALLATION_STATUS, installWithTasks } from "../../apis/boss.js";
+ 
+@@ -21,9 +19,7 @@ import { debug } from "../../helpers/log.js";
+ 
+ import { BossContext, OsReleaseContext, SystemTypeContext } from "../../contexts/Common.jsx";
+ 
+-import { EmptyStatePanel } from "cockpit-components-empty-state.jsx";
+-
+-import { Feedback } from "./Feedback.jsx";
++import { Rose, ROSE_OPEN } from "../Rose.jsx";
+ import { InstallationNonCriticalErrorDialog } from "./InstallationNonCriticalErrorDialog.jsx";
+ import { useAutoReboot } from "./useAutoReboot.js";
+ 
+@@ -209,123 +205,85 @@ export const InstallationProgress = ({ automatedInstall, onCritFail }) => {
+         return null;
+     }
+ 
+-    let icon;
+-    let title;
+-    if (status === "success") {
+-        icon = CheckCircleIcon;
+-        title = _("Successfully installed");
+-    } else if (status === "danger") {
+-        icon = ExclamationCircleIcon;
+-        title = _("Installation failed");
+-    } else {
+-        title = _("Installing");
+-    }
+-
++    const isDone = status === "success";
++    const isFailed = status === "danger";
+     const progressSteps = [
+-        {
+-            description: _("Storage configuration: Storage is currently being configured."),
+-            id: SCREEN_ID + "-step-storage",
+-            title: _("Storage configuration"),
+-        },
+-        {
+-            description: _("Software installation: Storage configuration complete. The software is now being installed onto your device."),
+-            id: SCREEN_ID + "-step-payload",
+-            title: _("Software installation"),
+-        },
+-        {
+-            description: _("System configuration: Software installation complete. The system is now being configured."),
+-            id: SCREEN_ID + "-step-configuration",
+-            title: _("System configuration"),
+-        },
+-        {
+-            description: _("Finalizing: The system configuration is complete. Finalizing installation may take a few moments."),
+-            id: SCREEN_ID + "-step-boot-loader",
+-            title: _("Finalization"),
+-        },
+-    ];
+-
+-    const successActions = [
+-        <Button key="reboot" onClick={rebootSystem}>{_("Reboot")}</Button>,
+-        ...(!isBootIso ? [<Button key="exit" variant="link" onClick={exitGui}>{_("Exit to live desktop")}</Button>] : []),
++        "Preparing the drive",
++        "Copying LyfeOS",
++        "Setting up your account and settings",
++        "Making it ready to start",
+     ];
+ 
+     return (
+-        <Flex direction={{ default: "column" }} className={SCREEN_ID + "-status " + SCREEN_ID + "-status-" + status}>
+-            <EmptyStatePanel
+-              icon={icon}
+-              isFullHeight
+-              loading={!icon}
+-              variant="full"
+-              paragraph={
+-                  <Flex direction={{ default: "column" }}>
+-                      <Content component="p" id={SCREEN_ID + "-step-done-description"}>
+-                          {currentProgressStep < PROGRESS_STEPS_DONE
+-                              ? progressSteps[currentProgressStep].description
+-                              : cockpit.format(_("To begin using $0, reboot your system."), osRelease.PRETTY_NAME)}
+-                      </Content>
+-                      {currentProgressStep < PROGRESS_STEPS_DONE && (
+-                          <>
+-                              <FlexItem spacer={{ default: "spacerXl" }} />
+-                              <ProgressStepper isCenterAligned>
+-                                  {progressSteps.map((progressStep, index) => {
+-                                      let variant = "pending";
+-                                      let ariaLabel = _("pending step");
+-                                      let phaseText = _("Pending");
+-                                      let statusText = "";
+-                                      let phaseIcon = <PendingIcon />;
+-                                      if (index < currentProgressStep) {
+-                                          variant = "success";
+-                                          ariaLabel = _("completed step");
+-                                          phaseText = _("Completed");
+-                                          phaseIcon = <CheckCircleIcon />;
+-                                      } else if (index === currentProgressStep) {
+-                                          variant = status === "danger" ? status : "info";
+-                                          ariaLabel = _("current step");
+-                                          phaseText = _("In progress");
+-                                          statusText = statusMessage;
+-                                          if (status === "danger") {
+-                                              phaseIcon = <ExclamationCircleIcon />;
+-                                          } else {
+-                                              phaseIcon = <InProgressIcon />;
+-                                          }
+-                                      }
+-                                      return (
+-                                          <ProgressStep
+-                                            aria-label={ariaLabel}
+-                                            id={SCREEN_ID + "-step-" + index}
+-                                            isCurrent={index === currentProgressStep}
+-                                            icon={phaseIcon}
+-                                            titleId={progressStep.id}
+-                                            key={index}
+-                                            variant={variant}
+-                                            description={
+-                                                <Flex direction={{ default: "column" }}>
+-                                                    <FlexItem spacer={{ default: "spacerNone" }}>
+-                                                        <Content ouiaId={progressStep.id + "-phase"} component="p">{phaseText}</Content>
+-                                                    </FlexItem>
+-                                                    <FlexItem spacer={{ default: "spacerNone" }}>
+-                                                        <Content component="p">{statusText}</Content>
+-                                                    </FlexItem>
+-                                                </Flex>
+-                                            }
+-                                          >
+-                                              {progressStep.title}
+-                                          </ProgressStep>
+-                                      );
+-                                  })}
+-                              </ProgressStepper>
+-                          </>)}
+-                  </Flex>
+-              }
+-              secondary={status === "success" && successActions}
+-              title={title}
+-              headingLevel="h2"
+-            />
++        <div className={`${SCREEN_ID}-status ${SCREEN_ID}-status-${status} pf-v6-theme-dark`}>
++            <Rose className={SCREEN_ID + "-rose"} frame={isFailed ? 1 : ROSE_OPEN - PROGRESS_STEPS_DONE + currentProgressStep} />
++            <div className={SCREEN_ID + "-text"} aria-live="polite">
++                <Title headingLevel="h2">
++                    {isDone && cockpit.format("$0 is installed", osRelease.NAME)}
++                    {isFailed && "The installation failed"}
++                    {!isDone && !isFailed && cockpit.format("Installing $0", osRelease.NAME)}
++                </Title>
++                {isDone
++                    ? (
++                        <>
++                            <p id={SCREEN_ID + "-step-done-description"}>
++                                Restart the PC, and take the USB stick out when the screen goes dark.
++                            </p>
++                            <ActionList>
++                                <Button onClick={rebootSystem}>Restart</Button>
++                                {!isBootIso && <Button variant="link" onClick={exitGui}>Try the desktop first</Button>}
++                            </ActionList>
++                            <section className={SCREEN_ID + "-blue-screen"}>
++                                <Title headingLevel="h3">If a blue screen appears</Title>
++                                <p>It asks once if the PC may trust LyfeOS. Use the arrow keys and Enter.</p>
++                                <ol>
++                                    <li>Pick <b>Enroll MOK</b>, then <b>Continue</b>, then <b>Yes</b>.</li>
++                                    <li>Type <b>lyfeos</b>. Nothing shows while you type.</li>
++                                    <li>Pick <b>Reboot</b>.</li>
++                                </ol>
++                            </section>
++                        </>
++                    )
++                    : (
++                        <>
++                            {!isFailed && <p>This can take up to 40 minutes. Keep the PC on and the USB stick in.</p>}
++                            <ol className={SCREEN_ID + "-steps"}>
++                                {progressSteps.map((text, index) => {
++                                    const isCurrent = index === currentProgressStep;
++                                    let state = "later";
++                                    if (index < currentProgressStep) {
++                                        state = "done";
++                                    } else if (isCurrent) {
++                                        state = isFailed ? "failed" : "now";
++                                    }
++
++                                    return (
++                                        <li
++                                          aria-current={isCurrent ? "step" : undefined}
++                                          className={"is-" + state}
++                                          id={SCREEN_ID + "-step-" + index}
++                                          key={text}
++                                        >
++                                            <span className={SCREEN_ID + "-mark"}>
++                                                {state === "done" && <CheckIcon aria-label={_("Completed")} role="img" />}
++                                                {state === "failed" && <ExclamationCircleIcon />}
++                                                {state === "now" && <Spinner size="md" aria-label={_("In progress")} />}
++                                            </span>
++                                            <span>
++                                                {text}
++                                                {isCurrent && statusMessage && <small>{statusMessage}</small>}
++                                            </span>
++                                        </li>
++                                    );
++                                })}
++                            </ol>
++                        </>
++                    )}
++            </div>
+             <InstallationNonCriticalErrorDialog
+               errorDialogData={errorDialogData}
+               onSubmitDecision={submitErrorDecision}
+             />
+-            {(status === "success" || status === "danger") && <Feedback />}
+-        </Flex>
++        </div>
+     );
+ };
+diff --git a/src/components/installation/InstallationProgress.scss b/src/components/installation/InstallationProgress.scss
+index f7563f9..cf10b76 100644
+--- a/src/components/installation/InstallationProgress.scss
++++ b/src/components/installation/InstallationProgress.scss
+@@ -2,18 +2,99 @@
+  * Copyright (C) 2023 Red Hat, Inc.
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+-.pf-v6-c-empty-state__content {
+-    width: 100%;
++// The rose on the left, what happens on the right, always dark
++.anaconda-screen-progress-status {
++  display: flex;
++  gap: 2rem;
++  align-items: center;
++  justify-content: center;
++  block-size: 100%;
++  padding-inline: 2rem;
++  color: var(--pf-t--global--text--color--regular);
++  background: var(--pf-t--global--background--color--primary--default);
++
++  ol {
++    margin: 0;
++    list-style-position: inside;
++  }
+ }
+ 
+-.anaconda-screen-progress-status {
+-    &-success .pf-v6-c-empty-state__icon {
+-        color: var(--pf-t--global--icon--color--status--success--default);
++.anaconda-screen-progress-rose {
++  flex: 0 1 32rem;
++  min-inline-size: 0;
++  block-size: 34rem;
++
++  @media (width < 55rem) {
++    display: none;
++  }
++}
++
++.anaconda-screen-progress-text {
++  display: grid;
++  flex: 0 1 30rem;
++  gap: 1rem;
++
++  p {
++    color: var(--pf-t--global--text--color--subtle);
++    text-wrap: pretty;
++  }
++
++  .pf-v6-c-title.pf-m-xl,
++  h2.pf-v6-c-title {
++    font-size: 2rem;
++    line-height: 2.5rem;
++  }
++
++  .pf-v6-c-action-list {
++    --pf-v6-c-action-list--ColumnGap: 0.5rem;
++  }
++}
++
++.anaconda-screen-progress-steps {
++  display: grid;
++  gap: 1rem;
++  margin-block-start: 1rem !important;
++  padding: 0;
++  list-style: none;
++
++  li {
++    display: flex;
++    gap: 0.75rem;
++    min-block-size: 1.5rem;
++
++    &.is-later,
++    &.is-done {
++      color: var(--pf-t--global--text--color--subtle);
+     }
+ 
+-    &-danger .pf-v6-c-empty-state__icon {
+-        color: var(--pf-t--global--icon--color--status--danger--default);
++    &.is-now,
++    &.is-failed {
++      font-weight: 600;
+     }
++  }
++
++  small {
++    display: block;
++    overflow-wrap: anywhere;
++    font-weight: 400;
++    color: var(--pf-t--global--text--color--subtle);
++  }
++}
++
++.anaconda-screen-progress-mark {
++  display: inline-flex;
++  flex: 0 0 1.25rem;
++  align-items: center;
++  block-size: 1.5rem;
++
++  --pf-v6-c-spinner--Color: var(--lyfeos-rose);
++}
+ 
+-    gap: max(8rem, 5vw) !important;
++.anaconda-screen-progress-blue-screen {
++  display: grid;
++  gap: 0.5rem;
++  padding: 1.25rem;
++  margin-block-start: 1rem;
++  background: var(--lyfeos-surface);
++  border-radius: 1.25rem;
+ }
+diff --git a/src/components/localization/index.js b/src/components/localization/index.js
+index d0e0369..150cf61 100644
+--- a/src/components/localization/index.js
++++ b/src/components/localization/index.js
+@@ -18,7 +18,7 @@ export class Page {
+     constructor () {
+         this.component = InstallationLanguage;
+         this.id = "anaconda-screen-language";
+-        this.label = _("Welcome");
++        this.label = _("Language");
+         this.title = _("Welcome to Fedora Linux");
+     }
+ }
+diff --git a/src/components/lyfeos.scss b/src/components/lyfeos.scss
+new file mode 100644
+index 0000000..c416c68
+--- /dev/null
++++ b/src/components/lyfeos.scss
+@@ -0,0 +1,426 @@
++/*
++ * The LyfeOS look for the installer: colours, letters, corners and the side
++ * panel with the rose. Loaded last. Values: crates/design-tokens in LyfeOS.
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++$panel: 17.5rem;
++$top: 4.5rem;
++$column: 42rem;
++$ease: cubic-bezier(0.2, 0, 0, 1);
++
++@mixin colours($background, $surface, $raised, $text, $muted, $border, $link, $fill, $rose, $danger, $warning) {
++  --lyfeos-rose: #{$rose};
++  --lyfeos-surface: #{$surface};
++  --lyfeos-raised: #{$raised};
++  --pf-t--global--background--color--primary--default: #{$background};
++  --pf-t--global--background--color--primary--hover: #{$raised};
++  --pf-t--global--background--color--primary--clicked: #{$raised};
++  --pf-t--global--background--color--secondary--default: #{$background};
++  --pf-t--global--background--color--secondary--hover: #{$raised};
++  --pf-t--global--background--color--floating--default: #{$surface};
++  --pf-t--global--background--color--floating--hover: #{$raised};
++  --pf-t--global--background--color--action--plain--hover: #{$raised};
++  --pf-t--global--background--color--action--plain--clicked: #{$raised};
++  --pf-t--global--background--color--control--default: #{$surface};
++  --pf-t--global--background--color--disabled--default: #{$raised};
++  --pf-t--global--text--color--regular: #{$text};
++  --pf-t--global--text--color--subtle: #{$muted};
++  --pf-t--global--text--color--placeholder: #{$muted};
++  --pf-t--global--text--color--on-disabled: #{$muted};
++  --pf-t--global--text--color--disabled: #{$muted};
++  --pf-t--global--text--color--link--default: #{$link};
++  --pf-t--global--text--color--link--hover: #{$link};
++  --pf-t--global--text--color--brand--default: #{$link};
++  --pf-t--global--text--color--brand--hover: #{$link};
++  --pf-t--global--text--color--on-brand--default: #f5f5f2;
++  --pf-t--global--text--color--on-brand--hover: #f5f5f2;
++  --pf-t--global--text--color--on-brand--clicked: #f5f5f2;
++  --pf-t--global--icon--color--regular: #{$text};
++  --pf-t--global--icon--color--subtle: #{$muted};
++  --pf-t--global--icon--color--on-brand--default: #f5f5f2;
++  --pf-t--global--icon--color--brand--default: #{$link};
++  --pf-t--global--icon--color--status--danger--default: #{$danger};
++  --pf-t--global--icon--color--status--warning--default: #{$warning};
++  --pf-t--global--color--status--danger--default: #{$danger};
++  --pf-t--global--color--status--warning--default: #{$warning};
++  --pf-t--global--text--color--status--danger--default: #{$danger};
++  --pf-t--global--border--color--default: #{$border};
++  --pf-t--global--border--color--subtle: #{$border};
++  --pf-t--global--border--color--hover: #{$muted};
++  --pf-t--global--border--color--control--default: #{$muted};
++  --pf-t--global--border--color--brand--default: #{$link};
++  --pf-t--global--border--color--brand--hover: #{$link};
++  --pf-t--global--border--color--brand--clicked: #{$link};
++  --pf-t--global--color--brand--default: #{$fill};
++  --pf-t--global--color--brand--hover: #{$fill};
++  --pf-t--global--color--brand--clicked: #{$fill};
++  --pf-t--global--focus-ring--color--default: #{$link};
++}
++
++@mixin dark {
++  @include colours(#17171b, #232329, #2e2e36, #f5f5f2, #a6adbd, #3a3a44, #a6c9f5, #1845f5, #d96c8a, #f28b95, #f2cc6b);
++}
++
++html:root {
++  @include colours(#f5f5f2, #fff, #ebebe6, #17171b, #565d6d, #d8d8d2, #1845f5, #1845f5, #d96c8a, #c0283f, #7a5200);
++}
++
++html:root.pf-v6-theme-dark {
++  @include dark;
++}
++
++html:root {
++  --pf-t--global--font--family--body: Inter, "Noto Sans", "Noto Sans CJK JP", sans-serif;
++  --pf-t--global--font--family--heading: Inter, "Noto Sans", "Noto Sans CJK JP", sans-serif;
++  --pf-t--global--font--size--body--default: 0.9375rem;
++  --pf-t--global--font--size--body--sm: 0.875rem;
++  --pf-t--global--border--radius--small: 0.75rem;
++  --pf-t--global--border--radius--control--form-element: 0.75rem;
++  --pf-t--global--border--radius--control--default: 0.75rem;
++  --pf-t--global--border--radius--medium: 1.25rem;
++  --pf-t--global--border--radius--action--default: 0.75rem;
++  --pf-t--global--border--radius--action--plain--default: 0.75rem;
++  --pf-t--global--border--radius--pill: 0.75rem;
++}
++
++.anaconda {
++  h1,
++  h2,
++  h3 {
++    font-weight: 600;
++    letter-spacing: 0;
++  }
++
++  // One heading per page
++  .pf-v6-c-wizard__main h2 {
++    font-size: 1.75rem;
++    line-height: 2.25rem;
++    text-wrap: balance;
++  }
++
++  .pf-v6-c-wizard__main h3 {
++    font-size: 1.0625rem;
++    line-height: 1.5rem;
++  }
++}
++
++/* The page: a dark side panel with the steps and the rose, and one column */
++
++.anaconda .pf-v6-c-page__main-container,
++.anaconda .pf-v6-c-page__main-wizard {
++  border: 0;
++}
++
++// The name and the menu lie over the page instead of in a bar of their own
++#app .pf-v6-c-page__main-group {
++  position: absolute;
++  inset-block-start: 0;
++  inset-inline: 0;
++  z-index: 300;
++  background: none;
++  box-shadow: none;
++  pointer-events: none;
++
++  // Not on top of the page while Cockpit's own drive tool covers it
++  > .pf-v6-c-page__main-section:first-child {
++    --_text: var(--pf-t--global--text--color--regular);
++    padding: 0;
++    background: none;
++  }
++
++  .pf-v6-l-flex {
++    block-size: $top;
++    padding-inline-end: 1rem;
++  }
++
++  h1 {
++    @include dark;
++
++    inline-size: $panel;
++    padding-inline-start: 1.75rem;
++    font-size: 1.25rem;
++    line-height: 1.5rem;
++    color: var(--pf-t--global--text--color--regular);
++  }
++
++  button {
++    pointer-events: auto;
++  }
++}
++
++.anaconda .logo {
++  display: none;
++}
++
++#installation-wizard {
++  --pf-v6-c-wizard__nav--Width: #{$panel};
++  --pf-v6-c-wizard__outer-wrap--lg--PaddingInlineStart: #{$panel};
++  --pf-v6-c-wizard__main-body--PaddingInlineStart: 3rem;
++  --pf-v6-c-wizard__main-body--PaddingInlineEnd: 3rem;
++  --pf-v6-c-wizard__main-body--PaddingBlockStart: 1.5rem;
++  --pf-v6-c-wizard__footer--PaddingInlineStart: 3rem;
++  --pf-v6-c-wizard__footer--PaddingInlineEnd: 3rem;
++  --pf-v6-c-wizard__footer--PaddingBlockStart: 1rem;
++  --pf-v6-c-wizard__footer--PaddingBlockEnd: 1.5rem;
++  --pf-v6-c-wizard__footer--BorderBlockStartWidth: 0;
++
++  .pf-v6-c-wizard__main-body > *,
++  .pf-v6-c-wizard__footer > * {
++    max-inline-size: $column;
++  }
++
++  .pf-v6-c-wizard__main {
++    margin-block-start: 1.5rem;
++  }
++
++  // Quit stands apart from Back and Next
++  .pf-v6-c-wizard__footer .pf-v6-c-action-list {
++    justify-content: space-between;
++    margin-inline-end: -1.25rem;
++  }
++}
++
++// On a narrow screen the steps fold into a line at the top, which takes the
++// name's place
++@media (width < 62rem) {
++  #app .pf-v6-c-page__main-group h1 {
++    visibility: hidden;
++  }
++
++  #installation-wizard .pf-v6-c-wizard__toggle {
++    padding-inline-end: 4.5rem;
++  }
++
++  .pf-v6-c-wizard__toggle-num {
++    display: none;
++  }
++}
++
++#installation-wizard .pf-v6-c-wizard__nav {
++  @include dark;
++
++  padding-block-start: $top;
++  color: var(--pf-t--global--text--color--regular);
++  background: var(--pf-t--global--background--color--primary--default);
++  border: 0;
++  box-shadow: none;
++}
++
++// In the dark theme a line keeps the panel apart from the page
++html.pf-v6-theme-dark #installation-wizard .pf-v6-c-wizard__nav {
++  border-inline-end: 1px solid var(--pf-t--global--border--color--default);
++}
++
++.pf-v6-c-wizard__nav-list {
++  --pf-v6-c-wizard__nav-list--PaddingBlockStart: 1rem;
++  --pf-v6-c-wizard__nav-list--PaddingInlineStart: 0.75rem;
++  --pf-v6-c-wizard__nav-list--PaddingInlineEnd: 0.75rem;
++  --pf-v6-c-wizard__nav-item--MarginBlockStart: 0.125rem;
++}
++
++.anaconda .pf-v6-c-wizard__nav-link {
++  --pf-v6-c-wizard__nav-link--Color: var(--pf-t--global--text--color--regular);
++
++  align-items: center;
++  gap: 0.75rem;
++  min-block-size: 2.5rem;
++  padding-inline: 1rem;
++  border-radius: 0.75rem;
++  transition: background-color 150ms $ease;
++
++  &:hover {
++    background-color: var(--lyfeos-surface);
++  }
++
++  // Later steps
++  &:disabled,
++  &.pf-m-disabled {
++    --pf-v6-c-wizard__nav-link--Color: var(--pf-t--global--text--color--subtle);
++  }
++
++  &.pf-m-current {
++    font-weight: 600;
++    background-color: var(--lyfeos-raised);
++  }
++
++  &:focus-visible {
++    outline: 2px solid var(--pf-t--global--focus-ring--color--default);
++    outline-offset: -2px;
++  }
++
++  // The number is the step's mark: a bookmark for this step, a tick for the
++  // ones before
++  &::before {
++    inset: auto;
++    inline-size: 0.75rem;
++    block-size: 0.75rem;
++    content: "";
++    background: none;
++    border: 0;
++    border-radius: 0;
++  }
++
++  &.pf-m-current::before {
++    inline-size: 0.5rem;
++    block-size: 1.25rem;
++    margin-inline: 0.125rem;
++    background: var(--lyfeos-rose);
++    clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 78%, 0 100%);
++  }
++
++  .pf-v6-c-wizard__nav-link-main {
++    padding: 0;
++    background: none;
++
++    &::after {
++      border: 0;
++    }
++  }
++}
++
++.anaconda .pf-v6-c-wizard__nav-item:has(~ .pf-v6-c-wizard__nav-item > .pf-m-current) > .pf-v6-c-wizard__nav-link::before {
++  background: var(--pf-t--global--text--color--subtle);
++  clip-path: polygon(8% 52%, 20% 40%, 40% 62%, 80% 14%, 92% 26%, 41% 86%);
++}
++
++/* The rose */
++
++.lyfeos-rose {
++  display: block;
++  // The picture has wide empty edges
++  object-fit: cover;
++  pointer-events: none;
++}
++
++.lyfeos-rose-panel {
++  position: absolute;
++  inset-block-end: 0;
++  inset-inline-start: 0;
++  z-index: 250;
++  inline-size: calc(#{$panel} - 1px);
++  block-size: 21rem;
++
++  @media (width < 62rem), (height < 42rem) {
++    display: none;
++  }
++}
++
++/* Controls */
++
++.anaconda {
++  .pf-v6-c-button {
++    --pf-v6-c-button--PaddingInlineStart: 1.25rem;
++    --pf-v6-c-button--PaddingInlineEnd: 1.25rem;
++
++    align-items: center;
++    justify-content: center;
++    min-block-size: 2.75rem;
++    font-weight: 500;
++    transition: background-color 150ms $ease, transform 100ms $ease;
++
++    &:active {
++      transform: scale(0.98);
++    }
++
++    &.pf-m-secondary {
++      color: var(--pf-t--global--text--color--regular);
++      background-color: var(--lyfeos-raised);
++
++      &::after {
++        border-color: transparent;
++      }
++    }
++
++    &.pf-m-primary:hover:not(.pf-m-aria-disabled, :disabled) {
++      background-color: #1239cc;
++    }
++
++    // Erasing and shrinking: serious, not loud
++    &.pf-m-warning:not(.pf-m-aria-disabled, :disabled) {
++      color: #17171b;
++      background-color: #f2cc6b;
++    }
++
++    &.pf-m-aria-disabled,
++    &:disabled {
++      color: var(--pf-t--global--text--color--subtle);
++      background-color: var(--lyfeos-raised);
++      opacity: 0.6;
++    }
++
++    &.pf-m-link {
++      text-decoration: none;
++    }
++
++    &.pf-m-link.pf-m-aria-disabled {
++      background: none;
++    }
++
++    &.pf-m-inline {
++      justify-content: start;
++      min-block-size: 0;
++      padding-inline: 0;
++
++      &:hover {
++        text-decoration: underline;
++      }
++    }
++
++    &.pf-m-plain {
++      min-inline-size: 2.75rem;
++      padding-inline: 0.75rem;
++    }
++  }
++
++  .pf-v6-c-radio__input,
++  .pf-v6-c-check__input {
++    inline-size: 1.125rem;
++    block-size: 1.125rem;
++    accent-color: var(--pf-t--global--color--brand--default);
++  }
++
++  .pf-v6-c-form-control {
++    align-items: center;
++    min-block-size: 2.75rem;
++  }
++
++  .pf-v6-c-form-control__utilities,
++  .pf-v6-c-form-control__icon {
++    align-items: center;
++    padding-block: 0;
++  }
++
++  .pf-v6-c-form {
++    --pf-v6-c-form--GridGap: 1.5rem;
++  }
++
++  // Notes and warnings: a solid card with its colour in the icon
++  .pf-v6-c-alert.pf-m-inline {
++    padding: 1rem 1.25rem;
++    background-color: var(--lyfeos-surface);
++    border: 0;
++    border-radius: 1.25rem;
++    box-shadow: none;
++  }
++
++  .pf-v6-c-alert.pf-m-info {
++    --pf-v6-c-alert__icon--Color: var(--lyfeos-rose);
++  }
++
++  // Lists to pick from
++  .pf-v6-c-menu[class] {
++    overflow: hidden;
++    background-color: var(--lyfeos-surface);
++    border: 1px solid var(--pf-t--global--border--color--default);
++    border-radius: 1.25rem;
++    box-shadow: none;
++  }
++}
++
++@media (prefers-reduced-motion: reduce) {
++  .anaconda *,
++  .anaconda *::before,
++  .anaconda *::after {
++    transition: none !important;
++  }
++}
+diff --git a/src/components/review/Hostname.jsx b/src/components/review/Hostname.jsx
+index c50e78a..8a61ffd 100644
+--- a/src/components/review/Hostname.jsx
++++ b/src/components/review/Hostname.jsx
+@@ -84,11 +84,11 @@ const ChangeHostname = ({ initHostname }) => {
+               variant="small"
+             >
+                 <ModalHeader
+-                  title={initHostname === "" ? _("Set custom hostname") : _("Change hostname")}
++                  title={initHostname === "" ? "Name this PC" : "Rename this PC"}
+                 />
+                 <ModalBody>
+                     <Form isHorizontal onSubmit={onSubmit}>
+-                        <FormGroup fieldId="review-handle-hostname-hostname" label={_("Hostname")}>
++                        <FormGroup fieldId="review-handle-hostname-hostname" label="PC name">
+                             <TextInput
+                               id="review-handle-hostname-hostname" value={currentHostname}
+                               onChange={(_event, value) => onHostnameChanged(value)}
+@@ -142,7 +142,7 @@ export const HostnameRow = () => {
+     return (
+         <DescriptionListGroup>
+             <DescriptionListTerm>
+-                {_("Hostname")}
++                PC name
+             </DescriptionListTerm>
+             <DescriptionListDescription id={SCREEN_ID + "-target-system-hostname"}>
+                 <Flex
+@@ -151,7 +151,7 @@ export const HostnameRow = () => {
+                     <FlexItem>
+                         {initHostname !== ""
+                             ? initHostname
+-                            : <div className="pf-v6-u-color-400">{_("transient, will use DHCP")}</div>}
++                            : <div className="pf-v6-u-color-400">Picked for you</div>}
+                     </FlexItem>
+                     <FlexItem>
+                         <ChangeHostname
 diff --git a/src/components/review/ReviewConfiguration.jsx b/src/components/review/ReviewConfiguration.jsx
-index 34d4366..d471d83 100644
+index 34d4366..0595453 100644
 --- a/src/components/review/ReviewConfiguration.jsx
 +++ b/src/components/review/ReviewConfiguration.jsx
+@@ -9,6 +9,7 @@ import { Alert } from "@patternfly/react-core/dist/esm/components/Alert/index.js
+ import { Button } from "@patternfly/react-core/dist/esm/components/Button/index.js";
+ import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox/index.js";
+ import { DescriptionList } from "@patternfly/react-core/dist/esm/components/DescriptionList/index.js";
++import { ExpandableSection } from "@patternfly/react-core/dist/esm/components/ExpandableSection/index.js";
+ import { Label } from "@patternfly/react-core/dist/esm/components/Label/index.js";
+ import { useWizardContext, useWizardFooter } from "@patternfly/react-core/dist/esm/components/Wizard/index.js";
+ import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
+@@ -16,7 +17,6 @@ import { Flex, FlexItem } from "@patternfly/react-core/dist/esm/layouts/Flex/ind
+ import { getDeviceChildren } from "../../helpers/storage.js";
+ 
+ import {
+-    OsReleaseContext,
+     PageContext,
+     PayloadContext,
+     StorageContext,
 @@ -40,6 +40,7 @@ import {
      StorageInstallationReviewSummary,
      StorageScenarioReviewDescription,
@@ -10,7 +1115,27 @@ index 34d4366..d471d83 100644
  import { useScenario } from "../storage/installation-method/InstallationScenario.jsx";
  import { usePageComplete as useStorageInstallationPageComplete } from "../storage/installation-method/usePageComplete.jsx";
  import { AccountsReviewDescription } from "../users/index.js";
-@@ -181,6 +182,20 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -77,7 +78,6 @@ const ReviewDescriptionList = ({ children }) => {
+ };
+ 
+ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, goToProgressPage, pauseAtSummary }) => {
+-    const osRelease = useContext(OsReleaseContext);
+     const userInterfaceConfig = useContext(UserInterfaceContext);
+     const hiddenScreens = userInterfaceConfig.hidden_webui_pages || [];
+     const { goToStepById } = useWizardContext();
+@@ -173,7 +173,10 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+                     <IncompleteStepIndicator />
+                 </FlexItem>
+             )}
+-            {appliedPartitioning && <StorageInstallationReviewSummary />}
++            {appliedPartitioning &&
++            <ExpandableSection id={`${SCREEN_ID}-partitions`} toggleText="Show the partitions">
++                <StorageInstallationReviewSummary />
++            </ExpandableSection>}
+         </Flex>
+     );
+ 
+@@ -181,6 +184,20 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
          ? <AccountsReviewDescription />
          : <IncompleteStepIndicator />;
  
@@ -31,15 +1156,52 @@ index 34d4366..d471d83 100644
      return (
          <Flex spaceItems={{ default: "spaceItemsMd" }} direction={{ default: "column" }}>
              {reviewValidationPending
-@@ -215,6 +230,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -215,17 +232,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
                                  {_("Some installation steps still need to be completed before you can continue.")}
                              </Alert>
                          </FlexItem>}
+-                        <FlexItem>
+-                            <ReviewDescriptionList>
+-                                <ReviewDescriptionList>
+-                                    <ReviewDescriptionListItem
+-                                      id={`${SCREEN_ID}-target-operating-system`}
+-                                      term={_("Operating system")}
+-                                      description={osRelease.PRETTY_NAME}
+-                                    />
+-                                </ReviewDescriptionList>
+-                            </ReviewDescriptionList>
+-                        </FlexItem>
 +                        {appliedPartitioning && <FlexItem>{drivePlan}</FlexItem>}
                          <FlexItem>
                              <ReviewDescriptionList>
                                  <ReviewDescriptionList>
-@@ -290,7 +306,6 @@ const useConfirmationCheckboxLabel = () => {
+@@ -238,7 +245,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+                                 {!hiddenScreens.includes("anaconda-screen-date-time") &&
+                                 <ReviewDescriptionListItem
+                                   id={`${SCREEN_ID}-target-system-timezone`}
+-                                  term={_("Timezone")}
++                                  term={_("Time zone")}
+                                   description={timezoneDescription}
+                                 />}
+                                 {!softwarePageHidden &&
+@@ -266,14 +273,14 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+                                 <ReviewDescriptionList>
+                                     <ReviewDescriptionListItem
+                                       id={`${SCREEN_ID}-target-system-mode`}
+-                                      term={_("Installation type")}
++                                      term="Setup"
+                                       description={installationScenarioDescription}
+                                     />
+                                 </ReviewDescriptionList>}
+                                 <ReviewDescriptionList>
+                                     <ReviewDescriptionListItem
+                                       id={`${SCREEN_ID}-target-storage`}
+-                                      term={_("Storage")}
++                                      term="Drive"
+                                       description={storageDescription}
+                                     />
+                                 </ReviewDescriptionList>
+@@ -290,7 +297,6 @@ const useConfirmationCheckboxLabel = () => {
      const originalDevices = useOriginalDevices();
      const plannedActions = usePlannedActions();
      const { diskSelection } = useContext(StorageContext);
@@ -47,7 +1209,7 @@ index 34d4366..d471d83 100644
      const selectedDisks = diskSelection.selectedDisks;
  
      const relevantDevices = selectedDisks
-@@ -304,17 +319,19 @@ const useConfirmationCheckboxLabel = () => {
+@@ -304,17 +310,19 @@ const useConfirmationCheckboxLabel = () => {
      const someDevicesDeleted = deletedDevices.length > 0 && deletedDevices.length < relevantDevices.length;
      const someDevicesResized = resizedDevices.length > 0;
  
@@ -73,7 +1235,7 @@ index 34d4366..d471d83 100644
              setScenarioConfirmationLabel(allDevicesDeletedText);
          } else if (someDevicesDeleted) {
              setScenarioConfirmationLabel(someDevicesDeletedText);
-@@ -323,7 +340,7 @@ const useConfirmationCheckboxLabel = () => {
+@@ -323,7 +331,7 @@ const useConfirmationCheckboxLabel = () => {
          } else {
              setScenarioConfirmationLabel("");
          }
@@ -82,12 +1244,38 @@ index 34d4366..d471d83 100644
  
      return scenarioConfirmationLabel;
  };
+diff --git a/src/components/review/index.js b/src/components/review/index.js
+index 1572afd..70ad504 100644
+--- a/src/components/review/index.js
++++ b/src/components/review/index.js
+@@ -3,19 +3,15 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+ import { ReviewConfiguration } from "./ReviewConfiguration.jsx";
+ 
+-const _ = cockpit.gettext;
+-
+ export class Page {
+     _description = "Review your installation settings and start the installation process.";
+ 
+     constructor () {
+         this.component = ReviewConfiguration;
+         this.id = "anaconda-screen-review";
+-        this.label = _("Review and install");
+-        this.title = _("Review and install");
++        this.label = "Install";
++        this.title = "Ready to install";
+     }
+ }
 diff --git a/src/components/storage/installation-method/BesideWindows.jsx b/src/components/storage/installation-method/BesideWindows.jsx
 new file mode 100644
-index 0000000..1f0fdf3
+index 0000000..33de317
 --- /dev/null
 +++ b/src/components/storage/installation-method/BesideWindows.jsx
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,204 @@
 +/*
 + * Copyright (C) 2026 LyfeOS contributors
 + * SPDX-License-Identifier: LGPL-2.1-or-later
@@ -243,19 +1431,26 @@ index 0000000..1f0fdf3
 +
 +    return (
 +        <div id="beside-windows" className="beside-windows">
-+            <Slider
-+              aria-label="Space for LyfeOS"
-+              id="beside-windows-slider"
-+              max={room.max}
-+              min={room.min}
-+              onChange={(_event, by) => setShrink({ ...shrink, by })}
-+              showBoundaries={false}
-+              step={GB}
-+              value={shrink.by}
-+            />
-+            <div className="beside-windows-sizes">
-+                <span><b id="beside-windows-lyfeos">{cockpit.format_bytes(shrink.by)}</b> for LyfeOS</span>
-+                <span><b id="beside-windows-windows">{cockpit.format_bytes(shrink.size - shrink.by)}</b> stay with Windows</span>
++            <div className="beside-windows-bar">
++                <div className="beside-windows-bar-lyfeos" style={{ flexGrow: shrink.by }}>
++                    LyfeOS <b id="beside-windows-lyfeos">{cockpit.format_bytes(shrink.by)}</b>
++                </div>
++                <div style={{ flexGrow: shrink.size - shrink.by }}>
++                    Windows <b id="beside-windows-windows">{cockpit.format_bytes(shrink.size - shrink.by)}</b>
++                </div>
++            </div>
++            {/* As wide as what can be picked, so the handle sits under the line it moves */}
++            <div style={{ marginInline: `${100 * room.min / room.size}% ${100 - 100 * room.max / room.size}%` }}>
++                <Slider
++                  aria-label="Space for LyfeOS"
++                  id="beside-windows-slider"
++                  max={room.max}
++                  min={room.min}
++                  onChange={(_event, by) => setShrink({ ...shrink, by })}
++                  showBoundaries={false}
++                  step={GB}
++                  value={shrink.by}
++                />
 +            </div>
 +            <p>Your Windows files stay. Still, copy what you can&apos;t lose to another drive first.</p>
 +        </div>
@@ -661,55 +1856,78 @@ index 0a420b3..c2c7bce 100644
 -    );
 -};
 diff --git a/src/components/storage/installation-method/InstallationDestination.scss b/src/components/storage/installation-method/InstallationDestination.scss
-index f3c5c87..f6117a7 100644
+index f3c5c87..97346da 100644
 --- a/src/components/storage/installation-method/InstallationDestination.scss
 +++ b/src/components/storage/installation-method/InstallationDestination.scss
-@@ -12,18 +12,38 @@
+@@ -12,18 +12,59 @@
    }
  }
  
 -// Add some border to the disk selection menu
 -.anaconda-screen-method-disk-selection-stack {
+-  border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
+-  border-radius: var(--pf-t--global--border--radius--small);
+-
+-  .anaconda-screen-method-disk-selection-rescan {
+-    margin-top: var(--pf-t--global--spacer--md);
+-    margin-bottom: var(--pf-t--global--spacer--md);
+-    align-self: center;
 +// Each drive is a card, and the picked one stands out
 +.anaconda-screen-method-drives .pf-v6-c-form__group-control {
 +  gap: var(--pf-t--global--spacer--sm);
-+  max-inline-size: 40rem;
 +}
 +
 +.anaconda-screen-method-drive {
 +  position: relative;
-+  padding: var(--pf-t--global--spacer--sm) var(--pf-t--global--spacer--md);
-   border: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--default);
--  border-radius: var(--pf-t--global--border--radius--small);
-+  border-radius: var(--pf-t--global--border--radius--medium);
++  align-items: center;
++  padding: 0.75rem 1.25rem;
++  background-color: var(--lyfeos-surface);
++  border: 1px solid var(--pf-t--global--border--color--default);
++  border-radius: 1.25rem;
++  transition: border-color 150ms;
 +
++  &:hover:not(:has(input:disabled)) {
++    border-color: var(--pf-t--global--border--color--hover);
+   }
+ 
+-  .pf-v6-c-empty-state__body {
+-    margin-block-start: 0;
 +  // A click anywhere on the card picks the drive
 +  .pf-v6-c-radio__label::after {
 +    content: "";
 +    position: absolute;
 +    inset: 0;
 +  }
- 
--  .anaconda-screen-method-disk-selection-rescan {
--    margin-top: var(--pf-t--global--spacer--md);
--    margin-bottom: var(--pf-t--global--spacer--md);
--    align-self: center;
++
 +  &:has(input:checked) {
 +    border-color: var(--pf-t--global--border--color--brand--default);
 +    outline: var(--pf-t--global--border--width--regular) solid var(--pf-t--global--border--color--brand--default);
-   }
++  }
 +}
 +
 +.beside-windows {
 +  max-inline-size: 40rem;
 +  margin-block-start: var(--pf-t--global--spacer--md);
- 
--  .pf-v6-c-empty-state__body {
--    margin-block-start: 0;
-+  .beside-windows-sizes {
++
++  // How the drive is shared, true to size
++  .beside-windows-bar {
 +    display: flex;
-+    justify-content: space-between;
-+    margin-block-end: var(--pf-t--global--spacer--sm);
++    gap: 2px;
++    border-radius: 0.75rem;
++    overflow: hidden;
++
++    > div {
++      flex-basis: 0;
++      min-inline-size: max-content;
++      padding: 0.75rem 1rem;
++      background-color: var(--lyfeos-raised);
++      font-variant-numeric: tabular-nums;
++    }
++
++    > .beside-windows-bar-lyfeos {
++      color: #17171b;
++      background-color: var(--lyfeos-rose);
++    }
    }
  }
 diff --git a/src/components/storage/installation-method/InstallationMethod.jsx b/src/components/storage/installation-method/InstallationMethod.jsx
@@ -1150,16 +2368,47 @@ index 5340caf..3ec454b 100644
      // CLEAR_PARTITIONS_NONE = 0
      initializationMode: 0,
 diff --git a/src/components/storage/storage-configuration/DiskEncryption.jsx b/src/components/storage/storage-configuration/DiskEncryption.jsx
-index a193a04..07df630 100644
+index a193a04..873023a 100644
 --- a/src/components/storage/storage-configuration/DiskEncryption.jsx
 +++ b/src/components/storage/storage-configuration/DiskEncryption.jsx
-@@ -103,11 +103,11 @@ export const DiskEncryption = ({ dispatch }) => {
+@@ -13,7 +13,6 @@ import { EmptyState, EmptyStateFooter } from "@patternfly/react-core/dist/esm/co
+ import { Form, FormGroup, FormSection } from "@patternfly/react-core/dist/esm/components/Form/index.js";
+ import { Spinner } from "@patternfly/react-core/dist/esm/components/Spinner/index.js";
+ import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput/index.js";
+-import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
+ 
+ import {
+     setLuksEncryptionDataAction
+@@ -32,7 +31,7 @@ const ruleAscii = {
+     check: (policy, password) => password.length > 0 && /^[\x20-\x7F]*$/.test(password),
+     id: "ascii",
+     isError: false,
+-    text: () => _("The passphrase you have provided contains non-ASCII characters. You may not be able to switch between keyboard layouts when typing it."),
++    text: () => _("The password you have provided contains non-ASCII characters. You may not be able to switch between keyboard layouts when typing it."),
+ };
+ 
+ const CheckDisksSpinner = (
+@@ -90,10 +89,10 @@ export const DiskEncryption = ({ dispatch }) => {
+               policy={luksPolicy}
+               password={luks.passphrase}
+               setPassword={(value) => dispatch(setLuksEncryptionDataAction({ passphrase: value }))}
+-              passwordLabel={_("Passphrase")}
++              passwordLabel={_("Password")}
+               confirmPassword={luks.confirmPassphrase}
+               setConfirmPassword={(value) => dispatch(setLuksEncryptionDataAction({ confirmPassphrase: value }))}
+-              confirmPasswordLabel={_("Confirm passphrase")}
++              confirmPasswordLabel={_("Confirm password")}
+               rules={[ruleLength, ruleAscii]}
+               setIsValid={setIsFormValid}
+             />
+@@ -102,12 +101,10 @@ export const DiskEncryption = ({ dispatch }) => {
+ 
      return (
          <Form onSubmit={e => { e.preventDefault(); return false }}>
-             <FormSection
+-            <FormSection
 -              title={<Title headingLevel="h3">{_("Encryption")}</Title>}
-+              title={<Title headingLevel="h3">Lock the drive with a password?</Title>}
-             >
+-            >
++            <FormSection>
                  <Content>
                      <Content component={ContentVariants.p}>
 -                        {_("Secure your data using disk-based encryption. Only applies to new partitions")}
@@ -1168,7 +2417,7 @@ index a193a04..07df630 100644
                  </Content>
                  {encryptedDevicesCheckbox(luks.encrypted ? encryptionContent : null)}
 diff --git a/src/components/storage/storage-configuration/index.js b/src/components/storage/storage-configuration/index.js
-index 3c2b748..b1c9711 100644
+index 3c2b748..b921ad3 100644
 --- a/src/components/storage/storage-configuration/index.js
 +++ b/src/components/storage/storage-configuration/index.js
 @@ -3,23 +3,19 @@
@@ -1193,10 +2442,338 @@ index 3c2b748..b1c9711 100644
 -        this.label = _("Storage configuration");
 -        this.title = _("Storage configuration");
 +        this.label = "Encryption";
-+        this.title = "Encryption";
++        this.title = "Lock the drive with a password?";
          this.isHiddenForScenarios = ["mount-point-mapping", "home-reuse", ...USE_CONFIGURED_STORAGE_SCENARIO_IDS];
          this.isHidden = this.isHiddenForScenarios.includes(storageScenarioId);
          /* Reset partitioning on page load to prevent stacking planned changes */
+diff --git a/src/components/users/Accounts.jsx b/src/components/users/Accounts.jsx
+index 566f343..6828516 100644
+--- a/src/components/users/Accounts.jsx
++++ b/src/components/users/Accounts.jsx
+@@ -7,13 +7,13 @@ import cockpit from "cockpit";
+ 
+ import { debounce } from "throttle-debounce";
+ 
+-import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
+-import { Checkbox } from "@patternfly/react-core/dist/esm/components/Checkbox/index.js";
++import React, { useContext, useEffect, useMemo, useState } from "react";
+ import { Form, FormGroup, FormHelperText, FormSection } from "@patternfly/react-core/dist/esm/components/Form/index.js";
+ import { HelperText, HelperTextItem } from "@patternfly/react-core/dist/esm/components/HelperText/index.js";
+ import { InputGroup } from "@patternfly/react-core/dist/esm/components/InputGroup/index.js";
+ import { List, ListItem } from "@patternfly/react-core/dist/esm/components/List/index.js";
+ import { TextInput } from "@patternfly/react-core/dist/esm/components/TextInput/index.js";
++import { Title } from "@patternfly/react-core/dist/esm/components/Title/index.js";
+ import { useWizardFooter } from "@patternfly/react-core/dist/esm/components/Wizard/index.js";
+ import { Flex } from "@patternfly/react-core/dist/esm/layouts/Flex/index.js";
+ 
+@@ -43,11 +43,6 @@ const UsersReadOnlySummary = ({ users }) => {
+     if (!users?.length) return null;
+     return (
+         <Flex direction={{ default: "column" }} spaceItems={{ default: "spaceItemsSm" }}>
+-            {cockpit.ngettext(
+-                "The following user will be created:",
+-                "The following users will be created:",
+-                users.length
+-            )}
+             <List isPlain>
+                 {users.map((u, i) => (
+                     <ListItem
+@@ -128,8 +123,6 @@ const CreateAccount = ({
+     idPrefix,
+     setAccounts,
+     setIsUserValid,
+-    setSkipAccountCreation,
+-    skipAccountCreation,
+ }) => {
+     const accounts = useContext(UsersContext);
+     const firstUser = accounts.users?.[0] ?? {};
+@@ -160,11 +153,8 @@ const CreateAccount = ({
+     // isUserNameValid === true and isPasswordValid === true. Full name may be left
+     // empty, so only reject explicit errors (isFullNameValid !== false).
+     useEffect(() => {
+-        setIsUserValid(
+-            (isPasswordValid === true && isUserNameValid === true && isFullNameValid !== false) ||
+-            skipAccountCreation
+-        );
+-    }, [skipAccountCreation, setIsUserValid, isPasswordValid, isUserNameValid, isFullNameValid]);
++        setIsUserValid(isPasswordValid === true && isUserNameValid === true && isFullNameValid !== false);
++    }, [setIsUserValid, isPasswordValid, isUserNameValid, isFullNameValid]);
+ 
+     useEffect(() => {
+         let valid = true;
+@@ -202,21 +192,17 @@ const CreateAccount = ({
+           policy={passwordPolicy}
+           password={password}
+           setPassword={setPassword}
+-          passwordLabel={_("Passphrase")}
++          passwordLabel={_("Password")}
+           confirmPassword={confirmPassword}
+           setConfirmPassword={setConfirmPassword}
+-          confirmPasswordLabel={_("Confirm passphrase")}
+-          emptyPasswordHelperText={_("Leave both passphrase fields empty to use an empty password.")}
++          confirmPasswordLabel={_("Confirm password")}
++          emptyPasswordHelperText="Leave both empty to use no password."
+           rules={[ruleLength]}
+           setIsValid={setIsPasswordValid}
+         />
+     );
+ 
+     useEffect(() => {
+-        if (skipAccountCreation) {
+-            setAccounts({ confirmPassword, password, users: [] });
+-            return;
+-        }
+         setAccounts({
+             firstUser: {
+                 confirmPassword,
+@@ -230,7 +216,6 @@ const CreateAccount = ({
+         fullName,
+         password,
+         setAccounts,
+-        skipAccountCreation,
+         userName,
+     ]);
+ 
+@@ -238,22 +223,10 @@ const CreateAccount = ({
+     const userNameValidated = getValidatedVariant(isUserNameValid);
+     const fullNameValidated = getValidatedVariant(isFullNameValid);
+ 
+-    const userAccountCheckbox = content => (
+-        <Checkbox
+-          id={idPrefix + "-set-user-account"}
+-          label={_("Use local account")}
+-          isChecked={!skipAccountCreation}
+-          onChange={(_event, enable) => {
+-              setSkipAccountCreation(!enable);
+-          }}
+-          body={content}
+-        />
+-    );
+-
+     const userFormBody = (
+         <>
+             <FormSection>
+-                {_("A standard user account with admin access for making system-wide changes.")}
++                For signing in, and for changing settings and apps on this PC.
+                 <FormGroup
+                   label={_("Full name")}
+                   fieldId={idPrefix + "-full-name"}
+@@ -315,170 +288,27 @@ const CreateAccount = ({
+ 
+     return (
+         <FormSection
+-          title={_("Create account")}
++          title={<Title headingLevel="h2">Create your account</Title>}
+         >
+-            {userAccountCheckbox(
+-                !skipAccountCreation ? userFormBody : null
+-            )}
++            {userFormBody}
+         </FormSection>
+     );
+ };
+ 
+-/**
+- * Readonly "Root" section when root was specified via kickstart
+- */
+-const RootAccountReadonly = ({ idPrefix, setIsRootValid }) => {
+-    const accounts = useContext(UsersContext);
+-    const isRootAccountEnabled = accounts.isRootEnabled;
+-
+-    useEffect(() => {
+-        setIsRootValid(true);
+-    }, [setIsRootValid]);
+-
+-    return (
+-        <FormSection title={_("System")}>
+-            <Checkbox
+-              id={idPrefix + "-enable-root-account"}
+-              label={_("Enable root account")}
+-              isChecked={isRootAccountEnabled}
+-              isDisabled
+-              onChange={() => {}}
+-              body={isRootAccountEnabled
+-                  ? (
+-                      <FormHelperText>
+-                          <HelperText>
+-                              <HelperTextItem variant="default">
+-                                  {_("Root password has been set.")}
+-                              </HelperTextItem>
+-                          </HelperText>
+-                      </FormHelperText>
+-                  )
+-                  : null}
+-            />
+-        </FormSection>
+-    );
+-};
+-
+-const RootAccountEditable = ({
+-    idPrefix,
+-    setAccounts,
+-    setIsRootValid,
+-}) => {
+-    const accounts = useContext(UsersContext);
+-    const [password, setPassword] = useState(accounts.rootPassword);
+-    const [confirmPassword, setConfirmPassword] = useState(accounts.rootConfirmPassword);
+-    const [isPasswordValid, setIsPasswordValid] = useState(false);
+-    const isRootAccountEnabled = accounts.isRootEnabled;
+-    const passwordPolicy = useContext(RuntimeContext).passwordPolicies.root;
+-    const passwordRef = useRef();
+-
+-    useEffect(() => {
+-        setIsRootValid(isPasswordValid === true || !isRootAccountEnabled);
+-    }, [setIsRootValid, isPasswordValid, isRootAccountEnabled]);
+-
+-    useEffect(() => {
+-        if (isRootAccountEnabled) {
+-            // When the user is enabling root account, we want to focus the password field
+-            setTimeout(() => {
+-                if (passwordRef.current) {
+-                    passwordRef.current.focus();
+-                }
+-            }, 100);
+-        }
+-    }, [isRootAccountEnabled]);
+-
+-    const rootAccountCheckbox = content => (
+-        <Checkbox
+-          id={idPrefix + "-enable-root-account"}
+-          label={_("Enable root account")}
+-          isChecked={isRootAccountEnabled}
+-          onChange={(_event, enable) => setAccounts({ isRootEnabled: enable })}
+-          body={content}
+-        />
+-    );
+-
+-    const passphraseForm = (
+-        <PasswordFormFields
+-          idPrefix={idPrefix}
+-          policy={passwordPolicy}
+-          password={password}
+-          passwordRef={passwordRef}
+-          setPassword={setPassword}
+-          passwordLabel={_("Passphrase")}
+-          confirmPassword={confirmPassword}
+-          sectionDescription={_("For better security, avoid using the root account directly. Instead, use the local account above to manage the system.")}
+-          setConfirmPassword={setConfirmPassword}
+-          confirmPasswordLabel={_("Confirm passphrase")}
+-          rules={[ruleLength]}
+-          setIsValid={setIsPasswordValid}
+-        />
+-    );
+-
+-    useEffect(() => {
+-        setAccounts({ rootConfirmPassword: confirmPassword, rootPassword: password });
+-    }, [setAccounts, password, confirmPassword]);
+-
+-    return (
+-        <FormSection
+-          title={_("System")}
+-        >
+-            {rootAccountCheckbox(isRootAccountEnabled ? passphraseForm : null)}
+-        </FormSection>
+-    );
+-};
+-
+-const RootAccount = ({ idPrefix, setAccounts, setIsRootValid }) => {
+-    const accounts = useContext(UsersContext);
+-    const canModifyRootConfiguration = accounts.canModifyRootConfiguration !== false;
+-
+-    if (!canModifyRootConfiguration) {
+-        return (
+-            <RootAccountReadonly
+-              idPrefix={idPrefix}
+-              setIsRootValid={setIsRootValid}
+-            />
+-        );
+-    }
+-    return (
+-        <RootAccountEditable
+-          idPrefix={idPrefix}
+-          setAccounts={setAccounts}
+-          setIsRootValid={setIsRootValid}
+-        />
+-    );
+-};
+-
+ export const Accounts = ({
+     dispatch,
+     idPrefix,
+ }) => {
+     const { setIsFormValid } = useContext(PageContext) ?? {};
+     const [isUserValid, setIsUserValid] = useState();
+-    const [isRootValid, setIsRootValid] = useState();
+     const accounts = useContext(UsersContext);
+     const setAccounts = useMemo(() => args => dispatch(applyUsersPatch(args)), [dispatch]);
+-    const [skipAccountCreation, setSkipAccountCreation] = useState(false);
+ 
+     const kickstartUsersReadOnly = accounts.canModifyUserConfiguration === false;
+ 
+     useEffect(() => {
+-        const skipRootCreation = !accounts.isRootEnabled;
+-
+-        setIsFormValid(
+-            (skipAccountCreation || isUserValid || kickstartUsersReadOnly) &&
+-            (skipRootCreation || isRootValid) &&
+-            !(skipRootCreation && skipAccountCreation && !kickstartUsersReadOnly && !accounts.adminUserExists)
+-        );
+-    }, [
+-        accounts.adminUserExists,
+-        accounts.isRootEnabled,
+-        accounts.canModifyUserConfiguration,
+-        isRootValid,
+-        isUserValid,
+-        setIsFormValid,
+-        skipAccountCreation,
+-        kickstartUsersReadOnly,
+-    ]);
++        setIsFormValid(isUserValid || kickstartUsersReadOnly);
++    }, [isUserValid, setIsFormValid, kickstartUsersReadOnly]);
+ 
+     // Display custom footer
+     const getFooter = useMemo(() => <CustomFooter />, []);
+@@ -500,15 +330,8 @@ export const Accounts = ({
+                       idPrefix={idPrefix + "-create-account"}
+                       setIsUserValid={setIsUserValid}
+                       setAccounts={setAccounts}
+-                      setSkipAccountCreation={setSkipAccountCreation}
+-                      skipAccountCreation={skipAccountCreation}
+                     />
+                 )}
+-            <RootAccount
+-              idPrefix={idPrefix + "-root-account"}
+-              setIsRootValid={setIsRootValid}
+-              setAccounts={setAccounts}
+-            />
+         </Form>
+     );
+ };
+diff --git a/src/components/users/index.js b/src/components/users/index.js
+index 40ee52d..4514297 100644
+--- a/src/components/users/index.js
++++ b/src/components/users/index.js
+@@ -3,12 +3,8 @@
+  * SPDX-License-Identifier: LGPL-2.1-or-later
+  */
+ 
+-import cockpit from "cockpit";
+-
+ import { Accounts, AccountsReviewDescription } from "./Accounts.jsx";
+ 
+-const _ = cockpit.gettext;
+-
+ export { AccountsReviewDescription };
+ 
+ export class Page {
+@@ -17,6 +13,6 @@ export class Page {
+     constructor () {
+         this.component = Accounts;
+         this.id = "anaconda-screen-accounts";
+-        this.label = _("Create Account");
++        this.label = "Your account";
+     }
+ }
 diff --git a/src/hooks/Storage.jsx b/src/hooks/Storage.jsx
 index 017b0d4..f027c4d 100644
 --- a/src/hooks/Storage.jsx
@@ -1221,3 +2798,15 @@ index 017b0d4..f027c4d 100644
          };
          update();
      }, []);
+diff --git a/src/index.js b/src/index.js
+index 01ca3a6..65d3fb6 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -23,6 +23,7 @@ import "../pkg/lib/patternfly/patternfly-6-cockpit.scss";
+  * the overrides will be correctly in the end of our stylesheet.
+  */
+ import "../pkg/lib/patternfly/patternfly-6-overrides.scss";
++import "./components/lyfeos.scss";
+ 
+ document.addEventListener("DOMContentLoaded", function () {
+     cockpit.transport.wait(() => cockpit.hint("ignore_transport_health_check", { data: true }));

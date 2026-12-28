@@ -35,7 +35,7 @@ There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is i
 | `os/linux/Containerfile`, `build.sh` | The system: Bazzite `stable`, our name, and nothing that opens by itself |
 | `os/linux/look/` | The look (its own work, made in a separate pull request) |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
-| `os/linux/installer/webui/` | Our changes to the installer's drive pages, as a patch on Fedora's source |
+| `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
 | `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive, once beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |

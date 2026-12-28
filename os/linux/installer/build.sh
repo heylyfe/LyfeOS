@@ -25,10 +25,14 @@ rm /tmp/{os,system}-release
 
 cp -r --no-preserve=ownership /ctx/files/. /
 
-# The installer's pages, with our drive page.
+# The installer's pages, in our look, with the startup's rose.
 cmp /tmp/webui/VERSION.txt /usr/share/cockpit/anaconda-webui/VERSION.txt
 rm -r /usr/share/cockpit/anaconda-webui
 mv /tmp/webui /usr/share/cockpit/anaconda-webui
+mkdir /usr/share/cockpit/anaconda-webui/rose
+for i in {1..12}; do
+  cp "/usr/share/plymouth/themes/lyfeos/startup-animation-$(printf %04d "$i").png" "/usr/share/cockpit/anaconda-webui/rose/$i.png"
+done
 
 cat /ctx/lyfeos.ks >> /usr/share/anaconda/interactive-defaults.ks
 cp /usr/share/applications/liveinst.desktop /etc/xdg/autostart/
