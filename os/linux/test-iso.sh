@@ -53,8 +53,8 @@ press() { for key in "$@"; do monitor "sendkey $key"; sleep 1; done; }
 # wait_for TEXT MINUTES: until the virtual PC says TEXT.
 wait_for() {
   local end=$((SECONDS + $2 * 60))
-  until grep -aq "^$1" "$log"; do
-    if ((SECONDS > end)) || ! kill -0 $qemu || grep -aq "^FAILED" "$log"; then
+  until grep -aq "$1" "$log"; do
+    if ((SECONDS > end)) || ! kill -0 $qemu || grep -aq TEST-FAILED "$log"; then
       picture stopped-here || true
       tail -n 80 "$log"
       echo "No '$1' from the virtual PC"
@@ -70,11 +70,11 @@ cat > "$work/look.sh" <<'E1'
 until pgrep -f slitherer > /dev/null; do sleep 3; done
 sleep 60
 mokutil --sb-state
-echo READY
+echo TEST-READY
 E1
 start stick "$work/look.sh" "${stick[@]}"
 wait_for "SecureBoot enabled" 15
-wait_for READY 1
+wait_for TEST-READY 1
 picture 1-installer
 kill $qemu; wait $qemu || true
 
@@ -96,13 +96,13 @@ KS
 } > /tmp/test.ks
 anaconda --liveinst --cmdline --noninteractive --kickstart=/tmp/test.ks < /dev/null
 code=$?
-if [ $code != 0 ]; then tail -n 150 /tmp/anaconda.log /tmp/program.log; echo FAILED $code; exit; fi
-echo INSTALLED
+if [ $code != 0 ]; then tail -n 150 /tmp/anaconda.log /tmp/program.log; echo TEST-FAILED $code; exit; fi
+echo TEST-INSTALLED
 sync
 systemctl poweroff
 E2
 start install "$work/install.sh" "${stick[@]}"
-wait_for INSTALLED 40
+wait_for TEST-INSTALLED 40
 wait $qemu || true
 
 echo "== The PC asks once to trust Bazzite's kernel, then LyfeOS starts"
@@ -116,7 +116,7 @@ findmnt -t btrfs
 systemctl --failed --no-pager
 free -m
 bootc status --json | jq -e '.status.booted.image.image.image == "ghcr.io/heylyfe/lyfeos-linux:stable"' &&
-  [ "$PRETTY_NAME" = LyfeOS ] && id test && echo STARTED || echo FAILED
+  [ "$PRETTY_NAME" = LyfeOS ] && id test && echo TEST-STARTED || echo TEST-FAILED
 E3
 start installed "$work/check.sh"
 sleep 25
@@ -128,10 +128,11 @@ press down ret; sleep 2         # Yes
 press l y f e o s ret; sleep 2
 picture 3-key-accepted
 press ret                       # Reboot
-wait_for STARTED 15
-picture 4-sign-in
+for second in 08 12 16 20; do sleep 2; picture "4-starting-$second"; done
+wait_for TEST-STARTED 15
+picture 5-sign-in
 press t e s t ret
 sleep 60
-picture 5-desktop
+picture 6-desktop
 grep -a "SecureBoot enabled" "$log"
 echo "== All of it worked"
