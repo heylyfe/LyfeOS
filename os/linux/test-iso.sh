@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Installs LyfeOS from the ISO onto a virtual PC with Secure Boot on, starts it,
 # and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
-# mtools, dosfstools, hivexsh, setfattr and xxd.
+# mtools, dosfstools, hivexsh, setfattr, xxd and cryptsetup.
 #   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
 # Without the last word LyfeOS gets an empty drive, and XFCE. With it, the drive
 # looks like Windows made it, and everything on it has to be the same afterwards;
@@ -31,13 +31,12 @@ if [ "$mode" = beside-windows ]; then
 else
   truncate -s 64G "$work/disk.img"
 fi
-# Plugged in once LyfeOS is installed: a small Windows, and a locked drive.
+# Plugged in once LyfeOS is installed: a Windows that BitLocker locked.
 windows=()
 if [ "$mode" != beside-windows ]; then
-  bash "$movein/drives.sh" "$work"
   bitlocker_key=235818357951253979013365241120245575342914591910
-  windows=(-drive "if=none,id=small,format=raw,file=$work/small-windows.img" -device virtio-blk-pci,drive=small
-    -drive "if=none,id=locked,format=raw,file=$work/bitlk-aes-xts-128.img" -device virtio-blk-pci,drive=locked)
+  bash "$movein/drives.sh" "$work" $bitlocker_key
+  windows=(-drive "if=none,id=locked,format=raw,file=$work/bitlk-aes-xts-128.img" -device virtio-blk-pci,drive=locked)
 fi
 
 # start NAME SCRIPT [qemu options]: runs SCRIPT inside the virtual PC, as root,

@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends \
             podman squashfs-tools xorriso mtools dosfstools qemu-system-x86 ovmf socat netpbm \
-            ntfs-3g gdisk libhivex-bin attr xxd
+            ntfs-3g gdisk libhivex-bin attr xxd cryptsetup-bin
           df -h / /mnt
       - name: Draw the pictures
         run: if [ -f os/linux/look/make-art.sh ]; then bash os/linux/look/make-art.sh; fi
