@@ -1,0 +1,6 @@
+[Unit]
+Description=Go back when the first sign-in after an update shows no desktop
+
+[Service]
+ExecStart=/usr/libexec/lyfeos-updates desktop
+PrivateMounts=yes
