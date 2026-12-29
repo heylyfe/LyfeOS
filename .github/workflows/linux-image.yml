@@ -25,7 +25,7 @@ env:
 jobs:
   image:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 240
     permissions:
       contents: read
       packages: write
@@ -37,7 +37,8 @@ jobs:
           sudo docker image prune --all --force > /dev/null
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends \
-            podman squashfs-tools xorriso mtools dosfstools qemu-system-x86 ovmf socat netpbm
+            podman squashfs-tools xorriso mtools dosfstools qemu-system-x86 ovmf socat netpbm \
+            ntfs-3g gdisk
           df -h / /mnt
       - name: Draw the pictures
         run: if [ -f os/linux/look/make-art.sh ]; then bash os/linux/look/make-art.sh; fi
@@ -48,8 +49,10 @@ jobs:
           sudo env LYFEOS_WORK=$LYFEOS_WORK LYFEOS_ZSTD=${{ github.event_name == 'pull_request' && 6 || 15 }} \
             os/linux/make-iso.sh out/LyfeOS.iso
           df -h /
-      - name: Install it on a virtual PC and start it
-        run: sudo os/linux/test-iso.sh out/LyfeOS.iso out/test
+      - name: Install it beside Windows on a virtual PC and start both
+        run: sudo os/linux/test-iso.sh out/LyfeOS.iso out/test/beside-windows beside-windows
+      - name: Install it on an empty drive and start it
+        run: sudo os/linux/test-iso.sh out/LyfeOS.iso out/test/empty-drive
       - name: Keep the pictures and logs
         if: always()
         uses: actions/upload-artifact@v4
