@@ -1,4 +1,4 @@
-Add-Type -ReferencedAssemblies System.Drawing, System.Drawing.Common, System.Drawing.Primitives, System.Collections, System.Runtime.InteropServices, System.Windows.Forms, System.Console -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
 using System; using System.Drawing; using System.Collections.Generic; using System.Text; using System.Runtime.InteropServices;
 public static class W {
   public delegate bool Each(IntPtr w, IntPtr d);
