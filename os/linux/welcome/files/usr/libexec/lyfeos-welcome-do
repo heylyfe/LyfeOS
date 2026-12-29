@@ -69,6 +69,8 @@ app)
 browser)
     flathub "$2"
     xdg-settings set default-web-browser "$2.desktop"
+    # In XFCE that only tells XFCE's own programs. The rest look here.
+    xdg-mime default "$2.desktop" x-scheme-handler/http x-scheme-handler/https text/html
     # KDE's bar shows the browser that opens links. XFCE's has a list of its own.
     # shortcut: the browser is in it from the next sign-in, because restarting the
     # bar from here can leave it closed.
