@@ -1,0 +1,67 @@
+# Temporary: finds out why Wine does not see wine-mono on an installed system.
+name: Temporary Wine probe
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift
+          sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends podman qemu-system-x86 ovmf nsis
+      - name: Image
+        run: |
+          cp os/linux/windows-programs/test/*.nsi /tmp; (cd /tmp; makensis -V1 app.nsi; makensis -V1 setup.nsi)
+          mkdir ctx; cp -r os/linux/windows-programs ctx/; cp /tmp/*.exe ctx/
+          cat > ctx/Containerfile <<'F'
+          FROM ghcr.io/heylyfe/lyfeos-linux:stable
+          RUN --mount=type=bind,source=windows-programs,target=/ctx bash /ctx/build.sh
+          RUN dnf5 -y install xorg-x11-server-Xvfb xdotool xfwm4 setools-console
+          COPY *.exe /usr/share/probe/
+          F
+          sudo podman build --layers=false -q -t localhost/probe ctx
+          truncate -s 40G disk.img
+          sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$PWD:/out" localhost/probe \
+            bootc install to-disk --via-loopback --generic-image --filesystem btrfs --wipe /out/disk.img
+      - name: Look inside
+        run: |
+          cat > test.sh <<'F'
+          exec 2>&1
+          useradd -m test; sleep 5
+          stat /usr/share/wine/mono/wine-mono-*/bin/*x86_64.dll; ls -laZ /usr/share/wine/mono/*/support | head -5; ls /dev/ntsync; id -Z
+          runuser -u test -- Xvfb :9 -screen 0 1280x800x24 & sleep 2
+          runuser -u test -- env DISPLAY=:9 xfwm4 & sleep 2
+          t() { n=$1; shift; echo "PROBE == $n: $*"; date +%T
+            timeout -k 2 100 runuser -u test -- env HOME=/home/test DISPLAY=:9 WINEPREFIX=/home/test/$n WINEDLLOVERRIDES=winemenubuilder.exe=d "$@" wine wineboot -i > /tmp/$n.log 2>&1 & 
+            for i in $(seq 100); do sleep 1; kill -0 $! 2>/dev/null || break; DISPLAY=:9 xdotool search --name 'Mono Installer' >/dev/null 2>&1 && { echo "PROBE DIALOG after $i"; break; }; done
+            echo "PROBE end after $i s"; grep -aE 'mscoree|err:|warn:msi|install_mono' /tmp/$n.log | grep -av 'GetFile' | head -40 | cut -c1-260; pkill -9 -u test wineserver; pkill -9 -f 'windows.system32'; sleep 2; }
+          t a WINEDEBUG=+mscoree,+msi,+err
+          t b WINEDEBUG=+mscoree,+err WINE_DISABLE_FAST_SYNC=1
+          setenforce 0; t c WINEDEBUG=+mscoree,+err; setenforce 1
+          grep -aE 'warn|fail|error' /tmp/a.log | grep -aE 'msi|mscoree' | head -40 | cut -c1-260
+          ausearch -m avc -ts boot 2>/dev/null | grep -a denied | sort | uniq -c | head -20; journalctl -b | grep -aiE 'avc: ' | cut -c1-300 | head -20
+          echo PROBE-DONE; systemctl poweroff
+          F
+          b64() { echo -n "io.systemd.credential.binary:$1=$(base64 -w0)" > "$1"; }
+          b64 test.sh.c < test.sh; sed -i 's/test.sh.c=/test.sh=/' test.sh.c
+          b64 systemd.extra-unit.t.service <<'U'
+          [Unit]
+          After=multi-user.target
+          [Service]
+          ImportCredential=test.sh
+          ExecStart=/usr/bin/bash %d/test.sh
+          StandardOutput=file:/dev/ttyS0
+          StandardError=inherit
+          U
+          b64 'systemd.unit-dropin.graphical.target~t' <<<$'[Unit]\nWants=t.service'
+          cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+          sudo timeout 900 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 8G -machine q35 \
+            -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd \
+            -drive if=virtio,format=raw,cache=unsafe,file=disk.img \
+            -smbios type=11,path=test.sh.c -smbios type=11,path=systemd.extra-unit.t.service -smbios 'type=11,path=systemd.unit-dropin.graphical.target~t' \
+            -device virtio-vga -display none -nic user,model=virtio-net-pci -serial file:log.txt -no-reboot || true
+          cat log.txt
