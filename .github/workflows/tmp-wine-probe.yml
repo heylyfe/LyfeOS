@@ -34,23 +34,35 @@ jobs:
           useradd -m test; sleep 5
           stat /usr/share/wine/mono/wine-mono-*/bin/*x86_64.dll; ls -laZ /usr/share/wine/mono/*/support | head -5; ls /dev/ntsync; id -Z
           runuser -u test -- Xvfb :9 -screen 0 1280x800x24 & sleep 2
-          runuser -u test -- env DISPLAY=:9 xfwm4 & sleep 2
-          t() { n=$1; shift; echo "PROBE == $n: $*"; date +%T
-            timeout -k 2 100 runuser -u test -- env HOME=/home/test DISPLAY=:9 WINEPREFIX=/home/test/$n WINEDLLOVERRIDES=winemenubuilder.exe=d "$@" wine wineboot -i > /tmp/$n.log 2>&1 & 
-            for i in $(seq 100); do sleep 1; kill -0 $! 2>/dev/null || break; DISPLAY=:9 xdotool search --name 'Mono Installer' >/dev/null 2>&1 && { echo "PROBE DIALOG after $i"; break; }; done
-            echo "PROBE end after $i s"; grep -aE 'mscoree|err:|warn:msi|install_mono' /tmp/$n.log | grep -av 'GetFile' | head -40 | cut -c1-260; pkill -9 -u test wineserver; pkill -9 -f 'windows.system32'; sleep 2; }
-          t a WINEDEBUG=+mscoree,+msi,+err
-          t b WINEDEBUG=+mscoree,+err WINE_DISABLE_FAST_SYNC=1
-          setenforce 0; t c WINEDEBUG=+mscoree,+err; setenforce 1
-          grep -aE 'warn|fail|error' /tmp/a.log | grep -aE 'msi|mscoree' | head -40 | cut -c1-260
-          ausearch -m avc -ts boot 2>/dev/null | grep -a denied | sort | uniq -c | head -20; journalctl -b | grep -aiE 'avc: ' | cut -c1-300 | head -20
-          sysctl kernel.yama.ptrace_scope; mkdir /home/test/g; chown test /home/test/g
-          echo "PROBE == Proton"; date +%T
-          P="runuser -u test -- env HOME=/home/test DISPLAY=:9 XDG_RUNTIME_DIR=/run/user/1000 GAMEID=umu-default WINEPREFIX=/home/test/g UMU_LOG=1"
-          mkdir -p /run/user/1000; chown test /run/user/1000
-          timeout 400 $P umu-run wineboot -i > /tmp/g.log 2>&1; echo "PROBE wineboot $?"; date +%T; ls /home/test/g /home/test/g/drive_c; tail -25 /tmp/g.log | cut -c1-250
-          timeout 60 $P umu-run start /wait /unix /usr/share/probe/Teacup.exe > /tmp/g.log 2>&1 &
-          sleep 40; DISPLAY=:9 xdotool search --name . getwindowname %@ | sort -u; echo "PROBE game windows above"; ps -u test -o args | grep -a '[.]exe'; tail -25 /tmp/g.log | cut -c1-250
+          runuser -u test -- env DISPLAY=:9 xfwm4 2>/dev/null & sleep 2
+          loginctl enable-linger test; until systemctl is-active -q user@$(id -u test); do sleep 1; done
+          mkdir -p /etc/systemd/system.conf.d; until curl -s -o /dev/null https://github.com; do sleep 1; done
+          U="systemd-run --user -M test@.host --pipe --wait -q -E DISPLAY=:9"
+          $U id -Z
+          getsebool selinuxuser_execheap selinuxuser_execmod selinuxuser_execstack
+          # t NAME how-to-start...: a new Wine folder; says whether wine-mono went in.
+          t() { n=$1; shift; echo "PROBE == $n: $*"; date +%T.%N
+            timeout -k 2 60 "$@" > /tmp/$n.log 2>&1 &
+            for i in $(seq 60); do sleep 1; kill -0 $! 2>/dev/null || break; DISPLAY=:9 xdotool search --name 'Mono Installer' >/dev/null 2>&1 && { echo "PROBE DIALOG after $i"; break; }; done
+            echo "PROBE end after $i s"; grep -aE 'virtual|1627|Permission|denied' /tmp/$n.log | head -5 | cut -c1-260
+            ls /home/test/$n/drive_c/windows/mono /home/test/$n/drive_c/windows/Microsoft.NET/Framework/v4.0.30319 2>&1 | head -8
+            ausearch -m avc -ts boot 2>/dev/null | grep -a denied | grep -aE 'exec(mem|mod|heap|stack)|wine' | tail -n 4 | cut -c1-420
+            pkill -9 -u test wineserver; pkill -9 -u test -f 'windows.system32'; sleep 2; }
+          W="WINEDLLOVERRIDES=winemenubuilder.exe=d"
+          t service runuser -u test -- env HOME=/home/test DISPLAY=:9 $W WINEPREFIX=/home/test/service wine wineboot -i
+          t session $U env $W WINEPREFIX=/home/test/session wine wineboot -i
+          t winetype $U runcon -t wine_t env $W WINEPREFIX=/home/test/winetype wine wineboot -i
+          t winetype2 $U env $W WINEPREFIX=/home/test/winetype2 runcon -t wine_t /usr/bin/wine wineboot -i
+          setsebool selinuxuser_execheap 1
+          t heap $U env $W WINEPREFIX=/home/test/heap wine wineboot -i
+          setsebool selinuxuser_execheap 0
+          curl -sI https://api.github.com/repos/Open-Wine-Components/umu-proton/releases/latest | grep -iE '^HTTP|ratelimit-rem'
+          echo "PROBE == Proton"; date +%T; mkdir /home/test/g; chown test /home/test/g
+          P="$U -E GAMEID=umu-default -E WINEPREFIX=/home/test/g -E UMU_LOG=1"
+          timeout 300 $P umu-run wineboot -i > /tmp/g.log 2>&1; echo "PROBE wineboot $?"; date +%T; ls /home/test/g /home/test/g/drive_c; tail -15 /tmp/g.log | cut -c1-250
+          timeout 60 $P umu-run /usr/share/probe/Teacup.exe > /tmp/g.log 2>&1 &
+          sleep 40; DISPLAY=:9 xdotool search --name . getwindowname %@ | sort -u; echo "PROBE game windows above"; ps -u test -o args | grep -a '[.]exe'; tail -15 /tmp/g.log | cut -c1-250
+          ausearch -m avc -ts boot 2>/dev/null | grep -a denied | grep -aE 'exec(mem|mod|heap|stack)' | tail -n 4 | cut -c1-420
           echo PROBE-DONE; systemctl poweroff
           F
           b64() { echo -n "io.systemd.credential.binary:$1=$(base64 -w0)" > "$1"; }
