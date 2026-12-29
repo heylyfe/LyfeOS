@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Installs LyfeOS from the ISO onto a virtual PC with Secure Boot on, starts it,
 # and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
-# mtools and dosfstools.
+# mtools, dosfstools, hivexsh, setfattr and xxd.
 #   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
 # Without the last word LyfeOS gets an empty drive, and XFCE. With it, the drive
 # looks like Windows made it, and everything on it has to be the same afterwards;
@@ -12,6 +12,7 @@ iso=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
+movein=$(dirname "$(realpath "$0")")/move-in/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 shell=xfce4-panel
 [ "$mode" != beside-windows ] || shell=plasmashell
@@ -29,6 +30,14 @@ if [ "$mode" = beside-windows ]; then
   other=(-drive "if=none,id=other,format=raw,cache=unsafe,file=$work/other.img" -device virtio-blk-pci,drive=other)
 else
   truncate -s 64G "$work/disk.img"
+fi
+# Plugged in once LyfeOS is installed: a small Windows, and a locked drive.
+windows=()
+if [ "$mode" != beside-windows ]; then
+  bash "$movein/drives.sh" "$work"
+  bitlocker_key=235818357951253979013365241120245575342914591910
+  windows=(-drive "if=none,id=small,format=raw,file=$work/small-windows.img" -device virtio-blk-pci,drive=small
+    -drive "if=none,id=locked,format=raw,file=$work/bitlk-aes-xts-128.img" -device virtio-blk-pci,drive=locked)
 fi
 
 # start NAME SCRIPT [qemu options]: runs SCRIPT inside the virtual PC, as root,
@@ -195,7 +204,8 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
-start installed "$work/check.sh"
+cat "$movein/guest.sh" >> "$work/check.sh"
+start installed "$work/check.sh" "${windows[@]}"
 sleep 25
 picture 2-key-question
 press down ret; sleep 2; picture 2-key-enroll       # Enroll MOK
@@ -215,6 +225,7 @@ press meta_l; sleep 4; picture 6-launcher
 press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
 press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
+. "$movein/test.sh"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"

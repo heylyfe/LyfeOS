@@ -43,7 +43,9 @@ if [ "$1" = make ]; then
   for i in {1..300}; do head -c $((RANDOM * 60)) /dev/urandom > "$mnt/Users/someone/Pictures/picture $i.jpg"; done
   head -c 300M /dev/urandom > "$mnt/Windows/big.dll"
   printf 'wake' > "$mnt/hiberfil.sys"
-  (cd "$mnt" && find Users Windows -type f -print0 | xargs -0 sha256sum) > "$image.sums"
+  bash "$(dirname "$(realpath "$0")")/move-in/test/fill-windows.sh" "$mnt"
+  # find can't look at the made-up OneDrive files, and says so.
+  (cd "$mnt" && { find Users Windows -type f -print0 || true; } | xargs -0 sha256sum) > "$image.sums"
   rm "$mnt/filler"
   umount "$mnt"
 else
