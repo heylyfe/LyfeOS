@@ -9,31 +9,140 @@ import org.kde.kirigami as Kirigami
 Window {
     id: root
 
+    // Names with dots are apps from Flathub. "tool" is a name in Homebrew.
     readonly property var browsers: [
         { id: "com.brave.Browser", name: "Brave", about: "Blocks ads and trackers by itself.", tag: "Suggested" },
-        { id: "org.mozilla.firefox", name: "Firefox", about: "Made by a non-profit, with its own engine." },
-        { id: "com.vivaldi.Vivaldi", name: "Vivaldi", about: "Nearly everything in it can be changed." },
-        { id: "app.zen_browser.zen", name: "Zen", about: "Built on Firefox, with the tabs at the side." }
+        { id: "org.mozilla.firefox", name: "Firefox", about: "Made by a non-profit." },
+        { id: "io.gitlab.librewolf-community", name: "LibreWolf", about: "Firefox, set up to be private." },
+        { id: "app.zen_browser.zen", name: "Zen", about: "Firefox, with tabs at the side." },
+        { id: "com.vivaldi.Vivaldi", name: "Vivaldi", about: "Nearly all of it can be changed." },
+        { id: "com.google.Chrome", name: "Chrome", about: "Syncs with your Google account." },
+        { id: "com.microsoft.Edge", name: "Edge", about: "The one from Windows." },
+        { id: "com.opera.Opera", name: "Opera", about: "Chats and music in a side bar." },
+        { id: "com.opera.opera-gx", name: "Opera GX", about: "Opera, with a limit on memory." },
+        { id: "net.mullvad.MullvadBrowser", name: "Mullvad Browser", about: "Hard to track, forgets each visit." }
     ]
-    readonly property var launchers: [
-        { id: "steam", name: "Steam", about: "Open it from the bar and sign in.", here: true },
-        { id: "lutris", name: "Lutris", about: "Battle.net, EA, Ubisoft and older games.", here: true },
-        { id: "com.heroicgameslauncher.hgl", name: "Heroic", about: "Epic Games, GOG and Amazon." }
+    readonly property var games: [
+        { title: "Game stores", items: [
+            { id: "steam", name: "Steam", about: "Open it from the bar and sign in.", here: true },
+            { id: "lutris", name: "Lutris", about: "Battle.net, EA and Ubisoft.", here: true },
+            { id: "com.heroicgameslauncher.hgl", name: "Heroic", about: "Epic Games, GOG and Amazon." },
+            { id: "org.prismlauncher.PrismLauncher", name: "Prism Launcher", about: "Minecraft, with mods." },
+            { id: "org.vinegarhq.Sober", name: "Sober", about: "Plays Roblox. Not made by Roblox." },
+            { id: "org.libretro.RetroArch", name: "RetroArch", about: "Games of old consoles." }
+        ] },
+        { title: "Play from another PC, and extras", items: [
+            { id: "com.moonlight_stream.Moonlight", name: "Moonlight", about: "Streams games from your other PC." },
+            { id: "com.parsecgaming.parsec", name: "Parsec", about: "Play together on one PC, from afar." },
+            { id: "com.vysp3r.ProtonPlus", name: "ProtonPlus", about: "More Proton versions for Steam." },
+            { id: "com.usebottles.bottles", name: "Bottles", about: "Windows programs, each in its own box." }
+        ] }
     ]
-    readonly property var tools: [
-        { id: "visual-studio-code-linux", brew: "ublue-os/tap/visual-studio-code-linux", name: "Visual Studio Code", about: "The editor most people use." },
-        { id: "node", name: "Node.js", about: "Runs JavaScript, with npm." },
-        { id: "claude-code", name: "Claude Code", about: "Type claude in the terminal." },
-        { id: "codex", name: "Codex", about: "Type codex in the terminal." },
-        { id: "mistral-vibe", name: "Mistral Vibe", about: "Type vibe in the terminal." },
-        { id: "gh", name: "GitHub CLI", about: "Type gh in the terminal." }
+    readonly property var apps: [
+        { title: "Chat and mail", items: [
+            { id: "com.discordapp.Discord", name: "Discord", about: "Voice, chat and servers." },
+            { id: "com.rtosta.zapzap", name: "WhatsApp", about: "With ZapZap, made by fans." },
+            { id: "org.telegram.desktop", name: "Telegram", about: "Chats on every device." },
+            { id: "org.signal.Signal", name: "Signal", about: "Private chats and calls." },
+            { id: "com.slack.Slack", name: "Slack", about: "Chat for work." },
+            { id: "com.github.IsmaelMartinez.teams_for_linux", name: "Teams", about: "Microsoft Teams, made by fans." },
+            { id: "us.zoom.Zoom", name: "Zoom", about: "Video calls." },
+            { id: "org.mozilla.thunderbird", name: "Thunderbird", about: "Mail and calendar." }
+        ] },
+        { title: "Music and video", items: [
+            { id: "org.videolan.VLC", name: "VLC", about: "Plays nearly any file." },
+            { id: "com.spotify.Client", name: "Spotify", about: "Music and podcasts." },
+            { id: "org.strawberrymusicplayer.strawberry", name: "Strawberry", about: "Your own music files." },
+            { id: "com.stremio.Stremio", name: "Stremio", about: "Films and series in one place." },
+            { id: "com.obsproject.Studio", name: "OBS Studio", about: "Records and streams your screen." },
+            { id: "org.audacityteam.Audacity", name: "Audacity", about: "Records and cuts sound." },
+            { id: "org.kde.kdenlive", name: "Kdenlive", about: "Edits video, with many tracks." },
+            { id: "org.shotcut.Shotcut", name: "Shotcut", about: "Edits video, simpler." },
+            { id: "fr.handbrake.ghb", name: "HandBrake", about: "Makes videos smaller." }
+        ] },
+        { title: "Pictures and 3D", items: [
+            { id: "org.gimp.GIMP", name: "GIMP", about: "Edits photos, like Photoshop." },
+            { id: "org.kde.krita", name: "Krita", about: "Drawing and painting." },
+            { id: "com.github.PintaProject.Pinta", name: "Pinta", about: "Simple, like Paint.NET." },
+            { id: "org.inkscape.Inkscape", name: "Inkscape", about: "Logos and other vector art." },
+            { id: "org.darktable.Darktable", name: "darktable", about: "Raw photos, like Lightroom." },
+            { id: "org.blender.Blender", name: "Blender", about: "3D models and films." },
+            { id: "org.freecad.FreeCAD", name: "FreeCAD", about: "Designs real parts." },
+            { id: "com.bambulab.BambuStudio", name: "Bambu Studio", about: "For Bambu Lab 3D printers." },
+            { id: "com.prusa3d.PrusaSlicer", name: "PrusaSlicer", about: "For most 3D printers." }
+        ] },
+        { title: "Notes and documents", items: [
+            { id: "md.obsidian.Obsidian", name: "Obsidian", about: "Notes that link to each other." },
+            { id: "org.libreoffice.LibreOffice", name: "LibreOffice", about: "Text, sheets and slides." },
+            { id: "org.onlyoffice.desktopeditors", name: "ONLYOFFICE", about: "Looks most like Microsoft Office." },
+            { id: "com.notion.app.desktop.notion", name: "Notion", about: "Notes and plans, online." },
+            { id: "net.cozic.joplin_desktop", name: "Joplin", about: "Notes that sync your way." },
+            { id: "com.jgraph.drawio.desktop", name: "draw.io", about: "Diagrams." },
+            { id: "com.calibre_ebook.calibre", name: "calibre", about: "Your e-books." },
+            { id: "org.geogebra.GeoGebra", name: "GeoGebra", about: "Maths and graphs." }
+        ] },
+        { title: "Passwords, files and more", items: [
+            { id: "com.bitwarden.desktop", name: "Bitwarden", about: "Passwords on every device." },
+            { id: "org.keepassxc.KeePassXC", name: "KeePassXC", about: "Passwords in a file of yours." },
+            { id: "me.proton.Pass", name: "Proton Pass", about: "Passwords and hidden mail names." },
+            { id: "com.protonvpn.www", name: "Proton VPN", about: "Hides where you are." },
+            { id: "org.qbittorrent.qBittorrent", name: "qBittorrent", about: "Torrents, without ads." },
+            { id: "org.localsend.localsend_app", name: "LocalSend", about: "Sends files to a phone nearby." },
+            { id: "com.dropbox.Client", name: "Dropbox", about: "Your Dropbox folder." },
+            { id: "io.github.peazip.PeaZip", name: "PeaZip", about: "Opens zip, rar and 7z." },
+            { id: "com.rustdesk.RustDesk", name: "RustDesk", about: "Use or fix a PC from afar." },
+            { id: "com.anydesk.Anydesk", name: "AnyDesk", about: "The same, if a helper asks for it." },
+            { id: "com.google.EarthPro", name: "Google Earth", about: "The whole world in 3D." },
+            { id: "org.gnome.Boxes", name: "Boxes", about: "Tries other systems in a window." }
+        ] }
+    ]
+    readonly property var coding: [
+        { title: "Editors", items: [
+            { id: "visual-studio-code-linux", name: "Visual Studio Code", about: "The editor most people use.", tool: "ublue-os/tap/visual-studio-code-linux" },
+            { id: "grok-build-app", name: "Cursor", about: "Called Grok Build in the menu.", tool: "grok-build-app" },
+            { id: "dev.zed.Zed", name: "Zed", about: "Small and very fast." },
+            { id: "com.sublimehq.SublimeText", name: "Sublime Text", about: "Light, opens huge files." },
+            { id: "jetbrains-toolbox", name: "JetBrains Toolbox", about: "Run jetbrains-toolbox once.", tool: "jetbrains-toolbox" }
+        ] },
+        { title: "Languages and tools", items: [
+            { id: "node", name: "Node.js", about: "Runs JavaScript, with npm.", tool: "node" },
+            { id: "uv", name: "Python with uv", about: "Type uv in the terminal.", tool: "uv" },
+            { id: "gh", name: "GitHub CLI", about: "Type gh in the terminal.", tool: "gh" },
+            { id: "io.dbeaver.DBeaverCommunity", name: "DBeaver", about: "Looks into databases." },
+            { id: "org.filezillaproject.Filezilla", name: "FileZilla", about: "Files on a server." },
+            { id: "org.wireshark.Wireshark", name: "Wireshark", about: "Reads saved network traffic." }
+        ] },
+        { title: "Make games and gadgets", items: [
+            { id: "org.godotengine.Godot", name: "Godot", about: "Makes 2D and 3D games." },
+            { id: "com.unity.UnityHub", name: "Unity Hub", about: "Installs Unity." },
+            { id: "cc.arduino.IDE2", name: "Arduino", about: "Programs small boards." }
+        ] }
+    ]
+    readonly property var ai: [
+        { title: "Helpers that write code", items: [
+            { id: "t3-code", name: "T3 Code", about: "A window for Codex, Claude Code…", tool: "t3-code" },
+            { id: "claude-code", name: "Claude Code", about: "Type claude in the terminal.", tool: "claude-code" },
+            { id: "codex", name: "Codex", about: "Type codex in the terminal.", tool: "codex" },
+            { id: "mistral-vibe", name: "Mistral Vibe", about: "Type vibe in the terminal.", tool: "mistral-vibe" },
+            { id: "opencode", name: "OpenCode", about: "Type opencode in the terminal.", tool: "opencode" }
+        ] },
+        { title: "AI that runs on this PC", items: [
+            { id: "unsloth", name: "Unsloth", about: "Runs models, and trains your own.", tool: "unsloth" },
+            { id: "llama.cpp", name: "llama.cpp", about: "Type llama in the terminal.", tool: "llama.cpp" },
+            { id: "comfyui", name: "ComfyUI", about: "Makes pictures and video.", tool: "comfyui" },
+            { id: "com.openwebui.open-webui", name: "Open WebUI", about: "A chat window for your own models." },
+            { id: "ai.lmstudio.lm-studio", name: "LM Studio", about: "Find a model and chat with it." },
+            { id: "ai.jan.Jan", name: "Jan", about: "Like ChatGPT, but on your PC." }
+        ] }
     ]
 
     readonly property var steps: [
         { page: look, name: "Look" },
         { page: browserPage, name: "Browser" },
-        { page: gamesPage, name: "Games" },
-        { page: codePage, name: "Coding" }
+        { page: gamesPage, name: "Games", groups: games },
+        { page: appsPage, name: "Apps", groups: apps },
+        { page: codePage, name: "Coding", groups: coding },
+        { page: aiPage, name: "AI", groups: ai }
     ].concat(pc.canMoveIn ? [{ page: movePage, name: "From Windows" }] : [], [{ page: setupPage, name: "Set up" }])
     property int step: 0
     readonly property bool last: step === steps.length - 1
@@ -61,10 +170,11 @@ Window {
             jobs = plan();
         next.forceActiveFocus();
     }
+    function itemsOf(step) { return [].concat(...(step.groups ?? []).map(g => g.items)); }
     function plan() {
         const all = browsers.filter(b => b.id === browser).map(b => ({ what: "browser", name: b.name, id: b.id }))
-            .concat(launchers.filter(l => ticked[l.id]).map(l => ({ what: "app", name: l.name, id: l.id })),
-                    tools.filter(t => ticked[t.id]).map(t => ({ what: "tool", name: t.name, id: t.brew ?? t.id })));
+            .concat([].concat(...steps.map(itemsOf)).filter(i => ticked[i.id])
+                         .map(i => ({ what: i.tool ? "tool" : "app", name: i.name, id: i.tool ?? i.id })));
         const done = jobs.filter(j => j.state === "done").map(j => j.id);
         return all.map(j => Object.assign(j, { state: done.includes(j.id) ? "done" : "waiting" }));
     }
@@ -91,10 +201,10 @@ Window {
 
     Connections {
         target: pc
-        // "Installing 2/5… ███ 47%  25.2 MB/s"
+        // "Installing 2/5… ███ 47%  25.2 MB/s", or curl's "###  47.3%"
         function onSaid(line) {
             const of = line.match(/(\d+)\/(\d+)…/);
-            const percent = line.match(/(\d+)%/);
+            const percent = line.match(/(\d+)(?:\.\d+)?%/);
             if (percent)
                 root.part = Math.max(root.part, of ? (of[1] - 1 + percent[1] / 100) / of[2] : percent[1] / 100);
         }
@@ -200,8 +310,13 @@ Window {
         Layout.fillWidth: true
         Layout.fillHeight: true
         padding: 16
-        implicitHeight: words.implicitHeight + 28
+        topPadding: 13
+        bottomPadding: 13
+        implicitHeight: words.implicitHeight + 26
         onVisualFocusChanged: if (visualFocus) view.show(this)
+        // Space ticks, Enter goes on.
+        Keys.onReturnPressed: next.click()
+        Keys.onEnterPressed: next.click()
         Accessible.role: round ? Accessible.RadioButton : Accessible.CheckBox
         Accessible.name: item.name + ". " + item.about + (here ? " Already here." : "")
         Accessible.checkable: true
@@ -231,6 +346,7 @@ Window {
             }
             ColumnLayout {
                 id: words
+                Layout.alignment: Qt.AlignTop
                 Layout.fillWidth: true
                 spacing: 2
                 RowLayout {
@@ -317,6 +433,8 @@ Window {
                         Accessible.name: modelData.name
                         Accessible.checkable: true
                         Accessible.checked: on
+                        Keys.onReturnPressed: next.click()
+                        Keys.onEnterPressed: next.click()
                         onClicked: if (!on) {
                             root.dark = !root.dark;
                             pc.look(root.dark ? "dark" : "light");
@@ -353,14 +471,16 @@ Window {
         Page {
             heading: "Which browser do you want?"
             about: "Every link opens in the one you pick. You can add others later from the app store."
-            Repeater {
-                model: root.browsers
-                Choice {
-                    required property var modelData
-                    item: modelData
-                    round: true
-                    on: root.browser === item.id
-                    onClicked: root.browser = item.id
+            Pair {
+                Repeater {
+                    model: root.browsers
+                    Choice {
+                        required property var modelData
+                        item: modelData
+                        round: true
+                        on: root.browser === item.id
+                        onClicked: root.browser = item.id
+                    }
                 }
             }
         }
@@ -368,24 +488,57 @@ Window {
 
     Component {
         id: gamesPage
-        Page {
+        Picks {
             heading: "Where are your games?"
-            about: "Steam and Lutris came with LyfeOS. Tick Heroic if you have games there."
-            Repeater { model: root.launchers; Ticked {} }
+            about: "Steam and Lutris came with LyfeOS. Tick what else you play with."
+            groups: root.games
+        }
+    }
+    Component {
+        id: appsPage
+        Picks {
+            heading: "Which apps do you want?"
+            about: "Tick as many as you like. They install together at the end."
+            groups: root.apps
+        }
+    }
+    Component {
+        id: codePage
+        Picks {
+            heading: "Do you write code?"
+            about: "Tick what you use. Git is already here. If you don't code, skip this."
+            groups: root.coding
+        }
+    }
+    Component {
+        id: aiPage
+        Picks {
+            heading: "Do you want AI tools?"
+            about: "The helpers need an account. What runs on this PC works offline, but each model is a download of several GB."
+            groups: root.ai
         }
     }
 
-    Component {
-        id: codePage
-        Page {
-            heading: "Do you write code?"
-            about: "Tick what you use. Git is already here. If you don't code, skip this."
-            GridLayout {
-                columns: 2
-                uniformCellWidths: true
-                rowSpacing: 12
-                columnSpacing: 12
-                Repeater { model: root.tools; Ticked {} }
+    component Pair: GridLayout {
+        columns: 2
+        uniformCellWidths: true
+        rowSpacing: 10
+        columnSpacing: 12
+    }
+    component Picks: Page {
+        property var groups
+        Repeater {
+            model: parent.groups
+            ColumnLayout {
+                required property var modelData
+                Layout.bottomMargin: 16
+                spacing: 12
+                Words {
+                    text: parent.modelData.title
+                    font.weight: Font.DemiBold
+                    Accessible.role: Accessible.Heading
+                }
+                Pair { Repeater { model: modelData.items; Ticked {} } }
             }
         }
     }
@@ -436,6 +589,7 @@ Window {
                             readonly property var it: root.jobs[index] ?? { name: "", state: "" }
                             readonly property bool now: it.state === "busy"
                             Layout.preferredHeight: root.px(36)
+                            onNowChanged: if (now) view.show(this)
                             spacing: 14
                             Item {
                                 implicitWidth: 20
@@ -595,14 +749,24 @@ Window {
                 Layout.fillHeight: true
                 // Room for the ring around what has the focus.
                 Layout.margins: -8
+                Layout.rightMargin: -24
                 leftMargin: 8
-                rightMargin: 8
+                rightMargin: 24
                 topMargin: 8
                 bottomMargin: 8
                 clip: true
-                contentWidth: width - 16
+                contentWidth: width - 32
                 contentHeight: page.height
                 boundsBehavior: Flickable.StopAtBounds
+                T.ScrollBar.vertical: T.ScrollBar {
+                    policy: T.ScrollBar.AlwaysOn
+                    visible: view.contentHeight + 16 > view.height
+                    implicitWidth: 6
+                    contentItem: Rectangle {
+                        radius: 3
+                        color: parent.pressed || parent.hovered ? root.muted : root.line
+                    }
+                }
                 function show(item) {
                     const top = item.mapToItem(contentItem, 0, 0).y - 8;
                     contentY = Math.max(Math.min(contentY, top), top + item.height + 16 - height);
@@ -649,15 +813,13 @@ Window {
                     quiet: true
                     visible: root.last ? next.start && !root.busy : root.step > 0
                     onClicked: {
-                        const at = root.steps[root.step].page;
-                        if (at === browserPage)
+                        const at = root.steps[root.step];
+                        if (at.page === browserPage)
                             root.browser = "";
-                        else if (at === gamesPage || at === codePage) {
-                            const kept = Object.assign({}, root.ticked);
-                            for (const item of at === gamesPage ? root.launchers : root.tools)
-                                delete kept[item.id];
-                            root.ticked = kept;
-                        }
+                        const kept = Object.assign({}, root.ticked);
+                        for (const item of root.itemsOf(at))
+                            delete kept[item.id];
+                        root.ticked = kept;
                         root.last ? root.close() : root.go(root.step + 1);
                     }
                 }

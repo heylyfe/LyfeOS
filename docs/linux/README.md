@@ -12,7 +12,7 @@ A Linux system of our own: Bazzite (Steam, AMD drivers) under the LyfeOS name, w
 4. The installer opens by itself. Pick the language, the desktop and the drive, then a name with a password. The last page says which drive changes and which ones are not touched. Press Install, then restart and take the stick out.
 5. Only with Secure Boot on: a blue screen appears once. With the arrow keys and Enter, choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos` (nothing shows while you type), and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
 6. The first start says "Preparing System" and the PC may restart once by itself. Then sign in.
-7. The welcome screen opens once: dark or light, a browser, Heroic for Epic and GOG games, and coding tools. Every page can be skipped. It downloads what you pick, so connect to the internet first. It stays in the menu as **Welcome**.
+7. The welcome screen opens once: dark or light, a browser, games, apps, coding tools and AI tools. Every page can be skipped. It downloads what you pick, so connect to the internet first. It stays in the menu as **Welcome**.
 
 Picked "Continue boot" by mistake, and now it says `bad shim signature`? Turn Secure Boot off in the BIOS, start LyfeOS, run `ujust enroll-secure-boot-key` in the terminal, turn Secure Boot on again, and do step 5 with the password `universalblue`.
 
@@ -53,7 +53,7 @@ Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app
 
 Decisions, and why:
 
-- **The welcome screen ships no apps.** Browsers and Heroic come from Flathub, coding tools from Homebrew (Visual Studio Code from the tap of Bazzite's makers), each under its own licence and with its own updates. It takes the place of Bazzite Portal, whose extras still work in the terminal with `ujust`.
+- **The welcome screen ships no apps.** Apps come from Flathub, coding and AI tools mostly from Homebrew (Visual Studio Code from the tap of Bazzite's makers), ComfyUI from its makers' own download, each under its own licence and with its own updates. It takes the place of Bazzite Portal, whose extras still work in the terminal with `ujust`.
 - **Bazzite's kernel stays.** It is made for games, and it is signed. The stick itself starts with Fedora's kernel, because every Secure Boot PC already trusts that one.
 - **`ID=bazzite` stays** in `/usr/lib/os-release`, and so does the image name in Bazzite's own info file. Boot files and Bazzite's scripts look them up.
 - **The installer never picks a drive or "Erase" for you** when there is something to lose. Our pages are English only for now.
@@ -70,7 +70,7 @@ That image is public, like this repository: anyone can download it, and installe
 
 ## Limits
 
-- The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Coding tools from Homebrew only install for the PC's first account.
+- The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.

@@ -4,7 +4,7 @@ picked() {
   local has home=/var/home/test
   has=$(flatpak list --app --columns=application)
   grep -q com.brave.Browser <<< "$has" && grep -q com.heroicgameslauncher.hgl <<< "$has" &&
-    [ -x /home/linuxbrew/.linuxbrew/bin/gh ] &&
+    [ -x /home/linuxbrew/.linuxbrew/bin/uv ] && [ -x "$home/Applications/T3 Code.AppImage" ] &&
     grep -q "x-scheme-handler/https=com.brave.Browser.desktop" $home/.config/mimeapps.list &&
     if [ "$shell" = plasmashell ]; then
       grep -rq "LookAndFeelPackage=org.lyfeos.light.desktop" $home/.config/kdeglobals $home/.config/kdedefaults

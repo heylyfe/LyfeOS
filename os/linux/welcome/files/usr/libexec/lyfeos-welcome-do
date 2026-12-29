@@ -5,14 +5,40 @@
 #   lyfeos-welcome-do online              says "yes" when the internet works
 #   lyfeos-welcome-do browser NAME        an app from Flathub, which then opens links
 #   lyfeos-welcome-do app NAME            an app from Flathub
-#   lyfeos-welcome-do tool NAME           a tool from Homebrew
+#   lyfeos-welcome-do tool NAME           a tool from Homebrew, or comfyui
 set -euo pipefail
 export LC_ALL=C.UTF-8
 
 brew=/home/linuxbrew/.linuxbrew
+comfy=~/Applications/ComfyUI.AppImage
 xfce() { [[ ${XDG_CURRENT_DESKTOP:-} == *XFCE* ]]; }
 xfset() { xfconf-query -c "$1" -p "$2" -n -t string -s "$3"; }
 flathub() { flatpak install --system --or-update -y flathub "$1"; }
+
+# Neither Flathub nor Homebrew has ComfyUI for Linux, so this gets the file its
+# makers offer. It updates itself, and asks about the graphics card when opened.
+comfyui() {
+    local tmp
+    mkdir -p ~/Applications ~/.local/share/{applications,icons}
+    tmp=$(mktemp -d ~/Applications/.comfyui-XXXX)
+    trap "rm -rf '$tmp'" EXIT
+    curl -fL --retry 3 --progress-bar -o "$tmp/app" https://dl.todesktop.com/241130tqe9q3y/linux/appimage/x64 2>&1 | stdbuf -oL tr '\r' '\n'
+    chmod +x "$tmp/app"
+    (cd "$tmp" && ./app --appimage-extract 'usr/share/icons/*' > /dev/null)
+    cp "$tmp"/squashfs-root/usr/share/icons/hicolor/1024x1024/apps/*.png ~/.local/share/icons/comfyui.png
+    mv "$tmp/app" "$comfy"
+    cat > ~/.local/share/applications/comfyui.desktop <<END
+[Desktop Entry]
+Type=Application
+Name=ComfyUI
+Comment=Makes pictures and video
+Exec="$comfy" %U
+Icon=$HOME/.local/share/icons/comfyui.png
+StartupWMClass=comfy-desktop
+MimeType=x-scheme-handler/comfy;
+Categories=Graphics;
+END
+}
 
 case $1 in
 look)
@@ -34,7 +60,8 @@ look)
     fi ;;
 installed)
     flatpak list --app --columns=application
-    ls $brew/Cellar $brew/Caskroom 2>/dev/null || true ;;
+    ls $brew/Cellar $brew/Caskroom 2>/dev/null || true
+    [ ! -e "$comfy" ] || echo comfyui ;;
 online)
     [ "$(nmcli networking connectivity check)" != full ] || echo yes ;;
 app)
@@ -54,6 +81,7 @@ browser)
         done
     fi ;;
 tool)
+    if [ "$2" = comfyui ]; then comfyui; exit; fi
     # The first start unpacks Homebrew, which can still be going on.
     for _ in {1..60}; do
         if [ -e /etc/.linuxbrew ]; then break; fi
