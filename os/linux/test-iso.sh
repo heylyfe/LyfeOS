@@ -3,8 +3,9 @@
 # and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
 # mtools and dosfstools.
 #   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
-# Without the last word LyfeOS gets an empty drive. With it, the drive looks like
-# Windows made it, and everything on it has to be the same afterwards.
+# Without the last word LyfeOS gets an empty drive, and XFCE. With it, the drive
+# looks like Windows made it, and everything on it has to be the same afterwards;
+# LyfeOS gets KDE there.
 set -euo pipefail
 
 iso=$(realpath "$1")
@@ -12,6 +13,8 @@ mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
+shell=xfce4-panel
+[ "$mode" != beside-windows ] || shell=plasmashell
 password=(l y f e o s 1 2 3)
 qemu=
 trap '[ -z "$qemu" ] || kill "$qemu" 2>/dev/null || true; rm -rf "$work"' EXIT
@@ -135,6 +138,9 @@ echo "== Someone clicks through the installer"
 picture 1-language
 click 365 754; sleep 6; picture 1-time      # No Back here, so Next is further left
 next
+[ $shell = plasmashell ] || click 594 215       # The second desktop
+sleep 2; picture 1-desktop
+next
 if [ "$mode" = beside-windows ]; then
   picture 1-drives
   click 594 140; sleep 15        # The first drive
@@ -163,7 +169,8 @@ picture 1-installed
 wait $qemu || true
 
 echo "== The PC asks once to trust Bazzite's kernel, then LyfeOS starts"
-cat > "$work/check.sh" <<'E3'
+echo "shell=$shell" > "$work/check.sh"
+cat >> "$work/check.sh" <<'E3'
 # The first start sets the PC up and may restart it once, which ends this
 # script; it runs again on the next start.
 until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do sleep 3; done
@@ -176,14 +183,17 @@ findmnt -t btrfs
 lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
 cat /boot/grub2/custom.cfg 2>/dev/null
 systemctl --failed --no-pager
-free -m
 bootc status --json | jq -e '.status.booted.image.image.image == "ghcr.io/heylyfe/lyfeos-linux:stable"' &&
   [ "$PRETTY_NAME" = LyfeOS ] && id test && echo TEST-STARTED || { echo TEST-FAILED; exit; }
 for _ in {1..60}; do
-  pgrep -u test -x plasmashell > /dev/null && echo TEST-DESKTOP && exit
+  pgrep -u test -x $shell > /dev/null && break
   sleep 3
 done
-echo TEST-FAILED
+pgrep -u test -x $shell > /dev/null || { ps -u test; echo TEST-FAILED; exit; }
+echo TEST-DESKTOP
+sleep 40
+ps -u test -o comm=,rss= --sort=-rss | head -n 15
+free -m
 E3
 start installed "$work/check.sh"
 sleep 25
@@ -201,6 +211,9 @@ press "${password[@]}" ret
 wait_for TEST-DESKTOP 4
 sleep 45
 picture 6-desktop
+press meta_l; sleep 4; picture 6-launcher
+press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
+press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
 
 if [ "$mode" = beside-windows ]; then

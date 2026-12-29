@@ -198,6 +198,126 @@ index 8b0c0bd..56246b6 100644
                                  />
                              </FlexItem>
                          </Flex>
+diff --git a/src/components/desktop/Desktop.jsx b/src/components/desktop/Desktop.jsx
+new file mode 100644
+index 0000000..d5d873c
+--- /dev/null
++++ b/src/components/desktop/Desktop.jsx
+@@ -0,0 +1,89 @@
++/*
++ * Copyright (C) 2026 LyfeOS contributors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++/* Which of the two desktops the first sign-in opens. Both get installed. */
++import cockpit from "cockpit";
++
++import React, { useContext, useEffect, useState } from "react";
++import { Content } from "@patternfly/react-core/dist/esm/components/Content/index.js";
++import { Form, FormGroup } from "@patternfly/react-core/dist/esm/components/Form/index.js";
++import { Radio } from "@patternfly/react-core/dist/esm/components/Radio/index.js";
++
++import { PageContext } from "../../contexts/Common.jsx";
++
++const DESKTOPS = [
++    {
++        description: "For most PCs, and the best one for games. More to change to your taste.",
++        id: "plasma",
++        name: "KDE",
++    },
++    {
++        description: "Lighter and simpler. For an older PC, or if you like less on your screen.",
++        id: "xfce",
++        name: "XFCE",
++    },
++];
++
++/* lyfeos.ks reads it when LyfeOS is on the drive. No file means KDE. */
++const choice = cockpit.file("/run/lyfeos-desktop", { superuser: "try" });
++
++const useDesktop = () => {
++    const [desktop, setDesktop] = useState();
++
++    useEffect(() => {
++        choice.read()
++                .then(content => setDesktop(content?.trim() || DESKTOPS[0].id))
++                .catch(() => setDesktop(DESKTOPS[0].id));
++    }, []);
++
++    return [desktop, setDesktop];
++};
++
++export const Desktop = ({ idPrefix, onCritFail }) => {
++    const { setIsFormValid } = useContext(PageContext) ?? {};
++    const [desktop, setDesktop] = useDesktop();
++
++    useEffect(() => {
++        setIsFormValid(desktop !== undefined);
++    }, [desktop, setIsFormValid]);
++
++    const onSelect = id => {
++        // No Next until it is written down
++        setIsFormValid(false);
++        choice.replace(id + "\n")
++                .then(() => {
++                    setDesktop(id);
++                    setIsFormValid(true);
++                })
++                .catch(onCritFail({ context: "Your desktop could not be saved." }));
++    };
++
++    return (
++        <Form onSubmit={e => { e.preventDefault(); return false }}>
++            <FormGroup isStack role="radiogroup" aria-label="Desktop" className="anaconda-screen-method-drives">
++                {DESKTOPS.map(({ description, id, name }) => (
++                    <Radio
++                      className="anaconda-screen-method-drive"
++                      description={description}
++                      id={idPrefix + "-" + id}
++                      isChecked={desktop === id}
++                      key={id}
++                      label={name}
++                      name={idPrefix}
++                      onChange={() => onSelect(id)}
++                    />
++                ))}
++            </FormGroup>
++            <Content component="p">
++                You can switch later. Sign out, and pick the other one on the sign-in screen. Your files stay the same.
++            </Content>
++        </Form>
++    );
++};
++
++export const DesktopReviewDescription = () => {
++    const [desktop] = useDesktop();
++
++    return DESKTOPS.find(({ id }) => id === desktop)?.name;
++};
+diff --git a/src/components/desktop/index.js b/src/components/desktop/index.js
+new file mode 100644
+index 0000000..b038c6e
+--- /dev/null
++++ b/src/components/desktop/index.js
+@@ -0,0 +1,19 @@
++/*
++ * Copyright (C) 2026 LyfeOS contributors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ */
++
++import { Desktop, DesktopReviewDescription } from "./Desktop.jsx";
++
++export { DesktopReviewDescription };
++
++export class Page {
++    _description = "Pick the desktop that opens after signing in.";
++
++    constructor () {
++        this.component = Desktop;
++        this.id = "anaconda-screen-desktop";
++        this.label = "Desktop";
++        this.title = "Pick your desktop";
++    }
++}
 diff --git a/src/components/installation/Feedback.jsx b/src/components/installation/Feedback.jsx
 deleted file mode 100644
 index 4c94995..0000000
@@ -1102,7 +1222,7 @@ index c50e78a..8a61ffd 100644
                      <FlexItem>
                          <ChangeHostname
 diff --git a/src/components/review/ReviewConfiguration.jsx b/src/components/review/ReviewConfiguration.jsx
-index 34d4366..0595453 100644
+index 34d4366..f21ca88 100644
 --- a/src/components/review/ReviewConfiguration.jsx
 +++ b/src/components/review/ReviewConfiguration.jsx
 @@ -9,6 +9,7 @@ import { Alert } from "@patternfly/react-core/dist/esm/components/Alert/index.js
@@ -1121,7 +1241,15 @@ index 34d4366..0595453 100644
      PageContext,
      PayloadContext,
      StorageContext,
-@@ -40,6 +40,7 @@ import {
+@@ -33,6 +33,7 @@ import { EmptyStatePanel } from "cockpit-components-empty-state";
+ import { AnacondaWizardFooter } from "../AnacondaWizardFooter.jsx";
+ import { DateAndTimeReviewDescription } from "../datetime/index.js";
+ import { usePageComplete as useDatetimePageComplete } from "../datetime/usePageComplete.js";
++import { DesktopReviewDescription } from "../desktop/index.js";
+ import { InstallationLanguageReviewDescription } from "../localization/index.js";
+ import { usePageComplete as useLocalizationPageComplete } from "../localization/usePageComplete.js";
+ import { usePageComplete as useSoftwarePageComplete } from "../software/usePageComplete.js";
+@@ -40,6 +41,7 @@ import {
      StorageInstallationReviewSummary,
      StorageScenarioReviewDescription,
  } from "../storage/index.js";
@@ -1129,7 +1257,7 @@ index 34d4366..0595453 100644
  import { useScenario } from "../storage/installation-method/InstallationScenario.jsx";
  import { usePageComplete as useStorageInstallationPageComplete } from "../storage/installation-method/usePageComplete.jsx";
  import { AccountsReviewDescription } from "../users/index.js";
-@@ -77,7 +78,6 @@ const ReviewDescriptionList = ({ children }) => {
+@@ -77,7 +79,6 @@ const ReviewDescriptionList = ({ children }) => {
  };
  
  export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, goToProgressPage, pauseAtSummary }) => {
@@ -1137,7 +1265,7 @@ index 34d4366..0595453 100644
      const userInterfaceConfig = useContext(UserInterfaceContext);
      const hiddenScreens = userInterfaceConfig.hidden_webui_pages || [];
      const { goToStepById } = useWizardContext();
-@@ -173,7 +173,10 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -173,7 +174,10 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
                      <IncompleteStepIndicator />
                  </FlexItem>
              )}
@@ -1149,7 +1277,7 @@ index 34d4366..0595453 100644
          </Flex>
      );
  
-@@ -181,6 +184,20 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -181,6 +185,20 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
          ? <AccountsReviewDescription />
          : <IncompleteStepIndicator />;
  
@@ -1170,7 +1298,7 @@ index 34d4366..0595453 100644
      return (
          <Flex spaceItems={{ default: "spaceItemsMd" }} direction={{ default: "column" }}>
              {reviewValidationPending
-@@ -215,17 +232,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -215,17 +233,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
                                  {_("Some installation steps still need to be completed before you can continue.")}
                              </Alert>
                          </FlexItem>}
@@ -1189,7 +1317,7 @@ index 34d4366..0595453 100644
                          <FlexItem>
                              <ReviewDescriptionList>
                                  <ReviewDescriptionList>
-@@ -238,7 +245,7 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+@@ -238,9 +246,14 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
                                  {!hiddenScreens.includes("anaconda-screen-date-time") &&
                                  <ReviewDescriptionListItem
                                    id={`${SCREEN_ID}-target-system-timezone`}
@@ -1197,8 +1325,15 @@ index 34d4366..0595453 100644
 +                                  term={_("Time zone")}
                                    description={timezoneDescription}
                                  />}
++                                <ReviewDescriptionListItem
++                                  id={`${SCREEN_ID}-target-system-desktop`}
++                                  term="Desktop"
++                                  description={<DesktopReviewDescription />}
++                                />
                                  {!softwarePageHidden &&
-@@ -266,14 +273,14 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
+                                 <ReviewDescriptionListItem
+                                   id={`${SCREEN_ID}-target-system-software`}
+@@ -266,14 +279,14 @@ export const ReviewConfiguration = ({ autoProceedBlockedRef, automatedInstall, g
                                  <ReviewDescriptionList>
                                      <ReviewDescriptionListItem
                                        id={`${SCREEN_ID}-target-system-mode`}
@@ -1215,7 +1350,7 @@ index 34d4366..0595453 100644
                                        description={storageDescription}
                                      />
                                  </ReviewDescriptionList>
-@@ -290,7 +297,6 @@ const useConfirmationCheckboxLabel = () => {
+@@ -290,7 +303,6 @@ const useConfirmationCheckboxLabel = () => {
      const originalDevices = useOriginalDevices();
      const plannedActions = usePlannedActions();
      const { diskSelection } = useContext(StorageContext);
@@ -1223,7 +1358,7 @@ index 34d4366..0595453 100644
      const selectedDisks = diskSelection.selectedDisks;
  
      const relevantDevices = selectedDisks
-@@ -304,17 +310,19 @@ const useConfirmationCheckboxLabel = () => {
+@@ -304,17 +316,19 @@ const useConfirmationCheckboxLabel = () => {
      const someDevicesDeleted = deletedDevices.length > 0 && deletedDevices.length < relevantDevices.length;
      const someDevicesResized = resizedDevices.length > 0;
  
@@ -1249,7 +1384,7 @@ index 34d4366..0595453 100644
              setScenarioConfirmationLabel(allDevicesDeletedText);
          } else if (someDevicesDeleted) {
              setScenarioConfirmationLabel(someDevicesDeletedText);
-@@ -323,7 +331,7 @@ const useConfirmationCheckboxLabel = () => {
+@@ -323,7 +337,7 @@ const useConfirmationCheckboxLabel = () => {
          } else {
              setScenarioConfirmationLabel("");
          }
@@ -1284,6 +1419,26 @@ index 1572afd..70ad504 100644
 +        this.title = "Ready to install";
      }
  }
+diff --git a/src/components/steps.js b/src/components/steps.js
+index 5564bcd..c53cc56 100644
+--- a/src/components/steps.js
++++ b/src/components/steps.js
+@@ -7,6 +7,7 @@ import cockpit from "cockpit";
+ import { debug } from "../helpers/log.js";
+ 
+ import { Page as PageDateAndTime } from "./datetime/index.js";
++import { Page as PageDesktop } from "./desktop/index.js";
+ import { Page as PageProgress } from "./installation/index.js";
+ import { Page as PageInstallationLanguage } from "./localization/index.js";
+ import { Page as PageNetworkConfiguration } from "./network/index.js";
+@@ -26,6 +27,7 @@ export const getSteps = (automatedInstall, userInterfaceConfig, args) => {
+         new PageInstallationLanguage(args),
+         new PageNetworkConfiguration(args),
+         new PageDateAndTime(args),
++        new PageDesktop(args),
+         new PageSoftwareSelection(args),
+         new PageInstallationMethod(args),
+         new PageStorageConfiguration(args),
 diff --git a/src/components/storage/installation-method/BesideWindows.jsx b/src/components/storage/installation-method/BesideWindows.jsx
 new file mode 100644
 index 0000000..865c7af

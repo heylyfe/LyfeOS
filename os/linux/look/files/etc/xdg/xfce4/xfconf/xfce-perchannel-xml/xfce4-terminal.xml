@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The colours of konsole/LyfeOS.colorscheme -->
+<channel name="xfce4-terminal" version="1.0">
+  <property name="font-name" type="string" value="Fira Code 11"/>
+  <property name="color-foreground" type="string" value="#f5f5f2"/>
+  <property name="color-background" type="string" value="#17171b"/>
+  <property name="color-cursor" type="string" value="#d96c8a"/>
+  <property name="color-cursor-use-default" type="bool" value="false"/>
+  <property name="color-palette" type="string" value="#2e2e36;#f28b95;#8fd4a4;#f2cc6b;#7fa6f9;#c4b5ed;#8ccbd8;#d8d8d2;#6b7280;#ffb0b8;#b4e8c4;#f2e8b8;#a6c9f5;#f2c4d8;#b5e4ec;#ffffff"/>
+  <property name="misc-menubar-default" type="bool" value="false"/>
+  <property name="misc-default-geometry" type="string" value="90x26"/>
+  <property name="scrolling-bar" type="string" value="TERMINAL_SCROLLBAR_NONE"/>
+  <property name="misc-cursor-shape" type="string" value="TERMINAL_CURSOR_SHAPE_IBEAM"/>
+</channel>

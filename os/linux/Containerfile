@@ -1,4 +1,4 @@
-# LyfeOS for Linux: Bazzite (KDE) with our name on it. See docs/linux/README.md.
+# LyfeOS for Linux: Bazzite with our name on it. See docs/linux/README.md.
 FROM ghcr.io/ublue-os/bazzite:stable
 
 RUN --mount=type=bind,source=.,target=/ctx bash /ctx/build.sh
