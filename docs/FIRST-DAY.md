@@ -233,7 +233,9 @@ cargo run --locked --manifest-path apps\jarvis-host\Cargo.toml --bin jarvis-host
 
 You should see the pill for about two seconds, then "mic-test complete".
 
-**22. Let Claude set up the voice part.** It has many paths and downloads, so don't do it by hand. Keep the Claude desktop app open on the PC and paste this in the project chat:
+**22. Get the model.** In Settings, JARVIS, "What JARVIS thinks with", press Download on both rows (1.1 GB together). JARVIS finds them by itself.
+
+**22b. Let Claude set up the voice part.** It has many paths and downloads, so don't do it by hand. Keep the Claude desktop app open on the PC and paste this in the project chat:
 
 ```text
 Set up JARVIS and Echo on my Windows PC with Remote Control, in D:\LyfeOS\vibe-main.

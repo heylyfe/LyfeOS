@@ -1172,7 +1172,7 @@ Use /ponytail and /i-have-adhd.
 
 Where: apps/jarvis-host, desktop-agent, dictation, vault-mcp, apps/setup
 
-These four need many commands to start today. Add them to the pack as choices, off by default. Models are not in Git or in the pack: show each file with its size, licence and source, and download only after a yes, with a checksum and resume. Keep every GPL voice part in its own process and its own component. Never touch an installed Unsloth. Do TEST-10 and TEST-11 first.
+These four need many commands to start today. Add them to the pack as choices, off by default. The language model part is done: Settings downloads the engine and LFM 3 (crates/ai-downloads) and jarvis-host finds them; reuse it for the rest. Models are not in Git or in the pack: show each file with its size, licence and source, and download only after a yes, with a checksum and resume. Keep every GPL voice part in its own process and its own component. Never touch an installed Unsloth. Do TEST-10 and TEST-11 first.
 
 Use /design, /frontend-design and /master-design (and /motion-design if anything moves). Show a picture in light and dark; for a new layout, show drawings to the owner first.
 Test on GitHub's Windows with a temporary workflow on your branch, and remove that workflow before you finish.
