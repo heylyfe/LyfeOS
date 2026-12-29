@@ -48,7 +48,7 @@ tell() {
   from_now
   printf 'id=%s\n%s\n' $job "$1" > "$work/web/new"
   mv "$work/web/new" "$work/web/job"
-  wait_for "TEST-DID-$job\$" 25
+  wait_for "TEST-DID-$job\\." 25
 }
 
 cat > "$work/agent.sh" <<'E1'
@@ -62,7 +62,7 @@ while sleep 1; do
   id=$(sed -n '1s/id=//p' /run/job)
   [ "$id" != "$(cat $last 2>/dev/null)" ] || continue
   echo "$id" > $last
-  if bash -ex /run/job; then echo "TEST-DID-$id"; else
+  if bash -ex /run/job; then echo "TEST-DID-$id."; else
     journalctl -b --no-pager -u 'greenboot*' -u 'lyfeos*' -u 'uupd*' | tail -n 60
     echo TEST-FAILED
   fi
@@ -77,7 +77,7 @@ restart='systemd-run --on-active=2 systemctl reboot'
 get() { tell "staged='.status.staged != null'; $take; $restart"; }
 skip() { tell "staged='.status.staged == null'; $take"; }
 came_up() { wait_for "TEST-UP $1\\." "$2"; wait_for TEST-HEALTHY 8; }
-sign_in() { sleep 15; press "${password[@]}" ret; }
+sign_in() { sleep 15; press shift; sleep 2; press "${password[@]}" ret; }
 same_files='cd /home/test && sha256sum --quiet -c /var/lib/lyfeos-test-sums && wc -l < /var/lib/lyfeos-test-sums'
 went_back='grep "FALLBACK BOOT" /etc/motd.d/boot-status; if grub2-editenv /boot/grub2/grubenv list | grep -E "boot_counter|greenboot_next"; then exit 1; fi'
 
@@ -93,6 +93,7 @@ location = "10.0.2.2:5000/lyfeos-linux"
 insecure = true
 E2
 mkdir -p /home/test/Documents
+set +x
 for i in {1..200}; do head -c $((RANDOM * 30)) /dev/urandom > "/home/test/Documents/file $i"; done
 chown -R test:test /home/test/Documents
 cd /home/test && find Documents -type f -print0 | xargs -0 sha256sum > /var/lib/lyfeos-test-sums'

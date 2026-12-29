@@ -1,0 +1,72 @@
+# Temporary, while PR 219 is being written: tests both drives at once and keeps them.
+name: Linux updates dev
+on:
+  pull_request:
+    paths: ["os/linux/**", ".github/workflows/linux-updates-dev.yml"]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: linux-updates-dev
+  cancel-in-progress: true
+env:
+  LYFEOS_WORK: /var/tmp/lyfeos-iso
+  DISK_RUN: ""      # The run whose installed drives to use again.
+jobs:
+  updates:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [beside-windows, empty-drive]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Make room and get the tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift
+          sudo docker image prune --all --force > /dev/null
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            podman squashfs-tools xorriso mtools dosfstools qemu-system-x86 ovmf socat netpbm \
+            ntfs-3g gdisk
+          df -h / /mnt
+      - name: Draw the pictures
+        run: if [ -f os/linux/look/make-art.sh ]; then bash os/linux/look/make-art.sh; fi
+      - name: Build
+        run: |
+          mkdir -p out
+          if [ -n "$DISK_RUN" ]; then
+            sudo podman --root $LYFEOS_WORK/store build --pull=newer --layers=false --tag ghcr.io/heylyfe/lyfeos-linux:stable \
+              --label "org.opencontainers.image.created=$(date -u +%FT%TZ)" os/linux
+          else
+            sudo env LYFEOS_WORK=$LYFEOS_WORK LYFEOS_ZSTD=3 os/linux/make-iso.sh out/LyfeOS.iso
+          fi
+      - uses: actions/download-artifact@v4
+        if: env.DISK_RUN != ''
+        with:
+          name: drive-${{ matrix.mode }}
+          path: drive
+          run-id: ${{ env.DISK_RUN }}
+          github-token: ${{ github.token }}
+      - name: Test
+        run: |
+          if [ -n "$DISK_RUN" ]; then
+            mkdir -p /var/tmp/drive out/test
+            zstd -dc drive/drive.tar.zst | sudo tar -C /var/tmp/drive -xS
+            sudo env LYFEOS_WORK=$LYFEOS_WORK os/linux/test-updates.sh /var/tmp/drive $PWD/out/test ${{ matrix.mode }}
+          else
+            sudo env LYFEOS_WORK=$LYFEOS_WORK LYFEOS_KEEP=$PWD/out/drive.tar.zst os/linux/test-iso.sh out/LyfeOS.iso out/test ${{ matrix.mode }}
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-${{ matrix.mode }}
+          path: out/test
+      - uses: actions/upload-artifact@v4
+        if: always() && env.DISK_RUN == ''
+        with:
+          name: drive-${{ matrix.mode }}
+          path: out/drive.tar.zst
+          compression-level: 0
+          retention-days: 3

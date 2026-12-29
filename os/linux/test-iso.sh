@@ -32,6 +32,7 @@ else
 fi
 
 . "$here/test-pc.sh"
+keep() { [ -z "${LYFEOS_KEEP:-}" ] || tar -C "$work" -cS disk.img vars.fd | zstd -q -T0 -3 -o "$LYFEOS_KEEP"; }   # Temporary.
 
 echo "== The stick starts and opens the installer"
 cat > "$work/install.sh" <<'E1'
@@ -162,9 +163,10 @@ if [ "$mode" = beside-windows ]; then
   wait_for FAKE-WINDOWS-STARTED 3
   picture 8-windows
   kill $qemu; wait $qemu || true
+  keep
   "$here/test-updates.sh" "$work" "$out" beside-windows
   echo "== Every file of Windows is the same"
   "$here/test-windows-drive.sh" check "$work/disk.img"
 fi
-[ "$mode" = beside-windows ] || { turn_off; "$here/test-updates.sh" "$work" "$out"; }
+[ "$mode" = beside-windows ] || { turn_off; keep; "$here/test-updates.sh" "$work" "$out"; }
 echo "== All of it worked"
