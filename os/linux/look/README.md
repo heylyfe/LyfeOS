@@ -9,12 +9,23 @@ One rose, from power-on to desktop: a bud breathes while the computer starts and
 | Window frames, compiled in the image build | `windows/` |
 | Lock screen layout, as a patch on KDE's file | `lock/` |
 | Startup screen | `files/usr/share/plymouth/themes/lyfeos` |
+| XFCE: the same bar, windows and launcher | `xfce.sh`, `files/etc/xdg/xfce4`, `art/src/xfce.rs`, `art/xfce` |
 | Icons, pointers, colours, bar and menu frames, rose pictures | drawn by `art/` into `made/` |
 
 ## Build
 
 1. `./make-art.sh` draws `made/` (never in Git). Give it a folder of the LyfeOS photos to add them as wallpapers. Three of them have an unknown licence, so do not do that for an image that others get.
 2. In the image build: copy `files/` and `made/` over `/`, then run `build.sh` as root.
+
+## XFCE
+
+The same islands, colours, icons, pointers, wallpaper and window frames, dark or light (Settings > Appearance and Settings > Window Manager: LyfeOS or LyfeOS-dark). What differs from KDE, because XFCE can't do it:
+
+- Windows are made of small pictures: the top corners are less smooth, the bottom ones nearly square, and there is a thin frame at the sides. On a very sharp screen they do not grow with the rest.
+- The launcher is XFCE's Whisker Menu in our colours, with the categories at its side.
+- The lock screen is a card with the password over the wallpaper, without the big clock.
+- No petals while the desktop loads.
+- KDE's programs stay dark when XFCE is light.
 
 ## After an update of the base
 
