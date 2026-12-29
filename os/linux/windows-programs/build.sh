@@ -17,6 +17,14 @@ rm -rf /var/cache/libdnf5
 find /usr/lib64/wine-wow64/wine/*-windows -type f -print0 |
     xargs -0 -n 100 -P "$(nproc)" strip --strip-all
 
+# Windows code is changed while it loads. SELinux allows that only for files with
+# this label, and Fedora's rule for it misses the folders Fedora now uses. Written
+# as /usr/lib, because SELinux reads /usr/lib64 as that.
+semanage fcontext -a -t textrel_shlib_t '/usr/lib/wine-wow64/wine/.+-windows/.+'
+semanage fcontext -a -t textrel_shlib_t '/usr/share/wine/mono/.+\.(dll|exe)'
+matchpathcon /usr/lib64/wine-wow64/wine/i386-windows/ntdll.dll | grep textrel_shlib_t
+ls /usr/share/wine/mono/*/bin/*.dll | xargs matchpathcon | grep textrel_shlib_t
+
 cp -r --no-preserve=ownership "$here/files/." /
 update-desktop-database /usr/share/applications
 

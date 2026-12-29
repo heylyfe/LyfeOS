@@ -16,7 +16,7 @@ until_ok() {
   shift
   until "$@" > /dev/null; do ((SECONDS < end)) || return; sleep 1; done
 }
-stop() { echo "$1"; cat /tmp/opened.log; ps -u test -o args; find "$home/.local/share/lyfeos" -maxdepth 4; echo TEST-FAILED; exit; }
+stop() { echo "$1"; cat /tmp/opened.log; ps -u test -o args; ausearch -m avc -ts boot | grep execmod; find "$home/.local/share/lyfeos" -maxdepth 4; echo TEST-FAILED; exit; }
 window() { ps -u test -o args= | grep "^[A-Z]:.*$1"; }
 entry() { compgen -G "$home/.local/share/applications/lyfeos-windows-*.desktop"; }
 
@@ -38,3 +38,4 @@ double_click Teacup.exe
 until_ok 30 pgrep -u test -x kdialog || stop "Nothing asked about the game"
 echo TEST-GAME-ASKED
 until_ok 900 window 'Teacup.exe' && echo TEST-GAME-OPEN || { cat /tmp/opened.log; ps -u test -o args; echo TEST-GAME-DID-NOT-OPEN; }
+sleep 60 # Ending this script would close the game before its picture.
