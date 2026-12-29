@@ -197,6 +197,7 @@ fn parse_number(unit: Unit, text: &str) -> Result<i64, String> {
 /// A choice as a person reads it: the shared file keeps `high-contrast`.
 pub fn choice_name(key: &str, option: &str) -> String {
     let own = match (key, option) {
+        (settings::JARVIS_HOST_MODEL, id) => ai_downloads::model(id).name,
         (settings::THEME_SETTING, "system") => "Like Windows",
         (settings::night::DARK_WHEN, "off") => "By hand",
         (settings::night::DARK_WHEN, "sunset") => "At sunset",

@@ -1,0 +1,21 @@
+[package]
+name = "ai-downloads"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+description = "Downloads the AI engine and models JARVIS runs, checks them and finds them again"
+
+[workspace]
+
+[dependencies]
+# zip leaves the choice of what unpacks to us.
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+fs2 = "=0.4.3"
+sha2 = "=0.10.9"
+ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tempfile = "3.23"
