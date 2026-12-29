@@ -94,7 +94,7 @@ While Echo runs a task or a walkthrough, the microphone also listens for one thi
 
 **Ctrl+Alt+Shift+E freezes Echo at once**, in any app and without a model. The task ends, what it held is let go, and nothing starts until you press Resume on the pill. Saying or pressing stop again changes nothing. Change the keys in Settings, Shortcuts; new ones count after `desktop-agent` starts again. If another program has the keys, `desktop-agent` says so when it starts. Only a person can undo the freeze: the control port can freeze, but not resume.
 
-**A card after a long job.** A task that took 30 seconds or more ends with a card on the pill: how long it took and the last things it did. "Undo last action" takes back the last request the same way as saying "undo that", with the same limits. The card leaves after 20 seconds.
+**A card after a long job.** A task that took 30 seconds or more ends with a card on the pill with the last things it did. "Undo last action" takes back only the last of them, in the window it was done in. When that cannot be undone, the card says why and has no such button. The card leaves after 20 seconds.
 
 **It stops when it is stuck** (`src/session.rs`), because small models repeat themselves:
 

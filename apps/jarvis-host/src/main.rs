@@ -95,7 +95,7 @@ impl LlamaOptions {
             return Ok(());
         };
         let Some(found) = find_downloaded(&shelf, model)? else {
-            eprintln!("Settings can download a language model: AI and voice, AI models.");
+            eprintln!("Settings can download a language model: open JARVIS there.");
             return Ok(());
         };
         if self.gpu.is_none() {
