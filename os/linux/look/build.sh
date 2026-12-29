@@ -8,6 +8,9 @@ shell=/usr/share/plasma/shells/org.kde.plasma.desktop/contents/lockscreen
 # Text: Inter (OFL 1.1).
 dnf5 -y install rsms-inter-fonts
 
+# XFCE, the other desktop to pick, in the same look.
+bash "$here/xfce.sh"
+
 # Window frames: compiled against this image's own KDE, then the compiler goes.
 before=$(mktemp) after=$(mktemp) work=$(mktemp -d)
 rpm -qa --qf '%{NAME}.%{ARCH}\n' | sort -u > "$before"

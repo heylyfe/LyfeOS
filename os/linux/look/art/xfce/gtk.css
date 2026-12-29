@@ -1,0 +1,151 @@
+/* The bar: each panel is one round island, 52 high, in a panel of 64. */
+/* The panel paints its own background, clear in our settings, over any
+   other, so the island is a shadow that fills it. */
+.xfce4-panel.background {
+  color: @window_fg_color;
+  background: transparent;
+  border: 6px solid transparent;
+  border-radius: 32px;
+  box-shadow: inset 0 0 0 40px @window_bg_color,
+    inset 0 0 0 1px mix(@window_bg_color, @window_fg_color, 0.2);
+}
+
+/* A plugin with a window of its own, inside the island */
+#XfcePanelWindowWrapper.xfce4-panel.background {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.xfce4-panel.background button {
+  min-width: 0;
+  min-height: 0;
+  margin: 10px 2px;
+  padding: 0 4px;
+  color: @window_fg_color;
+  background: none;
+  border: none;
+  border-radius: 16px;
+  box-shadow: none;
+  transition: background-color 120ms ease;
+}
+
+.xfce4-panel.background button:hover {
+  background-color: alpha(@window_fg_color, 0.1);
+}
+
+.xfce4-panel.background button:active,
+.xfce4-panel.background button:checked {
+  background-color: alpha(@window_fg_color, 0.16);
+}
+
+.xfce4-panel.background button:focus-visible {
+  box-shadow: inset 0 0 0 2px @lyfeos_ring;
+}
+
+/* An open app has a line under it, the one in use a rose one. */
+#docklike-plugin button.open_group {
+  background-image: image(@lyfeos_muted);
+  background-repeat: no-repeat;
+  background-position: center bottom;
+  background-size: 12px 3px;
+}
+
+#docklike-plugin button.active_group {
+  background-image: image(@lyfeos_rose);
+  background-size: 20px 3px;
+}
+
+/* The launcher: a card like the islands, with the same room around it */
+.whiskermenu {
+  background: transparent;
+  border: 6px solid transparent;
+  border-radius: 26px;
+  box-shadow: inset 0 0 0 999px @window_bg_color,
+    inset 0 0 0 1px mix(@window_bg_color, @window_fg_color, 0.2);
+}
+
+.whiskermenu > frame {
+  margin: 24px;
+}
+.whiskermenu frame,
+.whiskermenu frame > border,
+.whiskermenu separator,
+.whiskermenu .contents,
+.whiskermenu .contents *,
+.whiskermenu scrolledwindow {
+  background-color: transparent;
+  border: none;
+}
+
+.whiskermenu .categories button {
+  font-weight: normal;
+}
+
+.whiskermenu entry {
+  min-height: 40px;
+  padding: 0 16px;
+  background-color: @view_bg_color;
+  border: 1px solid @lyfeos_line;
+  border-radius: 20px;
+}
+
+.whiskermenu entry:focus {
+  border-color: @lyfeos_ring;
+  box-shadow: inset 0 0 0 1px @lyfeos_ring;
+}
+
+.whiskermenu button {
+  min-height: 32px;
+  padding: 0 12px;
+  background: none;
+  border: none;
+  border-radius: 12px;
+  box-shadow: none;
+}
+
+.whiskermenu button:hover {
+  background-color: @lyfeos_raised;
+}
+
+.whiskermenu button:checked {
+  background-color: mix(@window_bg_color, @window_fg_color, 0.14);
+}
+
+.whiskermenu .view,
+.whiskermenu iconview.view,
+.whiskermenu treeview.view {
+  background-color: transparent;
+}
+
+.whiskermenu .view:selected,
+.whiskermenu iconview.view.cell:selected,
+.whiskermenu treeview.view:selected {
+  color: @window_fg_color;
+  background-color: mix(@window_bg_color, @window_fg_color, 0.14);
+  border-radius: 12px;
+}
+
+tooltip.background {
+  color: @window_fg_color;
+  background-color: @view_bg_color;
+  border: 1px solid @lyfeos_line;
+  border-radius: 10px;
+}
+
+/* The lock screen. Its bar at the top is a panel too. */
+#login_window,
+#login_window #content_frame,
+#login_window #buttonbox_frame,
+#login_window frame > border {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+#login_window #login_box {
+  padding: 16px;
+  background-color: @window_bg_color;
+  border: 1px solid mix(@window_bg_color, @window_fg_color, 0.2);
+  border-radius: 26px;
+}

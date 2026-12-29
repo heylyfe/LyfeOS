@@ -1,0 +1,8 @@
+[user]
+pinned=thunar;steam;io.github.kolunmi.Bazaar;xfce4-terminal;
+forceIconSize=true
+iconSize=32
+noWindowsListIfSingle=true
+# No marks of its own: the GTK theme draws ours.
+indicatorStyle=5
+inactiveIndicatorStyle=5

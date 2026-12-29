@@ -1,6 +1,6 @@
 # LyfeOS for Linux
 
-A Linux system of our own: Bazzite (KDE Plasma, Steam, AMD drivers) under the LyfeOS name. The LyfeOS apps are not in it yet.
+A Linux system of our own: Bazzite (Steam, AMD drivers) under the LyfeOS name, with two desktops to choose from: KDE Plasma and XFCE. The LyfeOS apps are not in it yet.
 
 ## Try it
 
@@ -9,11 +9,20 @@ A Linux system of our own: Bazzite (KDE Plasma, Steam, AMD drivers) under the Ly
 1. Open the newest green run of [Linux image](https://github.com/heylyfe/LyfeOS/actions/workflows/linux-image.yml) and download `LyfeOS-iso` at the bottom. Unzip it.
 2. Write `LyfeOS.iso` to an empty USB stick of 16 GB or more with [Fedora Media Writer](https://fedoraproject.org/workstation/download) ("Select .iso file").
 3. Restart the PC, open its boot menu (often F8, F11 or F12) and pick the stick.
-4. The installer opens by itself. Pick the language and the drive, then a name with a password. The last page says which drive changes and which ones are not touched. Press Install, then restart and take the stick out.
+4. The installer opens by itself. Pick the language, the desktop and the drive, then a name with a password. The last page says which drive changes and which ones are not touched. Press Install, then restart and take the stick out.
 5. Only with Secure Boot on: a blue screen appears once. With the arrow keys and Enter, choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos` (nothing shows while you type), and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
 6. The first start says "Preparing System" and the PC may restart once by itself. Then sign in.
 
 Picked "Continue boot" by mistake, and now it says `bad shim signature`? Turn Secure Boot off in the BIOS, start LyfeOS, run `ujust enroll-secure-boot-key` in the terminal, turn Secure Boot on again, and do step 5 with the password `universalblue`.
+
+### KDE or XFCE
+
+| | KDE | XFCE |
+|---|---|---|
+| Good for | Most PCs, and games | An older PC, or less on the screen |
+| Screens | HDR, and a different size or refresh rate for each screen | One size and refresh rate for all, no HDR (it runs on X11) |
+
+Both get installed, and share the files, the programs and the updates. To switch, sign out and pick the other one under the password on the sign-in screen, which remembers it. What XFCE's look can't do is in [the look's README](../../os/linux/look/README.md#xfce).
 
 ### Beside Windows
 
@@ -35,9 +44,9 @@ There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is i
 | `os/linux/Containerfile`, `build.sh` | The system: Bazzite `stable`, our name, and nothing that opens by itself |
 | `os/linux/look/` | The look (its own work, made in a separate pull request) |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
-| `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the drive steps, simpler words), as a patch on Fedora's source |
+| `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
-| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive, once beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards |
+| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards |
 | `os/linux/updates/` | What makes a bad update undo itself |
 | `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |
@@ -49,6 +58,8 @@ Decisions, and why:
 - **The installer never picks a drive or "Erase" for you** when there is something to lose. Our pages are English only for now.
 - **The whole system is on the stick**, so installing needs no internet.
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
+
+- **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
 
 ## Updates
 

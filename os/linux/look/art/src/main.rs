@@ -4,6 +4,7 @@
 
 mod cursor;
 mod theme;
+mod xfce;
 
 use backgrounds_core::{
     paint::Canvas,
@@ -20,11 +21,17 @@ use std::{fs, io, path::Path};
 const APPS: &[(&str, &[&str])] = &[
     (
         "explorer",
-        &["org.kde.dolphin", "system-file-manager", "file-manager"],
+        &[
+            "org.kde.dolphin",
+            "system-file-manager",
+            "file-manager",
+            "org.xfce.thunar",
+            "org.xfce.filemanager",
+        ],
     ),
     // Not "preferences-desktop": that would also stand in for every page of
     // KDE's settings, instead of KDE's own sign for it.
-    ("settings", &["systemsettings"]),
+    ("settings", &["systemsettings", "org.xfce.settings.manager"]),
     (
         "notepad",
         &["kwrite", "accessories-text-editor", "text-editor"],
@@ -33,7 +40,12 @@ const APPS: &[(&str, &[&str])] = &[
     ("archive", &["ark", "utilities-file-archiver"]),
     (
         "screenshot",
-        &["spectacle", "org.kde.spectacle", "applets-screenshooter"],
+        &[
+            "spectacle",
+            "org.kde.spectacle",
+            "applets-screenshooter",
+            "org.xfce.screenshooter",
+        ],
     ),
     (
         "calculator",
@@ -44,7 +56,7 @@ const APPS: &[(&str, &[&str])] = &[
         "clock",
         &["preferences-system-time", "org.kde.kclock", "clock"],
     ),
-    ("search", &["kfind", "system-search"]),
+    ("search", &["kfind", "system-search", "org.xfce.appfinder"]),
     (
         "storage",
         &[
@@ -52,6 +64,7 @@ const APPS: &[(&str, &[&str])] = &[
             "org.gnome.DiskUtility",
             "partitionmanager",
             "btrfs-assistant",
+            "org.xfce.volman",
         ],
     ),
     ("clipboard", &["klipper"]),
@@ -68,17 +81,50 @@ const APPS: &[(&str, &[&str])] = &[
         "media",
         &["multimedia-player", "org.kde.haruna", "org.kde.elisa"],
     ),
-    ("mail", &["internet-mail", "mail-client"]),
+    (
+        "mail",
+        &["internet-mail", "mail-client", "org.xfce.mailreader"],
+    ),
     ("network", &["preferences-system-network"]),
     ("weather", &["weather-app"]),
     (
         "keyboard",
-        &["preferences-desktop-keyboard", "input-keyboard-app"],
+        &[
+            "preferences-desktop-keyboard",
+            "input-keyboard-app",
+            "org.xfce.settings.keyboard",
+        ],
     ),
-    ("mouse", &["preferences-desktop-mouse", "input-remapper"]),
-    ("privacy", &["preferences-security", "firewall-config"]),
-    ("ease", &["preferences-desktop-accessibility"]),
-    ("backgrounds", &["preferences-desktop-wallpaper"]),
+    (
+        "mouse",
+        &[
+            "preferences-desktop-mouse",
+            "input-remapper",
+            "org.xfce.settings.mouse",
+        ],
+    ),
+    (
+        "privacy",
+        &[
+            "preferences-security",
+            "firewall-config",
+            "org.xfce.ScreenSaver",
+        ],
+    ),
+    ("bell", &["org.xfce.notification"]),
+    ("window", &["org.xfce.xfwm4", "org.xfce.xfwm4-tweaks"]),
+    ("workspaces", &["org.xfce.workspaces"]),
+    (
+        "ease",
+        &[
+            "preferences-desktop-accessibility",
+            "org.xfce.settings.accessibility",
+        ],
+    ),
+    (
+        "backgrounds",
+        &["preferences-desktop-wallpaper", "org.xfce.xfdesktop"],
+    ),
     (
         "launcher",
         &["lyfeos-launcher", "start-here-kde", "start-here"],
@@ -89,7 +135,13 @@ const DRAWN: &[(&str, &str, &[&str])] = &[
     (
         "terminal",
         "apps",
-        &["utilities-terminal", "org.kde.konsole"],
+        &[
+            "utilities-terminal",
+            "org.kde.konsole",
+            "org.xfce.terminal",
+            "org.xfce.terminalemulator",
+            "org.xfce.terminal-settings",
+        ],
     ),
     (
         "monitor",
@@ -99,6 +151,7 @@ const DRAWN: &[(&str, &str, &[&str])] = &[
             "org.kde.plasma-systemmonitor",
             "btop",
             "nvtop",
+            "org.xfce.taskmanager",
         ],
     ),
     ("info", "apps", &["hwinfo", "org.kde.kinfocenter"]),
@@ -158,6 +211,7 @@ fn main() -> io::Result<()> {
     boot(&share)?;
     theme::colours(&share)?;
     theme::plasma(&share)?;
+    xfce::themes(&share)?;
     previews(&share)?;
     if let Some(folder) = args.next() {
         photos(&share, Path::new(&folder))?;

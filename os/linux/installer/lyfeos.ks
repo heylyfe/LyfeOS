@@ -4,6 +4,18 @@ bootc --source-imgref=containers-storage:ghcr.io/heylyfe/lyfeos-linux:stable --t
 restorecon -RF /var/home
 %end
 
+# Someone who picked XFCE: the sign-in screen opens it, as if they had signed in
+# to it before. After that it remembers what they pick there. KDE needs nothing.
+%post --nochroot --erroronfail
+if grep -qx xfce /run/lyfeos-desktop 2>/dev/null; then
+  user=$(awk -F: '$3 == 1000 { print $1 }' /mnt/sysroot/etc/passwd)
+  state=/mnt/sysroot/var/lib/plasmalogin/.local/state   # Its owner is set at every start.
+  mkdir -p $state
+  printf '[General]\nLastLoggedInUser=%s\nLastLoggedInSession={"%s":"xfce.desktop"}\n' "$user" "$user" \
+    > $state/plasma-login-greeterstaterc
+fi
+%end
+
 # On a PC with Secure Boot on: ask it to trust Bazzite's kernel. At the next start
 # a blue screen asks for this password once. The password types the same on
 # AZERTY, because that screen only knows QWERTY. Not in the new system's chroot,

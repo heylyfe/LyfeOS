@@ -5,7 +5,7 @@ use crate::write;
 use design_tokens::{ui::UiTheme, Rgb};
 use std::{fmt::Write, io, path::Path};
 
-fn mix(a: Rgb, b: Rgb, part: f32) -> Rgb {
+pub fn mix(a: Rgb, b: Rgb, part: f32) -> Rgb {
     let one = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part).round() as u8;
     Rgb {
         r: one(a.r, b.r),
