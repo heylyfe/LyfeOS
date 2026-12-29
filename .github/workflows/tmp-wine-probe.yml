@@ -44,6 +44,13 @@ jobs:
           setenforce 0; t c WINEDEBUG=+mscoree,+err; setenforce 1
           grep -aE 'warn|fail|error' /tmp/a.log | grep -aE 'msi|mscoree' | head -40 | cut -c1-260
           ausearch -m avc -ts boot 2>/dev/null | grep -a denied | sort | uniq -c | head -20; journalctl -b | grep -aiE 'avc: ' | cut -c1-300 | head -20
+          sysctl kernel.yama.ptrace_scope; mkdir /home/test/g; chown test /home/test/g
+          echo "PROBE == Proton"; date +%T
+          P="runuser -u test -- env HOME=/home/test DISPLAY=:9 XDG_RUNTIME_DIR=/run/user/1000 GAMEID=umu-default WINEPREFIX=/home/test/g UMU_LOG=1"
+          mkdir -p /run/user/1000; chown test /run/user/1000
+          timeout 400 $P umu-run wineboot -i > /tmp/g.log 2>&1; echo "PROBE wineboot $?"; date +%T; ls /home/test/g /home/test/g/drive_c; tail -25 /tmp/g.log | cut -c1-250
+          timeout 60 $P umu-run start /wait /unix /usr/share/probe/Teacup.exe > /tmp/g.log 2>&1 &
+          sleep 40; DISPLAY=:9 xdotool search --name . getwindowname %@ | sort -u; echo "PROBE game windows above"; ps -u test -o args | grep -a '[.]exe'; tail -25 /tmp/g.log | cut -c1-250
           echo PROBE-DONE; systemctl poweroff
           F
           b64() { echo -n "io.systemd.credential.binary:$1=$(base64 -w0)" > "$1"; }
@@ -59,9 +66,10 @@ jobs:
           U
           b64 'systemd.unit-dropin.graphical.target~t' <<<$'[Unit]\nWants=t.service'
           cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
-          sudo timeout 900 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 8G -machine q35 \
+          sudo timeout 1100 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 8G -machine q35 \
             -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=vars.fd \
             -drive if=virtio,format=raw,cache=unsafe,file=disk.img \
             -smbios type=11,path=test.sh.c -smbios type=11,path=systemd.extra-unit.t.service -smbios 'type=11,path=systemd.unit-dropin.graphical.target~t' \
-            -device virtio-vga -display none -nic user,model=virtio-net-pci -serial file:log.txt -no-reboot || true
-          cat log.txt
+            -device virtio-vga -display none -nic user,model=virtio-net-pci -serial file:log.txt &
+          for _ in $(seq 105); do sleep 10; if sudo grep -aq PROBE-DONE log.txt; then break; fi; done; sudo pkill qemu || true
+          sudo cat log.txt
