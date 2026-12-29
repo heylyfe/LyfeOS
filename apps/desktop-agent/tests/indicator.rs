@@ -1,5 +1,5 @@
 use desktop_agent::indicator::run_with;
-use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoRenderer, SendCard};
+use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoRenderer, SendCard, CardKind};
 use notifications_core::{FixedActivity, FixedPresence, PolicyState, SystemPresence};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -312,5 +312,50 @@ fn a_message_card_shows_with_the_pill_off_and_a_quick_click_does_not_count() {
         let pressed = harness.presses.recv_timeout(Duration::from_secs(2));
         assert_eq!(pressed, Ok(EchoButton::Send { card: 7, yes }));
     }
+    harness.finish();
+}
+
+#[test]
+fn a_stop_shows_resume_even_with_the_pill_off_and_a_card_offers_undo() {
+    let mut harness = Harness::start(EchoConfig {
+        show_pill: false,
+        show_outline: false,
+        ..EchoConfig::default()
+    });
+    let mode = EchoMode::Drive;
+    harness.events.send(EchoEvent::Connected { mode }).unwrap();
+    harness.events.send(EchoEvent::Acting).unwrap();
+    harness.events.send(EchoEvent::Frozen).unwrap();
+    harness.wait_for(|log| {
+        log.iter().any(|entry| {
+            matches!(entry, RenderLog::Show(frame) if frame.state.button() == Some("Resume"))
+        })
+    });
+    let press = |index| *harness.renderer.pressed.lock().unwrap() = Some(index);
+    let second = Duration::from_secs(1);
+    press(0);
+    assert_eq!(harness.presses.recv_timeout(second), Ok(EchoButton::Resume));
+    harness.finish();
+
+    let mut harness = Harness::start(EchoConfig::default());
+    let press = |index| *harness.renderer.pressed.lock().unwrap() = Some(index);
+    harness.events.send(EchoEvent::Connected { mode }).unwrap();
+    harness.events.send(EchoEvent::Acting).unwrap();
+    harness.events.send(EchoEvent::Done).unwrap();
+    let card = SendCard {
+        kind: CardKind::Finished { undo: true },
+        id: 3,
+        text: "Typed \"hi\"".into(),
+        ..SendCard::default()
+    };
+    harness.events.send(EchoEvent::Finished(Arc::new(card))).unwrap();
+    let has_card =
+        |entry: &RenderLog| matches!(entry, RenderLog::Show(frame) if frame.card.is_some());
+    harness.wait_for(|log| log.iter().any(has_card));
+    std::thread::sleep(Duration::from_millis(550));
+    press(0);
+    let pressed = harness.presses.recv_timeout(second);
+    assert_eq!(pressed, Ok(EchoButton::UndoJob { id: 3 }));
+    harness.wait_for(|log| log.last() == Some(&RenderLog::Hide));
     harness.finish();
 }

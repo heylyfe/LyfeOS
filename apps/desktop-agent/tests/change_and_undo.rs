@@ -781,3 +781,59 @@ fn a_button_is_circled_or_explained_and_never_clicked() {
     let refused = voice.run_task("circle the send button").unwrap_err();
     assert!(refused.to_string().contains("whole screen"), "{refused}");
 }
+
+#[test]
+fn the_button_after_a_job_takes_back_only_the_last_action_or_says_why_not() {
+    let mut pc = Pc::scripted(Mode::Drive, &["type \"hello\"\ndone \"ok\""]);
+    pc.say("type hello");
+    pc.pump(|pc| pc.ended() == 1);
+    let undone = |pc: &Pc| pc.posted().matches("\"z\"").count();
+    let before = undone(&pc);
+    pc.session.press(EchoButton::UndoJob { id: 1 });
+    pc.pump(|pc| pc.ended() == 2);
+    assert!(undone(&pc) > before, "{}", pc.posted());
+    // It was taken back once, and there is nothing before it.
+    pc.session.press(EchoButton::UndoJob { id: 1 });
+    pc.pump(|pc| pc.client.said.iter().any(|said| said.contains("cannot undo this one")));
+
+    let mut pc = Pc::scripted(Mode::Drive, &["click 10 20\ndone \"ok\""]);
+    pc.say("click the button");
+    pc.pump(|pc| pc.ended() == 1);
+    pc.session.press(EchoButton::UndoJob { id: 1 });
+    pc.pump(|pc| pc.client.said.iter().any(|said| said.contains("cannot undo this one")));
+}
+
+#[test]
+fn only_the_person_ends_a_stop_and_other_programs_can_only_start_it() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    for _ in 0..2 {
+        let frozen = pc.agent.call(json!({"op": "freeze"})).unwrap();
+        assert_eq!(frozen["frozen"], true, "{frozen}");
+    }
+    for op in ["resume", "undo_job"] {
+        let refused = pc.agent.call(json!({"op": op, "id": 1})).unwrap_err();
+        assert!(refused.contains("unknown op"), "{refused}");
+    }
+    let refused = pc.session.run_task("type hello", desktop_agent::Mode::Drive);
+    assert!(refused.unwrap_err().contains("frozen"));
+    // Saying "stop" ends the stop too, also with no task.
+    pc.session.stop().unwrap();
+    pc.say("type three");
+    pc.pump(|pc| pc.ended() == 1);
+}
+
+#[test]
+fn a_task_that_ends_while_echo_is_stopped_leaves_it_stopped() {
+    let mut pc = Pc::new(Mode::Drive, false, &[]);
+    pc.session.freeze().unwrap();
+    pc.session.press(EchoButton::Resume);
+    pc.say("press down 50 times");
+    pc.session.freeze().unwrap();
+    // Its steps are fixed, so going on would do the first ones again.
+    pc.pump(|pc| pc.ended() == 1);
+    let posted = pc.posted();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(pc.posted(), posted);
+    let refused = pc.session.run_task("type hello", desktop_agent::Mode::Drive);
+    assert!(refused.unwrap_err().contains("frozen"));
+}

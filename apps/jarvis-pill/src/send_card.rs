@@ -1,13 +1,23 @@
-//! The question before a message goes out. The message lies on paper, exactly
-//! as it will be sent; everything else around it is JARVIS's own dark surface.
+//! The question before a message goes out, and the note after a long job. What
+//! it is about lies on paper; everything else is JARVIS's own dark surface.
 
 use design_tokens::Rgb;
 
+use crate::echo::EchoButton;
 use crate::paint::{rounded_rect, Canvas, Colors, TextRun, TOP_MARGIN};
 
-/// What Echo is about to send, and to whom.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardKind {
+    #[default]
+    Send,
+    /// A job ended. `undo`: its last action can be taken back.
+    Finished { undo: bool },
+}
+
+/// What Echo is about to send and to whom, or what it did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SendCard {
+    pub kind: CardKind,
     /// An answer counts only for the card with this number.
     pub id: u64,
     /// "To", "Subject" and so on, with what stands there.
@@ -15,6 +25,8 @@ pub struct SendCard {
     pub text: String,
     /// What the person has to check themselves.
     pub notes: Vec<&'static str>,
+    /// The small words beside the buttons after a job.
+    pub foot: String,
 }
 
 const WIDTH: f32 = 460.0;
@@ -23,7 +35,6 @@ const PAD: f32 = 20.0;
 const LABEL: f32 = 64.0;
 const SHEET_PAD: f32 = 14.0;
 const BUTTON: f32 = 36.0;
-const TITLE: &str = "Send this?";
 const FOOT: &str = "Not sent until you press Send.";
 /// Echo's own clicks carry this mark, and never answer a question of ours.
 /// The same number as `EVENT_TAG` in Echo's client.
@@ -31,18 +42,46 @@ pub const ECHO_INPUT: isize = 0x05C7_D1FE;
 
 /// In the order of the buttons: the first one sends.
 pub const SEND: usize = 0;
-const BUTTONS: [(&str, f32); 2] = [("Send", 92.0), ("Don't send", 108.0)];
 
 pub struct CardLayout {
     pub width: u32,
     pub height: u32,
     /// Left, top, right, bottom in the canvas.
     pub sheet: [i32; 4],
-    pub buttons: [[i32; 4]; 2],
+    /// The first is the bright one, when there are two.
+    pub buttons: Vec<[i32; 4]>,
     pub texts: Vec<TextRun>,
 }
 
 impl SendCard {
+    fn title(&self) -> &'static str {
+        match self.kind {
+            CardKind::Send => "Send this?",
+            CardKind::Finished { .. } => "What Echo did",
+        }
+    }
+
+    /// The words on the buttons and how wide they are.
+    fn buttons(&self) -> &'static [(&'static str, f32)] {
+        match self.kind {
+            CardKind::Send => &[("Send", 92.0), ("Don't send", 108.0)],
+            CardKind::Finished { undo: true } => &[("Undo last action", 144.0), ("Close", 84.0)],
+            CardKind::Finished { undo: false } => &[("Close", 84.0)],
+        }
+    }
+
+    /// What a press on that button means.
+    pub fn answer(&self, button: usize) -> EchoButton {
+        match self.kind {
+            CardKind::Send => EchoButton::Send {
+                card: self.id,
+                yes: button == SEND,
+            },
+            CardKind::Finished { undo: true } if button == 0 => EchoButton::UndoJob { id: self.id },
+            CardKind::Finished { .. } => EchoButton::Close,
+        }
+    }
+
     /// Places everything. `measure` tells how high a text gets at this letter
     /// size (in DIP) and width (in pixels). At most `max_height` pixels high.
     pub fn layout(
@@ -65,9 +104,9 @@ impl SendCard {
             });
         };
         let mut y = u(TOP_MARGIN + 16.0);
-        let title = measure(TITLE, 18.0, right - left);
+        let title = measure(self.title(), 18.0, right - left);
         run(
-            TITLE,
+            self.title(),
             [left, y, right, y + title],
             18.0,
             colors.glyph,
@@ -147,22 +186,26 @@ impl SendCard {
         }
         y += u(6.0);
         let mut edge = right;
-        let buttons = BUTTONS.map(|(words, wide)| {
-            let rect = [edge - u(wide), y, edge, y + u(BUTTON)];
+        let mut buttons = Vec::new();
+        for (index, (words, wide)) in self.buttons().iter().enumerate() {
+            let rect = [edge - u(*wide), y, edge, y + u(BUTTON)];
             edge = rect[0] - u(8.0);
-            let color = if words == BUTTONS[SEND].0 {
-                colors.surface
-            } else {
-                colors.glyph
+            let color = match bright(index, self.buttons().len()) {
+                true => colors.surface,
+                false => colors.glyph,
             };
             run(words, rect, 14.0, color, true);
-            rect
-        });
+            buttons.push(rect);
+        }
         let beside = edge - left;
-        let foot = measure(FOOT, 12.0, beside);
+        let words = match self.kind {
+            CardKind::Send => FOOT,
+            CardKind::Finished { .. } => &self.foot,
+        };
+        let foot = measure(words, 12.0, beside);
         let from = y + (u(BUTTON) - foot) / 2;
         run(
-            FOOT,
+            words,
             [left, from, left + beside, from + foot],
             12.0,
             colors.muted,
@@ -177,6 +220,11 @@ impl SendCard {
             texts,
         }
     }
+}
+
+/// The button that does something. A lone Close stays quiet.
+fn bright(index: usize, buttons: usize) -> bool {
+    index == 0 && buttons > 1
 }
 
 /// Everything but the letters.
@@ -199,10 +247,15 @@ pub fn paint_send_card(layout: &CardLayout, scale: f32, colors: &Colors) -> Canv
     fill(card, 16.0, 0.0, colors.border);
     fill(card, 16.0, 1.0, colors.surface);
     fill(layout.sheet.map(|edge| edge as f32), 6.0, 0.0, colors.glyph);
-    let [send, keep] = layout.buttons.map(|rect| rect.map(|edge| edge as f32));
-    fill(send, 18.0, 0.0, colors.mark);
-    fill(keep, 18.0, 0.0, colors.muted);
-    fill(keep, 18.0, 1.0, colors.surface);
+    for (index, rect) in layout.buttons.iter().enumerate() {
+        let rect = rect.map(|edge| edge as f32);
+        if bright(index, layout.buttons.len()) {
+            fill(rect, 18.0, 0.0, colors.mark);
+        } else {
+            fill(rect, 18.0, 0.0, colors.muted);
+            fill(rect, 18.0, 1.0, colors.surface);
+        }
+    }
     canvas
 }
 
@@ -247,6 +300,7 @@ mod tests {
                 rows: vec![("To", "@bob".into()), ("In", "Discord".into())],
                 text: text.clone(),
                 notes: vec!["Check the window."],
+                ..SendCard::default()
             };
             for scale in [1.0, 1.5, 2.0] {
                 let layout = card.layout(scale, 1000, &colors, measure(scale));
@@ -267,7 +321,9 @@ mod tests {
                     assert!(top >= last || run.rect[0] > 0);
                     last = top;
                 }
-                let [send, keep] = layout.buttons;
+                let [send, keep] = layout.buttons[..] else {
+                    panic!("two buttons");
+                };
                 assert!(keep[2] < send[0], "the buttons do not touch");
                 assert!(send[1] >= layout.sheet[3], "nor the message");
                 let canvas = paint_send_card(&layout, scale, &colors);
@@ -282,6 +338,37 @@ mod tests {
                 );
                 assert_eq!(at(send[0] + 24, send[1] + 4), of(colors.mark));
             }
+        }
+    }
+
+    #[test]
+    fn the_card_after_a_job_offers_undo_only_when_it_can() {
+        let colors = Colors::from_tokens();
+        for (undo, words) in [
+            (true, vec!["Undo last action", "Close"]),
+            (false, vec!["Close"]),
+        ] {
+            let card = SendCard {
+                kind: CardKind::Finished { undo },
+                id: 4,
+                text: "Clicked \"Save\"".into(),
+                foot: "This clears the typed text.".into(),
+                ..SendCard::default()
+            };
+            let layout = card.layout(1.5, 1000, &colors, measure(1.5));
+            assert_eq!(layout.buttons.len(), words.len());
+            for word in &words {
+                assert!(layout.texts.iter().any(|run| run.text == *word), "{word}");
+            }
+            assert!(layout.texts.iter().any(|run| run.text == card.foot));
+            assert!(!layout.texts.iter().any(|run| run.text == FOOT));
+            paint_send_card(&layout, 1.5, &colors);
+            let first = match undo {
+                true => EchoButton::UndoJob { id: 4 },
+                false => EchoButton::Close,
+            };
+            assert_eq!(card.answer(0), first);
+            assert_eq!(card.answer(1), EchoButton::Close);
         }
     }
 }

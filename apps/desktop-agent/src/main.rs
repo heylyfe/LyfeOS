@@ -5,8 +5,9 @@
 //! desktop-agent save-macro TASK_ID NAME | run-macro NAME
 
 use desktop_agent::{
-    check_lines, control, indicator, session, Brain, EchoSettings, LocalState, PlannerConfig,
+    check_lines, control, indicator, session, stop_key, Brain, EchoSettings, LocalState, PlannerConfig,
 };
+use jarvis_pill::EchoButton;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -151,6 +152,8 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            let stopped = session_handle.clone();
+            stop_key::start(move || stopped.press(EchoButton::Freeze));
             let paused = session_handle.clone();
             let indicator =
                 indicator::start(indicator_events, indicator_config, move |button| paused.press(button));

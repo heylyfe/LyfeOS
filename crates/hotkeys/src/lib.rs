@@ -32,6 +32,7 @@ pub enum Shortcut {
     ScreenshotToNotepad,
     PasteNext,
     Jarvis,
+    FreezeEcho,
     Dictation,
     QuickNote,
     CopyResult,
@@ -59,7 +60,7 @@ pub struct About {
 }
 
 impl Shortcut {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Search,
         Self::Launcher,
         Self::ControlCentre,
@@ -75,6 +76,7 @@ impl Shortcut {
         Self::ScreenshotToNotepad,
         Self::PasteNext,
         Self::Jarvis,
+        Self::FreezeEcho,
         Self::Dictation,
         Self::QuickNote,
         Self::CopyResult,
@@ -183,6 +185,13 @@ impl Shortcut {
                 "Talk to JARVIS",
                 "Hold it while you speak. New keys count after JARVIS restarts",
                 "Ctrl+Alt+J",
+                Group::Voice,
+            ),
+            Self::FreezeEcho => (
+                "hotkeys.freeze_echo",
+                "Stop Echo at once",
+                "Freezes its mouse and keyboard. New keys count after Echo restarts",
+                "Ctrl+Alt+Shift+E",
                 Group::Voice,
             ),
             Self::Dictation => (
