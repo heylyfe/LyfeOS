@@ -1,0 +1,3 @@
+# Without this, the "No" button gets a red stop sign, whatever it says.
+[KDE]
+ShowIconsOnPushButtons=false

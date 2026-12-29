@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Installs LyfeOS from the ISO onto a virtual PC with Secure Boot on, starts it,
 # and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
-# mtools and dosfstools.
+# mtools, dosfstools and nsis.
 #   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
 # Without the last word LyfeOS gets an empty drive, and XFCE. With it, the drive
 # looks like Windows made it, and everything on it has to be the same afterwards;
@@ -12,6 +12,7 @@ iso=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
+programs=$(dirname "$(realpath "$0")")/windows-programs/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 shell=xfce4-panel
 [ "$mode" != beside-windows ] || shell=plasmashell
@@ -195,6 +196,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
+cat "$programs/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh"
 sleep 25
 picture 2-key-question
@@ -215,6 +217,7 @@ press meta_l; sleep 4; picture 6-launcher
 press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
 press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
+. "$programs/test.sh"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"
