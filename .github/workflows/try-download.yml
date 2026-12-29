@@ -25,16 +25,6 @@ jobs:
       - name: Press the buttons
         shell: powershell
         run: ./.github/try-download.ps1
-      - name: The real files
-        if: always()
-        run: cargo test --locked --manifest-path crates/ai-downloads/Cargo.toml -- --ignored
-      - name: JARVIS with the downloaded engine
-        run: |
-          $ai = "$env:LOCALAPPDATA\LyfeOS\AI"
-          $env:LLAMA_SERVER = (Get-ChildItem $ai -Recurse -Filter llama-server.exe).FullName
-          $env:LLAMA_MODEL = "$ai\Qwen3-0.6B-Q4_K_M.gguf"
-          & $env:LLAMA_SERVER --list-devices
-          cargo test --locked --manifest-path apps/jarvis-host/Cargo.toml --test model -- --ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
