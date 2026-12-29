@@ -11,14 +11,16 @@ dnf5 -y install rsms-inter-fonts
 # XFCE, the other desktop to pick, in the same look.
 bash "$here/xfce.sh"
 
-# Window frames: compiled against this image's own KDE, then the compiler goes.
+# Window frames and the welcome screen: compiled against this image's own KDE and
+# Qt, then the compiler goes.
 before=$(mktemp) after=$(mktemp) work=$(mktemp -d)
 rpm -qa --qf '%{NAME}.%{ARCH}\n' | sort -u > "$before"
-dnf5 -y install cmake gcc-c++ extra-cmake-modules kdecoration-devel kf6-kcoreaddons-devel
+dnf5 -y install cmake gcc-c++ extra-cmake-modules kdecoration-devel kf6-kcoreaddons-devel qt6-qtdeclarative-devel
 rpm -qa --qf '%{NAME}.%{ARCH}\n' | sort -u > "$after"
 cmake -S "$here/windows" -B "$work" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build "$work"
 cmake --install "$work"
+bash "$here/../welcome/build.sh"
 comm -13 "$before" "$after" | xargs -r dnf5 -y remove --no-autoremove
 rm -rf /var/cache/libdnf5
 rm -rf "$work" "$before" "$after"

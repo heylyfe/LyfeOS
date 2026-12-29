@@ -1,0 +1,66 @@
+#!/usr/bin/bash
+# Does what someone picked in the welcome screen, as that person.
+#   lyfeos-welcome-do look [dark|light]   without the last word: says which one is on
+#   lyfeos-welcome-do installed           the names below that are on this PC already
+#   lyfeos-welcome-do online              says "yes" when the internet works
+#   lyfeos-welcome-do browser NAME        an app from Flathub, which then opens links
+#   lyfeos-welcome-do app NAME            an app from Flathub
+#   lyfeos-welcome-do tool NAME           a tool from Homebrew
+set -euo pipefail
+export LC_ALL=C.UTF-8
+
+brew=/home/linuxbrew/.linuxbrew
+xfce() { [[ ${XDG_CURRENT_DESKTOP:-} == *XFCE* ]]; }
+xfset() { xfconf-query -c "$1" -p "$2" -n -t string -s "$3"; }
+flathub() { flatpak install --system --or-update -y flathub "$1"; }
+
+case $1 in
+look)
+    if [ $# = 1 ]; then
+        if xfce; then now=$(xfconf-query -c xsettings -p /Net/ThemeName)
+        else now=$(kreadconfig6 --file kdeglobals --group KDE --key LookAndFeelPackage); fi
+        case $now in LyfeOS|*.light.*) echo light ;; *) echo dark ;; esac
+        exit
+    fi
+    if xfce; then
+        theme=LyfeOS; [ "$2" = light ] || theme+=-dark
+        xfset xsettings /Net/ThemeName $theme
+        xfset xsettings /Net/IconThemeName $theme
+        xfset xfwm4 /general/theme $theme
+        gsettings set org.gnome.desktop.interface color-scheme "prefer-$2"
+    else
+        look=org.lyfeos.desktop; [ "$2" = dark ] || look=org.lyfeos.light.desktop
+        plasma-apply-lookandfeel --apply $look
+    fi ;;
+installed)
+    flatpak list --app --columns=application
+    ls $brew/Cellar $brew/Caskroom 2>/dev/null || true ;;
+online)
+    [ "$(nmcli networking connectivity check)" != full ] || echo yes ;;
+app)
+    flathub "$2" ;;
+browser)
+    flathub "$2"
+    xdg-settings set default-web-browser "$2.desktop"
+    # KDE's bar shows the browser that opens links. XFCE's has a list of its own.
+    # shortcut: the browser is in it from the next sign-in, because restarting the
+    # bar from here can leave it closed.
+    if xfce; then
+        mkdir -p ~/.config/xfce4/panel
+        for bar in $(xfconf-query -c xfce4-panel -l -v | awk '$2 == "docklike" { sub(/.*-/, "", $1); print $1 }'); do
+            list=~/.config/xfce4/panel/docklike-$bar.rc
+            [ -s "$list" ] || cp /etc/xdg/xfce4/panel/docklike.rc "$list"
+            grep -q "^pinned=.*$2;" "$list" || sed -i "s/^pinned=/&$2;/" "$list"
+        done
+    fi ;;
+tool)
+    # The first start unpacks Homebrew, which can still be going on.
+    for _ in {1..60}; do
+        if [ -e /etc/.linuxbrew ]; then break; fi
+        sleep 2
+    done
+    export HOMEBREW_NO_ANALYTICS=1 PATH="$PATH:$brew/bin"
+    brew install "$2" < /dev/null ;;
+*)
+    sed -n '2,/^set/s/^# //p' "$0"; exit 2 ;;
+esac
