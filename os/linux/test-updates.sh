@@ -132,7 +132,7 @@ else
   done
   came_up installed 15
   tell "$went_back; $same_files"
-  sign_in; sleep 40; picture 3-went-back
+  sign_in; sleep 70; picture 3-went-back
   skip
 
   echo "== An update that hangs"
@@ -155,6 +155,6 @@ came_up no-desktop 15
 sign_in; sleep 30; picture 4-no-desktop
 came_up $before 15
 tell "$went_back; $same_files"
-sign_in; sleep 40; picture 5-went-back
+sign_in; sleep 70; picture 5-went-back
 skip
 turn_off
