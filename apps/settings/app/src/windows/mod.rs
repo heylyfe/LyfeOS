@@ -1107,7 +1107,7 @@ impl State {
         let name = item.name;
         self.say(
             match result {
-                Ok(_) => format!("{name} is here. JARVIS uses it when it starts again."),
+                Ok(_) => format!("{name} is here. With both here, start JARVIS again to use them."),
                 Err(Failed::Stopped) => format!("{name} waits. What came is kept."),
                 Err(Failed::Because(why)) => format!("{name}: {why}"),
             },
