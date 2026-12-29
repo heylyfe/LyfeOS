@@ -174,7 +174,16 @@ echo "shell=$shell" > "$work/check.sh"
 cat >> "$work/check.sh" <<'E3'
 # The first start sets the PC up and may restart it once, which ends this
 # script; it runs again on the next start.
-until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do sleep 3; done
+# If Bazzite's part of that fails, say why and try again, as the next start would.
+until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do
+  sleep 3
+  if systemctl is-failed --quiet bazzite-hardware-setup; then
+    journalctl -b --no-pager -u bazzite-hardware-setup -u rpm-ostreed | tail -n 40
+    sleep 20
+    systemctl restart bazzite-hardware-setup
+  fi
+  ((SECONDS % 300 > 3)) || systemctl list-jobs --no-pager
+done
 sleep 45
 . /etc/os-release
 echo "$PRETTY_NAME, $(uname -r)"
