@@ -5,7 +5,7 @@ $conf = "$env:LOCALAPPDATA\LyfeOS\Settings"; New-Item -ItemType Directory -Force
 function Open-It {
   $script:p = Start-Process apps/settings/app/target/release/settings.exe -PassThru
   Start-Sleep 4
-  $script:w = [W]::FindWindow("LyfeOS.Settings.Window", $null)
+  $script:w = [W]::FindWindow("LyfeOS.Settings.Window", [NullString]::Value)
   if ($w -eq [IntPtr]::Zero) { throw "no window" }
   [W]::SetWindowPos($w, [IntPtr]::Zero, 0, 0, 1016, 760, 4) | Out-Null
   [W]::PostMessage($w, 0x111, 209, [IntPtr]::Zero) | Out-Null

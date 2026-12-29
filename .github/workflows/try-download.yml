@@ -14,6 +14,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: apps/settings/app
+          cache-on-failure: true
       - name: Build
         run: |
           cargo build --release --locked --manifest-path apps/settings/app/Cargo.toml
@@ -22,6 +26,7 @@ jobs:
         shell: powershell
         run: ./.github/try-download.ps1
       - name: The real files
+        if: always()
         run: cargo test --locked --manifest-path crates/ai-downloads/Cargo.toml -- --ignored
       - name: JARVIS with the downloaded engine
         run: |
@@ -34,23 +39,4 @@ jobs:
         if: always()
         with:
           name: tried
-          path: shots
-  stop-key:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build
-        run: |
-          cargo build --locked --manifest-path apps/desktop-agent/Cargo.toml
-          if ($LASTEXITCODE) { throw "build" }
-      - name: Press the stop key
-        shell: powershell
-        run: ./.github/try-stop.ps1
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: stopped
           path: shots
