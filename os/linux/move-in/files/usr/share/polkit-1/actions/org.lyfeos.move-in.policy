@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration Incorporated//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>LyfeOS</vendor>
+  <action id="org.lyfeos.move-in">
+    <description>Read the Windows drives of this PC</description>
+    <message>Your LyfeOS password lets it look at the Windows drives. Nothing on them changes.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lyfeos-windows-drives</annotate>
+  </action>
+</policyconfig>

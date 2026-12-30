@@ -927,6 +927,25 @@ impl State {
                 self.say(words, Vec::new());
                 self.remake();
             }
+            Act::MoveWifi => {
+                let words = if self.page.parts[index].on {
+                    match system::forget_wifi_for_linux() {
+                        Ok(()) => "The saved Wi-Fi passwords are deleted.".into(),
+                        Err(error) => format!("The saved passwords are still there: {error}"),
+                    }
+                } else {
+                    match system::save_wifi_for_linux(self.hwnd) {
+                        Ok(Some(0)) => "Windows knows no Wi-Fi networks on this PC.".into(),
+                        Ok(Some(count)) => format!(
+                            "{count} saved. In LyfeOS on Linux, open Move in from Windows. Turn this off afterwards."
+                        ),
+                        Ok(None) => "Nothing was saved, since you said no.".into(),
+                        Err(error) => format!("Nothing was saved: {error}"),
+                    }
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
             Act::Measure(after) => self.measure(after),
             Act::AmdPage => {
                 if let Err(error) = system::open_address(AMD) {

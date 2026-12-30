@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Welcome
+Comment=Pick a look, a browser, game launchers and coding tools
+Exec=lyfeos-welcome
+Icon=lyfeos
+Categories=System;Settings;
+Keywords=setup;start;browser;dark;light;first;

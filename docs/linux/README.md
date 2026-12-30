@@ -12,6 +12,7 @@ A Linux system of our own: Bazzite (Steam, AMD drivers) under the LyfeOS name, w
 4. The installer opens by itself. Pick the language, the desktop and the drive, then a name with a password. The last page says which drive changes and which ones are not touched. Press Install, then restart and take the stick out.
 5. Only with Secure Boot on: a blue screen appears once. With the arrow keys and Enter, choose **Enroll MOK**, **Continue**, **Yes**, type `lyfeos` (nothing shows while you type), and choose **Reboot**. This trusts Bazzite's kernel. Secure Boot stays on.
 6. The first start says "Preparing System" and the PC may restart once by itself. Then sign in.
+7. The welcome screen opens once: dark or light, a browser, games, apps, coding tools and AI tools. Every page can be skipped. It downloads what you pick, so connect to the internet first. It stays in the menu as **Welcome**.
 
 Picked "Continue boot" by mistake, and now it says `bad shim signature`? Turn Secure Boot off in the BIOS, start LyfeOS, run `ujust enroll-secure-boot-key` in the terminal, turn Secure Boot on again, and do step 5 with the password `universalblue`.
 
@@ -35,7 +36,25 @@ The installer refuses when Windows can't be made smaller safely, and says what t
 
 To take LyfeOS off again, delete its partitions in Windows' Disk Management and make C: bigger. Then put "Windows Boot Manager" first in the BIOS.
 
-There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is in the menu.
+Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app store). Steam is in the menu.
+
+## Move in from Windows
+
+Install LyfeOS beside Windows or on another drive, then open **Move in from Windows** in the menu. It asks for your LyfeOS password, shows your Windows folders with their sizes, and copies what you pick. It also takes your wallpaper.
+
+- **Windows stays as it is.** The drives are opened read-only, at a level where even the file system itself can't write.
+- **Nothing here gets replaced.** Where a file with the same name is here already, yours stays. Stopping halfway is fine: start it again and it goes on.
+- **What did not come over is listed** in `Not copied from Windows.txt` in your home folder.
+- **OneDrive:** files marked with a cloud are not on the PC, only their names. They are listed, not copied. In Windows, right-click the OneDrive folder and pick "Always keep on this device" first, or get them from onedrive.com.
+- **BitLocker:** many new PCs have it on without saying so. It asks for the recovery key of that drive, 48 numbers, which is on [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey) for most people. LyfeOS does not keep the key. Without the key nobody can read the drive, LyfeOS included.
+- **Wi-Fi:** do this in Windows first: LyfeOS Settings > Network > **Take my Wi-Fi to LyfeOS on Linux**. Windows asks for an administrator. The passwords then wait as readable text in your Windows account, so turn it off again after the move; Linux can't delete the file, because it changes nothing in Windows. Without the LyfeOS apps, in a Terminal (Admin):
+
+  ```
+  md $env:LOCALAPPDATA\LyfeOS\move
+  netsh wlan export profile key=clear folder=$env:LOCALAPPDATA\LyfeOS\move
+  ```
+
+Not included: programs, shortcuts to them, and passwords saved in browsers (use the browser's own sync). If you let the installer erase the Windows drive, there is nothing left to bring over; its last page says so.
 
 ## How it is made
 
@@ -43,6 +62,8 @@ There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is i
 |---|---|
 | `os/linux/Containerfile`, `build.sh` | The system: Bazzite `stable`, our name, and nothing that opens by itself |
 | `os/linux/look/` | The look (its own work, made in a separate pull request) |
+| `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
+| `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
@@ -53,6 +74,7 @@ There is no browser yet. Open **Bazaar** (the app store) and get one. Steam is i
 
 Decisions, and why:
 
+- **The welcome screen ships no apps.** Apps come from Flathub, coding and AI tools mostly from Homebrew (Visual Studio Code from the tap of Bazzite's makers), ComfyUI from its makers' own download, each under its own licence and with its own updates. It takes the place of Bazzite Portal, whose extras still work in the terminal with `ujust`.
 - **Bazzite's kernel stays.** It is made for games, and it is signed. The stick itself starts with Fedora's kernel, because every Secure Boot PC already trusts that one.
 - **`ID=bazzite` stays** in `/usr/lib/os-release`, and so does the image name in Bazzite's own info file. Boot files and Bazzite's scripts look them up.
 - **The installer never picks a drive or "Erase" for you** when there is something to lose. Our pages are English only for now.
@@ -79,7 +101,9 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 
 ## Limits
 
+- The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
+- Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.
 - An update that shows a sign-in screen and a desktop counts as good, also when the picture is wrong or something else is broken. Only the first sign-in after the update's first start is watched, and only for KDE and XFCE.
