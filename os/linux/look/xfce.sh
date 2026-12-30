@@ -15,14 +15,16 @@ dnf5 -y install --setopt=install_weak_deps=False \
 # Ours were there first (files/etc/xdg/xfce4), so XFCE's own settings land beside them.
 find /etc/xdg/xfce4 -name '*.rpmnew' -delete
 
-# KDE's programs look like KDE outside it too when Qt is told to, and find the
-# colours that KDE itself hands out at its start in a folder of their own.
-# shortcut: they stay dark in XFCE's light theme, until something writes both.
-dir=/usr/share/lyfeos/xfce
-mkdir -p $dir
-cp /usr/share/color-schemes/LyfeOSDark.colors $dir/kdeglobals
-kwriteconfig6 --file $dir/kdeglobals --group Icons --key Theme LyfeOS-dark
-sed -i "s|^Exec=.*|Exec=env QT_QPA_PLATFORMTHEME=kde XDG_CONFIG_DIRS=$dir:/etc/xdg startxfce4|" /usr/share/xsessions/xfce.desktop
+# KDE's programs look like KDE outside it too when Qt is told to, and find their
+# colours in a folder of their own: files/usr/libexec/lyfeos-xfce.
+# shortcut: after a switch in XFCE's own settings they follow at the next sign-in.
+for look in Dark:LyfeOS-dark Light:LyfeOS; do
+    colours=${look%:*}
+    globals=/usr/share/lyfeos/xfce/${colours,,}/kdeglobals
+    install -Dm644 /usr/share/color-schemes/LyfeOS$colours.colors $globals
+    kwriteconfig6 --file $globals --group Icons --key Theme ${look#*:}
+done
+sed -i 's|^Exec=.*|Exec=/usr/libexec/lyfeos-xfce start|' /usr/share/xsessions/xfce.desktop
 # The sign-in screen calls them what the installer calls them.
 sed -i -e '/^Name\[/d' -e 's/^Name=.*/Name=KDE/' /usr/share/wayland-sessions/plasma.desktop
 sed -i -e '/^Name\[/d' -e 's/^Name=.*/Name=XFCE/' /usr/share/xsessions/xfce.desktop

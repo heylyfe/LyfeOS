@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Colours of KDE's programs
+Exec=/usr/libexec/lyfeos-xfce colours
+OnlyShowIn=XFCE;

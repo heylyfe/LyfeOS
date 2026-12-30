@@ -54,6 +54,7 @@ look)
         xfset xsettings /Net/IconThemeName $theme
         xfset xfwm4 /general/theme $theme
         gsettings set org.gnome.desktop.interface color-scheme "prefer-$2"
+        /usr/libexec/lyfeos-xfce colours
     else
         look=org.lyfeos.desktop; [ "$2" = dark ] || look=org.lyfeos.light.desktop
         plasma-apply-lookandfeel --apply $look
