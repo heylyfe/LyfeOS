@@ -132,6 +132,8 @@ done
 sleep 45
 . /etc/os-release
 echo "$PRETTY_NAME, $(uname -r)"
+rpm -V plasma-login-manager | grep -q /usr/libexec/plasma-login-greeter && echo "The sign-in screen is ours" || echo "The sign-in screen is KDE's"
+ausearch -m avc -ts boot 2>/dev/null | grep greeter || true
 mokutil --sb-state
 bootc status
 findmnt -t btrfs
@@ -163,7 +165,9 @@ press ret                       # Reboot
 for second in 08 12 16 20; do sleep 2; picture "4-starting-$second"; done
 wait_for TEST-STARTED 15
 picture 5-sign-in
-press "${password[@]}" ret
+press "${password[@]}"
+picture 5-sign-in-password
+press ret
 wait_for TEST-DESKTOP 4
 sleep 45
 picture 6-desktop

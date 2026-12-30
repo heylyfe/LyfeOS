@@ -1,12 +1,14 @@
 #!/usr/bin/bash
 # KDE's programs look like KDE in XFCE too, in XFCE's dark or light.
 #   lyfeos-xfce start     starts XFCE, from the sign-in screen
-#   lyfeos-xfce colours   gives KDE's programs the look that XFCE has now
+#   lyfeos-xfce colours   gives KDE's programs the look and the sound switch that XFCE has now
+#   lyfeos-xfce signed-in the same at every sign-in, and our sound for it
 set -euo pipefail
 
 # KDE hands out its colours at its own start, in a folder of their own. So does
 # this: KDE never looks here, and its own look stays as it is.
 own=$HOME/.config/lyfeos/xfce
+sounds() { [ "$(xfconf-query -c xsettings -p /Net/EnableEventSounds)" = true ]; }
 case ${1:-} in
 start)
     export QT_QPA_PLATFORMTHEME=kde XDG_CONFIG_DIRS=$own:/usr/share/lyfeos/xfce/dark:/etc/xdg
@@ -14,7 +16,12 @@ start)
 colours)
     look=dark
     [ "$(xfconf-query -c xsettings -p /Net/ThemeName)" != LyfeOS ] || look=light
-    install -Dm644 /usr/share/lyfeos/xfce/$look/kdeglobals "$own/kdeglobals" ;;
+    install -Dm644 /usr/share/lyfeos/xfce/$look/kdeglobals "$own/kdeglobals"
+    sounds || kwriteconfig6 --file "$own/kdeglobals" --group Sounds --key Enable false ;;
+signed-in)
+    "$0" colours
+    # XFCE has no sound of its own for this.
+    ! sounds || exec canberra-gtk-play -i desktop-login ;;
 *)
-    sed -n '3,4s/^# *//p' "$0"; exit 2 ;;
+    sed -n '3,5s/^# *//p' "$0"; exit 2 ;;
 esac

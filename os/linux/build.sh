@@ -12,7 +12,6 @@ sed -i \
   -e 's|^PRETTY_NAME=.*|PRETTY_NAME="LyfeOS"|' \
   -e 's|^BOOTLOADER_NAME="Bazzite|BOOTLOADER_NAME="LyfeOS|' \
   -e 's|^DEFAULT_HOSTNAME=.*|DEFAULT_HOSTNAME="lyfeos"|' \
-  -e "s|^\(HOME\|DOCUMENTATION\|SUPPORT\)_URL=.*|\1_URL=\"$site\"|" \
   -e "s|^BUG_REPORT_URL=.*|BUG_REPORT_URL=\"$site/issues\"|" \
   /usr/lib/os-release
 sed -i -e 's|^Name=.*|Name=LyfeOS|' -e "s|^Website=.*|Website=$site|" /etc/xdg/kcm-about-distrorc
@@ -45,9 +44,10 @@ if [ -f /ctx/look/build.sh ]; then bash /ctx/look/build.sh; fi
 # Files, wallpaper and Wi-Fi from Windows. After the look, which brings XFCE.
 bash /ctx/move-in/build.sh
 
-if [ -f /usr/share/pixmaps/lyfeos.svg ]; then
-  sed -i 's|^LogoPath=.*|LogoPath=/usr/share/pixmaps/lyfeos.svg|' /etc/xdg/kcm-about-distrorc
-fi
+sed -i 's|^LogoPath=.*|LogoPath=/usr/share/pixmaps/lyfeos.svg|' /etc/xdg/kcm-about-distrorc
+
+# Bazzite's name and logo, everywhere else a person sees them.
+bash /ctx/names/build.sh
 
 # Stop the build if Bazzite renamed something this script counts on.
 . /usr/lib/os-release
