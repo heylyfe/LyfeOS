@@ -50,6 +50,8 @@ kwriteconfig6 "${globals[@]}" --group "Desktop Entry" --key DefaultProfile LyfeO
 for font in font:10 menuFont:10 toolBarFont:9 smallestReadableFont:8; do
     kwriteconfig6 "${globals[@]}" --group General --key "${font%:*}" "Inter,${font#*:},-1,5,50,0,0,0,0,0"
 done
+# KDE centres its messages over our small island, which cuts them off at the screen's edge.
+kwriteconfig6 --file /etc/xdg/plasmanotifyrc --group Notifications --key PopupPosition BottomRight
 looks=/usr/share/plasma/look-and-feel
 cp -r "$looks/org.lyfeos.desktop/contents/layouts" "$looks/org.lyfeos.light.desktop/contents/"
 

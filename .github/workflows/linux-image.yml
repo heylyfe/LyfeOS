@@ -10,6 +10,9 @@ on:
     paths:
       - "os/linux/**"
       - ".github/workflows/linux-image.yml"
+  # GitHub does these two only when this file is on the default branch.
+  schedule:
+    - cron: "23 3 * * 1"      # Bazzite's fixes, every Monday.
   workflow_dispatch:
 
 permissions:
@@ -70,7 +73,7 @@ jobs:
           retention-days: 14
       # Installed PCs update from here. Only what is merged gets here, tested.
       - name: Publish the image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/vibe/main'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/vibe/main'
         run: |
           echo "$TOKEN" | sudo podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           sudo podman --root "$LYFEOS_WORK/store" push ghcr.io/heylyfe/lyfeos-linux:stable

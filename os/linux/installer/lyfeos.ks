@@ -38,9 +38,17 @@ for part in $(lsblk -nrpo NAME,PARTTYPE | awk '$2 == "c12a7328-f81f-11d2-ba4b-00
   # The PC's own one is mounted already, so it can't be read-only here. Not by its
   # path, because the installer mounts /boot a second time on top of it.
   mount -o ro "$part" /tmp/efi 2>/dev/null || mount "$part" /tmp/efi || continue
+  # The start menu counts every start after an update as a try, until LyfeOS is up.
+  # Starting Windows is not one, so this entry gives the try back.
   if [ -f /tmp/efi/EFI/Microsoft/Boot/bootmgfw.efi ]; then
     uuid=$(blkid -s UUID -o value "$part")
     menu+="menuentry 'Windows' --id windows-$uuid {
+  load_env boot_counter
+  if [ -n \"\${boot_counter}\" ]; then
+    insmod increment
+    increment boot_counter
+    save_env boot_counter
+  fi
   insmod part_gpt
   insmod fat
   insmod chain

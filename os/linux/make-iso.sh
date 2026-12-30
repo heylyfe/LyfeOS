@@ -15,7 +15,9 @@ mkdir -p "$work"
 # This podman store goes on the stick as it is, so the installer needs no internet.
 store=$work/store
 podman="podman --root $store"
-$podman build --pull=newer --layers=false --tag "$image" "$here"
+# Its own date, not Bazzite's: PCs use it to see which of two versions is newer.
+$podman build --pull=newer --layers=false --tag "$image" \
+  --label "org.opencontainers.image.created=$(date -u +%FT%TZ)" "$here"
 $podman build --pull=never --layers=false --tag localhost/lyfeos-installer "$here/installer"
 
 live=$($podman image mount localhost/lyfeos-installer)

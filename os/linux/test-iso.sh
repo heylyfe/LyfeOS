@@ -19,13 +19,13 @@ work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 shell=xfce4-panel
 [ "$mode" != beside-windows ] || shell=plasmashell
 password=(l y f e o s 1 2 3)
-qemu=
-trap '[ -z "$qemu" ] || kill "$qemu" 2>/dev/null || true; rm -rf "$work"' EXIT
+here=$(dirname "$(realpath "$0")")
+trap '[ -z "${qemu:-}" ] || kill "$qemu" 2>/dev/null || true; rm -rf "$work"' EXIT
 
 cp /usr/share/OVMF/OVMF_VARS_4M.ms.fd "$work/vars.fd"
 other=()
 if [ "$mode" = beside-windows ]; then
-  "$(dirname "$(realpath "$0")")/test-windows-drive.sh" make "$work/disk.img" "$iso"
+  "$here/test-windows-drive.sh" make "$work/disk.img" "$iso"
   # A second drive, too small for LyfeOS.
   truncate -s 8G "$work/other.img"
   mkfs.ext4 -q "$work/other.img"
@@ -41,71 +41,7 @@ if [ "$mode" != beside-windows ]; then
   windows=(-drive "if=none,id=locked,format=raw,file=$work/bitlk-aes-xts-128.img" -device virtio-blk-pci,drive=locked)
 fi
 
-# start NAME SCRIPT [qemu options]: runs SCRIPT inside the virtual PC, as root,
-# through systemd credentials, so the ISO and the disk stay as they are.
-start() {
-  local name=$1 script=$2
-  shift 2
-  credential test.sh < "$script"
-  credential systemd.extra-unit.lyfeos-test.service <<'UNIT'
-[Unit]
-Before=display-manager.service
-[Service]
-ImportCredential=test.sh
-ExecStart=/usr/bin/bash %d/test.sh
-StandardOutput=file:/dev/ttyS0
-StandardError=inherit
-UNIT
-  credential systemd.unit-dropin.graphical.target~test <<<$'[Unit]\nWants=lyfeos-test.service'
-  log=$out/$name.log
-  : > "$log"
-  qemu-system-x86_64 -enable-kvm -cpu host -smp "$(nproc)" -m 8G -machine q35,smm=on \
-    -global driver=cfi.pflash01,property=secure,value=on \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.ms.fd \
-    -drive if=pflash,format=raw,file="$work/vars.fd" \
-    -drive if=none,id=disk,format=raw,cache=unsafe,discard=unmap,file="$work/disk.img" \
-    -device virtio-blk-pci,drive=disk,bootindex=2 "${other[@]}" \
-    -smbios type=11,path="$work/test.sh" \
-    -smbios type=11,path="$work/systemd.extra-unit.lyfeos-test.service" \
-    -smbios type=11,path="$work/systemd.unit-dropin.graphical.target~test" \
-    -device virtio-vga -display none -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
-    -serial file:"$log" -monitor unix:"$work/monitor",server,nowait \
-    -qmp unix:"$work/qmp",server,nowait "$@" &
-  qemu=$!
-}
-credential() { echo -n "io.systemd.credential.binary:$1=$(base64 -w0)" > "$work/$1"; }
-monitor() { echo "$1" | socat - "unix-connect:$work/monitor" > /dev/null; }
-picture() { monitor "screendump $work/screen.ppm"; sleep 2; pnmtopng "$work/screen.ppm" > "$out/$1.png" 2> /dev/null; }
-# click X Y: on the 1280x800 screen.
-click() {
-  {
-    echo '{"execute":"qmp_capabilities"}'
-    echo '{"execute":"input-send-event","arguments":{"events":[
-      {"type":"abs","data":{"axis":"x","value":'$(($1 * 32767 / 1280))'}},
-      {"type":"abs","data":{"axis":"y","value":'$(($2 * 32767 / 800))'}}]}}'
-    sleep 0.3
-    for down in true false; do
-      echo '{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"button":"left","down":'$down'}}]}}'
-      sleep 0.2
-    done
-  } | socat - "unix-connect:$work/qmp" > /dev/null
-}
-next() { click 456 754; sleep 6; }
-press() { for key in "$@"; do monitor "sendkey $key"; sleep 1; done; }
-
-# wait_for TEXT MINUTES: until the virtual PC says TEXT.
-wait_for() {
-  local end=$((SECONDS + $2 * 60))
-  until grep -aq "$1" "$log"; do
-    if ((SECONDS > end)) || ! kill -0 $qemu || grep -aq TEST-FAILED "$log"; then
-      picture stopped-here || true
-      tail -n 80 "$log"
-      echo "No '$1' from the virtual PC"
-      exit 1
-    fi
-    sleep 5
-  done
-}
+. "$here/test-pc.sh"
 
 echo "== The stick starts and opens the installer"
 cat > "$work/install.sh" <<'E1'
@@ -241,10 +177,7 @@ grep -a "SecureBoot enabled" "$log"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"
-  monitor system_powerdown
-  for _ in {1..60}; do kill -0 $qemu 2>/dev/null || break; sleep 2; done
-  kill $qemu 2>/dev/null || true
-  wait $qemu || true
+  turn_off
   start windows "$work/check.sh"
   for _ in {1..60}; do grep -aq "GRUB version" "$log" && break; sleep 0.5; done
   picture 7-start-menu
@@ -252,7 +185,9 @@ if [ "$mode" = beside-windows ]; then
   wait_for FAKE-WINDOWS-STARTED 3
   picture 8-windows
   kill $qemu; wait $qemu || true
+  "$here/test-updates.sh" "$work" "$out" beside-windows
   echo "== Every file of Windows is the same"
-  "$(dirname "$(realpath "$0")")/test-windows-drive.sh" check "$work/disk.img"
+  "$here/test-windows-drive.sh" check "$work/disk.img"
 fi
+[ "$mode" = beside-windows ] || { turn_off; "$here/test-updates.sh" "$work" "$out"; }
 echo "== All of it worked"

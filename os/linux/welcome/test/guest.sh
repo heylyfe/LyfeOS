@@ -9,6 +9,7 @@ picked() {
     if [ "$shell" = plasmashell ]; then
       grep -rq "LookAndFeelPackage=org.lyfeos.light.desktop" $home/.config/kdeglobals $home/.config/kdedefaults
     else
+      cmp $home/.config/lyfeos/xfce/kdeglobals /usr/share/lyfeos/xfce/light/kdeglobals &&
       grep -q '"ThemeName" type="string" value="LyfeOS"' $home/.config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml
     fi
 }

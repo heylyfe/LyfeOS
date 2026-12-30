@@ -25,7 +25,7 @@ The same islands, colours, icons, pointers, wallpaper and window frames, dark or
 - The launcher is XFCE's Whisker Menu in our colours, with the categories at its side.
 - The lock screen is a card with the password over the wallpaper, without the big clock.
 - No petals while the desktop loads.
-- KDE's programs stay dark when XFCE is light.
+- KDE's programs follow dark or light right away from the welcome screen, but only at the next sign-in from XFCE's settings.
 
 ## After an update of the base
 
