@@ -16,3 +16,5 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 PrivateNetwork=true
+# It keeps its statistics socket there, and does not start without.
+RuntimeDirectory=scx
