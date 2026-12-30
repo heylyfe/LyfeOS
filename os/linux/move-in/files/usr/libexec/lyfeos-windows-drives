@@ -1,0 +1,97 @@
+#!/usr/bin/bash
+# The part of lyfeos-move-in that needs an administrator. It shows every Windows
+# drive of this PC to the person who started it, read-only, until its input
+# closes. It never writes to a drive: each one goes through a read-only loop
+# device, so the kernel refuses even what a file system does by itself.
+#
+# It says:                               It understands:
+#   drive FOLDER                           unlock DEVICE, then a line with the key
+#   locked DEVICE KEY-ID NAME              wifi SSID-IN-HEX SECURITY HIDDEN, then a
+#   ready                                    line with the password
+#   ok | wrong | failed | known
+set -uo pipefail
+umask 077
+
+uid=${PKEXEC_UID:?Start lyfeos-move-in instead}
+gid=$(id -g "$uid") || exit
+at=/run/lyfeos-move-in
+exec 9> /run/lyfeos-move-in.lock
+flock -n 9 || { echo busy; exit 1; }
+
+loops=() names=() n=0
+clean() {
+    local item
+    for item in "$at"/*/; do umount "$item" 2> /dev/null || umount -l "$item"; done
+    for item in "${names[@]}"; do cryptsetup close "$item"; done
+    for item in "${loops[@]}"; do losetup -d "$item"; done
+    rmdir "$at"/* "$at"
+} 2> /dev/null
+trap clean EXIT
+trap exit INT TERM HUP
+mkdir -p "$at"
+chown "$uid:$gid" "$at"
+
+# show DEVICE: mounts a read-only device.
+show() {
+    local dir=$at/$((++n)) options=ro,nosuid,nodev,noexec,uid=$uid,gid=$gid,umask=077
+    mkdir "$dir"
+    # ntfs-3g reads some drives that the kernel refuses.
+    mount -t ntfs3 -o "$options" "$1" "$dir" || mount -t ntfs-3g -o "$options" "$1" "$dir" ||
+        { rmdir "$dir"; return 1; }
+    echo "drive $dir"
+}
+
+# unlock LOOP KEY: with an empty key only a drive whose BitLocker is paused opens.
+unlock() {
+    local name=lyfeos-move-in-$((n + 1))
+    printf %s "$2" | cryptsetup open --type bitlk --readonly --key-file=- "$1" "$name" || return
+    names+=("$name")
+    show "/dev/mapper/$name" || return 3
+}
+
+wifi() {
+    local ssid=$1 security=$2 hidden=$3 password=$4 id file bytes=
+    [[ $ssid =~ ^([0-9a-f]{2}){1,32}$ && $security =~ ^(none|owe|wpa-psk|sae)$ && $hidden =~ ^(true|false)$ ]] || return
+    [[ $password != *[[:cntrl:]]* ]] || return
+    for ((i = 0; i < ${#ssid}; i += 2)); do bytes+=$((16#${ssid:i:2}))\;; done
+    file=/etc/NetworkManager/system-connections/windows-$ssid.nmconnection
+    for id in $(nmcli -e no -g UUID connection show); do
+        [ "$(nmcli -e no -g 802-11-wireless.ssid connection show "$id" | tr -d '\n' | xxd -p | tr -d '\n')" != "$ssid" ] || { echo known; return; }
+    done
+    {
+        printf '[connection]\nid=%s\ntype=wifi\n' "$(xxd -r -p <<< "$ssid" | iconv -c -f UTF-8 -t UTF-8 | tr -d '[:cntrl:]')"
+        printf '\n[wifi]\nssid=%s\nhidden=%s\n' "$bytes" "$hidden"
+        [ "$security" = none ] || printf '\n[wifi-security]\nkey-mgmt=%s\n' "$security"
+        case $security in wpa-psk | sae)
+            password=${password//\\/\\\\}
+            printf 'psk=%s\n' "${password// /\\s}"
+            ;;
+        esac
+    } > "$file"
+    if nmcli connection load "$file" >&2; then echo ok; else rm "$file"; return 1; fi
+}
+
+while read -r device kind; do
+    loop=$(losetup --read-only --find --show "$device") || continue
+    loops+=("$loop")
+    if [ "$kind" = ntfs ]; then
+        show "$loop"
+    elif ! unlock "$loop" "" 2> /dev/null; then
+        id=$(cryptsetup bitlkDump "$loop" | grep -B1 'protected with recovery' | sed -n 's/.*GUID:[[:space:]]*//p' | head -n 1)
+        echo "locked $loop ${id:--} $(blkid -p -o value -s LABEL "$loop")"
+    fi
+done < <(lsblk -nrpo PATH,FSTYPE | awk '($2 == "ntfs" || $2 == "BitLocker") && !seen[$1]++')
+echo ready
+
+while read -r command one two three; do
+    IFS= read -r secret || exit
+    case $command in
+        unlock)
+            [[ " ${loops[*]} " = *" $one "* && -n $secret ]] || { echo failed; continue; }
+            unlock "$one" "$secret"
+            case $? in 0) echo ok ;; 3) echo failed ;; *) echo wrong ;; esac
+            ;;
+        wifi) wifi "$one" "$two" "$three" "$secret" || echo failed ;;
+        *) echo failed ;;
+    esac
+done

@@ -47,6 +47,24 @@ Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app
 
 It will not work for programs that bring their own Windows driver, many with strict copy protection, and online games whose anti-cheat refuses Linux. An add-on or patch that is a separate .exe gets a folder of its own too, so it does not find the program it belongs to yet.
 
+## Move in from Windows
+
+Install LyfeOS beside Windows or on another drive, then open **Move in from Windows** in the menu. It asks for your LyfeOS password, shows your Windows folders with their sizes, and copies what you pick. It also takes your wallpaper.
+
+- **Windows stays as it is.** The drives are opened read-only, at a level where even the file system itself can't write.
+- **Nothing here gets replaced.** Where a file with the same name is here already, yours stays. Stopping halfway is fine: start it again and it goes on.
+- **What did not come over is listed** in `Not copied from Windows.txt` in your home folder.
+- **OneDrive:** files marked with a cloud are not on the PC, only their names. They are listed, not copied. In Windows, right-click the OneDrive folder and pick "Always keep on this device" first, or get them from onedrive.com.
+- **BitLocker:** many new PCs have it on without saying so. It asks for the recovery key of that drive, 48 numbers, which is on [aka.ms/myrecoverykey](https://aka.ms/myrecoverykey) for most people. LyfeOS does not keep the key. Without the key nobody can read the drive, LyfeOS included.
+- **Wi-Fi:** do this in Windows first: LyfeOS Settings > Network > **Take my Wi-Fi to LyfeOS on Linux**. Windows asks for an administrator. The passwords then wait as readable text in your Windows account, so turn it off again after the move; Linux can't delete the file, because it changes nothing in Windows. Without the LyfeOS apps, in a Terminal (Admin):
+
+  ```
+  md $env:LOCALAPPDATA\LyfeOS\move
+  netsh wlan export profile key=clear folder=$env:LOCALAPPDATA\LyfeOS\move
+  ```
+
+Not included: programs, shortcuts to them, and passwords saved in browsers (use the browser's own sync). If you let the installer erase the Windows drive, there is nothing left to bring over; its last page says so.
+
 ## How it is made
 
 | File | What it does |
@@ -55,6 +73,7 @@ It will not work for programs that bring their own Windows driver, many with str
 | `os/linux/look/` | The look (its own work, made in a separate pull request) |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
+| `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
@@ -82,6 +101,7 @@ That image is public, like this repository: anyone can download it, and installe
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
+- Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.
 - Bazzite's fixes arrive only when our image is built again, which is on a merge or by hand (Actions > Linux image > Run workflow builds a stick, but does not publish). A daily build needs the workflow on `main`.

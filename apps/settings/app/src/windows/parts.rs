@@ -93,6 +93,7 @@ pub enum Act {
     /// All that are not optional.
     RemoveAll,
     GetBack(usize),
+    MoveWifi,
 }
 
 pub enum Face {
@@ -362,6 +363,12 @@ impl Builder<'_> {
                 Row::Block(Block::Crashes) => self.crashes(),
                 Row::Block(Block::Measure) => self.measure(),
                 Row::Block(Block::WholePc) => self.whole_pc(),
+                Row::Block(Block::MoveWifi) => {
+                    let end = self.switch(Act::MoveWifi, system::wifi_waits_for_linux());
+                    let hint =
+                        "Saves the passwords as text in your account until you turn this off";
+                    self.row("Take my Wi-Fi to LyfeOS on Linux", hint, false, vec![end]);
+                }
                 Row::Block(Block::Hello | Block::Previews) => {}
             }
         }
