@@ -12,7 +12,7 @@ unit=lyfeos-android.service
 store=org.fdroid.fdroid
 entries=${XDG_DATA_HOME:-$HOME/.local/share}/applications
 
-ask() { kdialog --title "$title" "$@" 2> /dev/null; }
+ask() { kdialog --icon smartphone --title "$title" "$@" 2> /dev/null; }
 # In the background, because it waits when no desktop shows messages.
 tell() { notify-send -a "$title" -i smartphone "$1" "$2" & }
 # A name that is safe in a dialog, which reads HTML.
@@ -50,7 +50,7 @@ session() {
     if [ -n "$window" ]; then
         read -r width height < <(xdotool getdisplaygeometry)
         xdotool set_window --name Android --classname waydroid --class Waydroid "$window" \
-            windowsize "$window" $((width * 3 / 4)) $((height * 4 / 5)) windowmove "$window" $((width / 8)) $((height / 12))
+            windowsize "$window" $((width * 3 / 4)) $((height * 3 / 4)) windowmove "$window" $((width / 8)) $((height / 12))
         # Cage stays after its window was closed, for as long as Android runs.
         while kill -0 $cage 2> /dev/null && xprop -id "$window" WM_STATE > /dev/null 2>&1; do sleep 1; done
     else

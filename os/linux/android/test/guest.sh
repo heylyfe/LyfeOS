@@ -11,7 +11,7 @@ as_person() { systemd-run --user -M test@ --quiet "${person_env[@]}" "$@" < /dev
 android_failed() {
   echo "$1"
   ps -u test -o args | grep -E "kdialog|lyfeos|waydroid|cage"
-  waydroid status; tail -n 40 /var/lib/waydroid/waydroid.log
+  timeout 20 waydroid status; tail -n 40 /var/lib/waydroid/waydroid.log
   timeout 20 waydroid logcat -d 2> /dev/null | grep -E " [EF] " | tail -n 40
   journalctl -b --no-pager | grep -iE "lyfeos-android|waydroid" | tail -n 40
   ausearch -m avc -ts recent | grep -iE "waydroid|lxc|binder|dnsmasq" | tail -n 20
@@ -28,7 +28,8 @@ android_until() {
 entry_of() { [ -e "$person/.local/share/applications/waydroid.$1.desktop" ]; }
 asked() { pgrep -u test -x kdialog; }
 gone() { ! "$@"; }
-android_app() { waydroid shell -- pidof "$1"; }
+# Android's programs are in this PC's own list too.
+android_app() { pgrep -f "^$1"; }
 android_up() { systemctl --user -M test@ is-active lyfeos-android 2> /dev/null; }
 set_up() { [ -d /var/lib/waydroid/rootfs ]; }
 
@@ -53,7 +54,8 @@ android_test() {
   sleep 40
   free -m; du -sh /var/lib/waydroid $person/.local/share/waydroid
   cat /var/lib/waydroid/waydroid.cfg /var/lib/waydroid/waydroid_base.prop
-  waydroid shell -- sh -c 'getprop persist.waydroid.multi_windows; getprop waydroid.keyboard_layout; curl -sI https://f-droid.org | head -n 1'
+  # Hangs while Android sleeps.
+  timeout 30 waydroid shell -- sh -c 'getprop persist.waydroid.multi_windows; getprop waydroid.keyboard_layout; curl -sI https://f-droid.org | head -n 1'
   echo TEST-ANDROID-STORE
 
   # A small app from its .apk, with a double-click.

@@ -15,8 +15,8 @@ if grep -aq TEST-ANDROID-NOT-DOWNLOADED "$log"; then
   echo "::warning::Android could not be downloaded, so it was not tested. See installed.log."
 else
   sleep 40; picture 9-android-first-start
-  for _ in {1..12}; do press shift; sleep 15; ! grep -aq TEST-ANDROID-STORE "$log" || break; done
-  wait_for TEST-ANDROID-STORE 9
+  for _ in {1..45}; do press shift; sleep 15; ! grep -aqE "TEST-(ANDROID-STORE|FAILED)" "$log" || break; done
+  wait_for TEST-ANDROID-STORE 1
   picture 9-android-store
   wait_for TEST-APK-ASKED 2
   sleep 3; picture 9-android-apk-question
