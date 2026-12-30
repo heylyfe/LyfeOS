@@ -3,6 +3,7 @@
 //! like `/`. Nothing it makes goes in Git.
 
 mod cursor;
+mod sound;
 mod theme;
 mod xfce;
 
@@ -208,7 +209,9 @@ fn main() -> io::Result<()> {
         &share.join("icons/LyfeOS-pointers"),
         &here.join("svg/cursors"),
     )?;
+    sound::theme(&share.join("sounds/LyfeOS"))?;
     boot(&share)?;
+    write(&share.join("lyfeos/rose.txt"), terminal_rose().as_bytes())?;
     theme::colours(&share)?;
     theme::plasma(&share)?;
     xfce::themes(&share)?;
@@ -396,6 +399,24 @@ fn glyphs(size: RasterHeight) -> Glyphs {
         height,
         masks,
     }
+}
+
+/// The rose beside the facts that `fastfetch` prints, without the empty edges.
+fn terminal_rose() -> String {
+    let whole = bloom::still(&bloom::Frame::new(72, 28));
+    let ink = |x: usize, y: usize| whole.cells[y * whole.w + x].ch != ' ';
+    let columns = |x: &usize| (0..whole.h).any(|y| ink(*x, y));
+    let rows = |y: &usize| (0..whole.w).any(|x| ink(x, *y));
+    let left = (0..whole.w).find(columns).unwrap_or(0);
+    let right = (0..whole.w).rfind(columns).unwrap_or(0);
+    let mut rose = bloom::Frame::new(right + 1 - left, 0);
+    for y in (0..whole.h).filter(rows) {
+        rose.cells
+            .extend_from_slice(&whole.cells[y * whole.w + left..=y * whole.w + right]);
+        rose.h += 1;
+    }
+    // fastfetch draws beside it, so it must not clear lines.
+    bloom::render(&rose, true).replace("\x1b[2K", "")
 }
 
 /// The rose from power-on to the desktop. It is a bud while the PC starts,

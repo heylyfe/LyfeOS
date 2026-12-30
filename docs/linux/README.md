@@ -92,7 +92,8 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | File | What it does |
 |---|---|
 | `os/linux/Containerfile`, `build.sh` | The system: Bazzite `stable`, our name, and nothing that opens by itself |
-| `os/linux/look/` | The look (its own work, made in a separate pull request) |
+| `os/linux/look/` | The look, the sounds and the sign-in screen |
+| `os/linux/names/` | Takes Bazzite's name and logo out of menus, the terminal, the updater and the app store, and warns when an update of Bazzite brings one back |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
@@ -109,7 +110,7 @@ Decisions, and why:
 
 - **The welcome screen ships no apps.** Apps come from Flathub, coding and AI tools mostly from Homebrew (Visual Studio Code from the tap of Bazzite's makers), ComfyUI from its makers' own download, each under its own licence and with its own updates. It takes the place of Bazzite Portal, whose extras still work in the terminal with `ujust`.
 - **Bazzite's kernel stays.** It is made for games, and it is signed. The stick itself starts with Fedora's kernel, because every Secure Boot PC already trusts that one.
-- **`ID=bazzite` stays** in `/usr/lib/os-release`, and so does the image name in Bazzite's own info file. Boot files and Bazzite's scripts look them up.
+- **`ID=bazzite` stays** in `/usr/lib/os-release`, and so does the image name in Bazzite's own info file. Boot files and Bazzite's scripts look them up. The About page says "Built on Bazzite", and the updater's page about the system names the people who make it, as fair credit.
 - **The installer never picks a drive or "Erase" for you** when there is something to lose. Our pages are English only for now.
 - **The whole system is on the stick**, so installing needs no internet.
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
