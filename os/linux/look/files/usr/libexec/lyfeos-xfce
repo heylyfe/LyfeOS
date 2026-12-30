@@ -1,0 +1,20 @@
+#!/usr/bin/bash
+# KDE's programs look like KDE in XFCE too, in XFCE's dark or light.
+#   lyfeos-xfce start     starts XFCE, from the sign-in screen
+#   lyfeos-xfce colours   gives KDE's programs the look that XFCE has now
+set -euo pipefail
+
+# KDE hands out its colours at its own start, in a folder of their own. So does
+# this: KDE never looks here, and its own look stays as it is.
+own=$HOME/.config/lyfeos/xfce
+case ${1:-} in
+start)
+    export QT_QPA_PLATFORMTHEME=kde XDG_CONFIG_DIRS=$own:/usr/share/lyfeos/xfce/dark:/etc/xdg
+    exec startxfce4 ;;
+colours)
+    look=dark
+    [ "$(xfconf-query -c xsettings -p /Net/ThemeName)" != LyfeOS ] || look=light
+    install -Dm644 /usr/share/lyfeos/xfce/$look/kdeglobals "$own/kdeglobals" ;;
+*)
+    sed -n '3,4s/^# *//p' "$0"; exit 2 ;;
+esac
