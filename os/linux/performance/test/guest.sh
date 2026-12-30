@@ -1,8 +1,14 @@
 # Part of test-iso.sh, inside the virtual PC: test.sh opens Performance and picks
 # Gaming, then this goes through the other modes. $shell is the desktop.
-# Only pipes go along: handing over this script's own output breaks the connection on
-# the virtual PC (probably SELinux), and with /dev/null or a pipe it works.
-person() { systemd-run --user -M test@ --quiet --wait --pipe "$@" < /dev/null > >(cat) 2> >(cat >&2); }
+# Through files: SELinux does not let the person's side write to this script's output.
+person() {
+  local code=0
+  systemd-run --user -M test@ --quiet --wait --expand-environment=no \
+    bash -c '"$@" > ~/.cache/said 2> ~/.cache/said-wrong' - "$@" < /dev/null || code=$?
+  cat /var/home/test/.cache/said
+  cat /var/home/test/.cache/said-wrong >&2
+  return $code
+}
 profile() { busctl get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile | tr -d '"' | cut -d' ' -f2; }
 # Goes on after a failure, because one run takes an hour. The end says if all worked.
 failed=
@@ -11,7 +17,7 @@ modes_end() {
   [ "$failed" ] || { echo TEST-MODES-WORKED; return; }
   person lyfeos-mode status
   ausearch -m avc -ts recent | tail -n 20
-  journalctl -b --no-pager | grep -v "audit\[" | grep -iE "lyfeos-|scx|polkit|tuned" | tail -n 60
+  journalctl -b --no-pager | grep -vE "audit\[|lyfeos-windows" | grep -iE "lyfeos-|scx|polkit|tuned" | tail -n 60
   echo TEST-FAILED
   exit
 }
