@@ -1,0 +1,412 @@
+The LyfeOS layout for KDE's sign-in screen: plasma-login-manager 6.8.4,
+https://invent.kde.org/plasma/plasma-login-manager. These four files are
+Copyright Oliver Beard and David Edmundson, LGPL-2.0-or-later, and so is this
+change to them. Only the layout changes: every line that handles the password,
+and the program that checks it, stay KDE's.
+
+--- a/src/frontend/greeter/qml/GreeterState.qml
++++ b/src/frontend/greeter/qml/GreeterState.qml
+@@ -24,12 +24,6 @@
+         property var activeWindow: null
+     }
+ 
+-    Binding {
+-        target: PlasmaLogin.BlurScreenBridge
+-        property: "activeWindow"
+-        value: internal.activeWindow
+-    }
+-
+     readonly property var activeWindow: internal.activeWindow
+ 
+     // Shared state
+--- a/src/frontend/greeter/qml/Login.qml
++++ b/src/frontend/greeter/qml/Login.qml
+@@ -146,6 +146,13 @@
+             Layout.preferredHeight: passwordBox.implicitHeight
+             Layout.preferredWidth: text.length === 0 ? loginButton.Layout.preferredHeight : -1
+ 
++            background: Rectangle {
++                radius: 8
++                color: loginButton.down ? "#0D2AA8" : "#1845F5"
++                border.width: loginButton.activeFocus || loginButton.hovered ? 2 : 0
++                border.color: "#A6C9F5"
++            }
++
+             icon.name: text.length === 0 ? (root.LayoutMirroring.enabled ? "go-previous" : "go-next") : ""
+ 
+             text: root.showUsernamePrompt || userList.currentItem.needsPassword ? "" : i18n("Log In")
+@@ -157,6 +164,7 @@
+ 
+     SessionButton {
+         Layout.fillWidth: true
++        Layout.topMargin: Kirigami.Units.largeSpacing
+     }
+ 
+     // Synchronise state
+--- a/src/frontend/greeter/qml/Main.qml
++++ b/src/frontend/greeter/qml/Main.qml
+@@ -8,7 +8,6 @@
+ import QtQuick
+ import QtQuick.Layouts
+ import QtQuick.Controls as QQC2
+-import Qt5Compat.GraphicalEffects
+ 
+ import org.kde.kirigami as Kirigami
+ import org.kde.breeze.components as BreezeComponents
+@@ -22,15 +21,20 @@
+     id: root
+     anchors.fill: parent
+ 
+-    // If we're using software rendering, draw outlines instead of shadows
+-    // See https://bugs.kde.org/show_bug.cgi?id=398317
+-    readonly property bool softwareRendering: GraphicsInfo.api === GraphicsInfo.Software
+-
+     Kirigami.Theme.colorSet: Kirigami.Theme.Complementary
+     Kirigami.Theme.inherit: false
+ 
+     property string notificationMessage
+ 
++    // LyfeOS: narrower than KDE's, so that all of them stand in one row on the sheet.
++    component SheetAction: BreezeComponents.ActionButton {
++        implicitWidth: Kirigami.Units.gridUnit * 4
++        leftInset: Math.round((width - implicitBackgroundWidth) / 2)
++        icon.width: Kirigami.Units.iconSizes.medium
++        icon.height: Kirigami.Units.iconSizes.medium
++        font.pointSize: Kirigami.Theme.defaultFont.pointSize
++    }
++
+     LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+     LayoutMirroring.childrenInherit: true
+ 
+@@ -75,40 +79,77 @@
+         onPressed: PlasmaLogin.GreeterState.activateWindow(Window.window);
+         onPositionChanged: PlasmaLogin.GreeterState.activateWindow(Window.window);
+ 
+-        DropShadow {
+-            id: clockShadow
+-            anchors.fill: clock
+-            source: clock
+-            visible: !softwareRendering && clock.visible
+-            radius: 7
+-            verticalOffset: 0.8
+-            samples: 15
+-            spread: 0.2
+-            color: Qt.rgba(0, 0, 0, 0.7)
+-            opacity: loginScreenRoot.uiVisible ? 0 : 1
+-            Behavior on opacity {
+-                OpacityAnimator {
+-                    duration: Kirigami.Units.veryLongDuration * 2
+-                    easing.type: Easing.InOutQuad
+-                }
++        // LyfeOS: the lock screen's layout. No blur and no dimming. The clock stays,
++        // and everything to type or press stands on a solid sheet under it, beside
++        // the rose.
++        Rectangle {
++            id: sheet
++            readonly property int unit: Kirigami.Units.gridUnit
++            readonly property real side: Math.max(unit * 2, Math.round(parent.width * 0.07))
++            x: side
++            width: Math.min(unit * 22, parent.width - 2 * side)
++            y: clock.visible ? clock.y + clock.height + unit : (parent.height - height) / 2
++            height: Math.min(unit * 28, parent.height - 2 * unit - footer.height - (clock.visible ? clock.y + clock.height : 0))
++            radius: 28
++            color: Kirigami.Theme.backgroundColor
++            border.width: 1
++            border.color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
++            opacity: mainStack.opacity
++            visible: opacity > 0
++
++            // The rose bookmark: this is where you are.
++            Rectangle {
++                x: 40
++                width: 10
++                height: 30
++                color: "#D96C8A"
+             }
+         }
+ 
+-        BreezeComponents.Clock {
++        Column {
+             id: clock
+-            property Item shadow: clockShadow
+-            visible: y > 0 && Settings.showClock
+-            anchors.horizontalCenter: parent.horizontalCenter
+-            y: (userListComponent.userList.y + mainStack.y)/2 - height/2
+-            Layout.alignment: Qt.AlignBaseline
++            property date now: new Date()
++            visible: PlasmaLogin.Settings.showClock
++            x: sheet.side
++            // Higher up on a low screen, so that the sheet still fits under it.
++            y: Math.max(sheet.unit, Math.min(Math.round(parent.height * 0.1),
++                parent.height - height - footer.height - sheet.unit * 30))
++
++            Timer {
++                interval: 1000
++                running: true
++                repeat: true
++                onTriggered: clock.now = new Date()
++            }
++            Text {
++                text: clock.now.toLocaleTimeString(Qt.locale(), Locale.ShortFormat)
++                color: Kirigami.Theme.textColor
++                style: Text.Outline
++                styleColor: Qt.rgba(0.09, 0.09, 0.11, 0.35)
++                font.family: "Inter Display"
++                font.weight: Font.Medium
++                font.features: { "tnum": 1 }
++                font.pixelSize: Math.round(root.height * 0.14)
++                font.letterSpacing: -root.height * 0.004
++            }
++            Text {
++                x: 4
++                text: clock.now.toLocaleDateString(Qt.locale(), Locale.LongFormat)
++                color: Kirigami.Theme.textColor
++                style: Text.Outline
++                styleColor: Qt.rgba(0.09, 0.09, 0.11, 0.35)
++                font.family: Kirigami.Theme.defaultFont.family
++                font.pixelSize: Math.round(root.height * 0.024)
++            }
+         }
+ 
+         QQC2.StackView {
+             id: mainStack
+-            anchors.left: parent.left
+-            anchors.right: parent.right
+-
+-            height: root.height + Kirigami.Units.gridUnit * 3
++            x: sheet.x
++            y: sheet.y
++            width: sheet.width
++            height: sheet.height - sheet.unit
++            clip: true
+ 
+             hoverEnabled: true
+ 
+@@ -116,7 +157,7 @@
+ 
+             opacity: loginScreenRoot.uiVisible ? 1 : 0
+             Behavior on opacity {
+-                OpacityAnimator {
++                NumberAnimation {
+                     duration: Kirigami.Units.longDuration
+                 }
+             }
+@@ -173,7 +214,7 @@
+ 
+                 //actionItemsVisible: !inputPanel.keyboardActive
+                 actionItems: [
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-hibernate"
+                         text: i18ndc("plasma_login", "Suspend to disk", "Hibernate")
+                         visible: PlasmaLogin.SessionManagement.canHibernate
+@@ -182,7 +223,7 @@
+                             PlasmaLogin.SessionManagement.hibernate();
+                         }
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-suspend"
+                         text: i18ndc("plasma_login", "Suspend to RAM", "Sleep")
+                         visible: PlasmaLogin.SessionManagement.canSuspend
+@@ -191,19 +232,19 @@
+                             PlasmaLogin.SessionManagement.suspend();
+                         }
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-reboot"
+                         text: i18nd("plasma_login", "Restart")
+                         visible: PlasmaLogin.SessionManagement.canReboot
+                         onClicked: PlasmaLogin.SessionManagement.requestReboot(PlasmaLogin.SessionManagement.ConfirmationMode.Skip)
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-shutdown"
+                         text: i18nd("plasma_login", "Shut Down")
+                         visible: PlasmaLogin.SessionManagement.canShutdown
+                         onClicked: PlasmaLogin.SessionManagement.requestShutdown(PlasmaLogin.SessionManagement.ConfirmationMode.Skip)
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-user-prompt"
+                         text: i18ndc("plasma_login", "For switching to a username and password prompt", "Other…")
+                         onClicked: PlasmaLogin.GreeterState.loginState = PlasmaLogin.GreeterState.LoginState.UserPrompt
+@@ -213,7 +254,7 @@
+                 onLoginRequest: (username, password) => root.handleLoginRequest(username, password)
+             }
+ 
+-            readonly property real zoomFactor: 1.5
++            readonly property real zoomFactor: 1
+ 
+             popEnter: Transition {
+                 ScaleAnimator {
+@@ -312,7 +353,7 @@
+ 
+                 //actionItemsVisible: !inputPanel.keyboardActive
+                 actionItems: [
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-hibernate"
+                         text: i18ndc("plasma_login", "Suspend to disk", "Hibernate")
+                         visible: PlasmaLogin.SessionManagement.canHibernate
+@@ -321,7 +362,7 @@
+                             PlasmaLogin.SessionManagement.hibernate();
+                         }
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-suspend"
+                         text: i18ndc("plasma_login", "Suspend to RAM", "Sleep")
+                         visible: PlasmaLogin.SessionManagement.canSuspend
+@@ -330,19 +371,19 @@
+                             PlasmaLogin.SessionManagement.suspend();
+                         }
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-reboot"
+                         text: i18nd("plasma_login", "Restart")
+                         visible: PlasmaLogin.SessionManagement.canReboot
+                         onClicked: PlasmaLogin.SessionManagement.requestReboot(PlasmaLogin.SessionManagement.ConfirmationMode.Skip)
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-shutdown"
+                         text: i18nd("plasma_login", "Shut Down")
+                         visible: PlasmaLogin.SessionManagement.canShutdown
+                         onClicked: PlasmaLogin.SessionManagement.requestShutdown(PlasmaLogin.SessionManagement.ConfirmationMode.Skip)
+                     },
+-                    BreezeComponents.ActionButton {
++                    SheetAction {
+                         icon.name: "system-user-list"
+                         text: i18nd("plasma_login", "List Users")
+                         onClicked: PlasmaLogin.GreeterState.loginState = PlasmaLogin.GreeterState.LoginState.UserList
+@@ -353,6 +394,7 @@
+ 
+         LoginLockScreen.Footer {
+             id: footer
++            opacity: mainStack.opacity
+ 
+             onOskActivated: {
+                 userListComponent.mainPasswordBox.forceActiveFocus();
+@@ -391,7 +433,6 @@
+ 
+         function onLoginSucceeded() {
+             mainStack.opacity = 0;
+-            footer.opacity = 0;
+         }
+     }
+ 
+--- a/src/frontend/greeter/qml/SessionButton.qml
++++ b/src/frontend/greeter/qml/SessionButton.qml
+@@ -5,56 +5,68 @@
+ */
+ 
+ import QtQuick
+-import QtQuick.Controls as QQC2
++import QtQuick.Layouts
++import QtQuick.Templates as T
+ 
+ import org.kde.plasma.components as PlasmaComponents
+ import org.kde.kirigami as Kirigami
+ 
+ import org.kde.plasma.login as PlasmaLogin
+ 
+-PlasmaComponents.ComboBox {
++// LyfeOS: the desktops side by side instead of in a list that has to be opened.
++Rectangle {
+     id: root
+ 
+-    model: PlasmaLogin.SessionModel
+-    textRole: "display"
+-
+-    visible: count > 1
+-    flat: true
+-    displayText: i18nd("plasma_login", "Desktop Session: %1", currentText)
+-
+-    contentItem: QQC2.Label {
+-        font: root.font
+-        horizontalAlignment: Text.AlignLeft
+-        verticalAlignment: Text.AlignVCenter
+-        elide: Text.ElideRight
+-
+-        text: root.displayText
+-    }
+-
+-    PlasmaComponents.ToolTip.text: currentText
+-    PlasmaComponents.ToolTip.visible: hovered && contentItem.truncated && !popup.visible
+-    PlasmaComponents.ToolTip.delay: Kirigami.Units.toolTipDelay
+-
+-    Binding {
+-        target: PlasmaLogin.GreeterState
+-        property: "greeterHasSessionButtonPopup"
+-        value: true
+-        when: popup.visible
+-    }
+-
+-    currentIndex: PlasmaLogin.GreeterState.sessionIndex
+-
+-    Connections {
+-        target: PlasmaLogin.GreeterState
+-
+-        function onSessionIndexChanged() {
+-            if (root.currentIndex != PlasmaLogin.GreeterState.sessionIndex) {
+-                root.currentIndex = PlasmaLogin.GreeterState.sessionIndex;
++    visible: choices.count > 1
++    implicitHeight: Kirigami.Units.gridUnit * 2
++    radius: 12
++    color: "transparent"
++    border.width: 1
++    border.color: Qt.alpha(Kirigami.Theme.textColor, 0.16)
++
++    RowLayout {
++        anchors.fill: parent
++        anchors.margins: 3
++        spacing: 3
++
++        Repeater {
++            id: choices
++            model: PlasmaLogin.SessionModel
++
++            T.AbstractButton {
++                id: choice
++                required property int index
++                required property var model
++                readonly property bool picked: index === PlasmaLogin.GreeterState.sessionIndex
++
++                Layout.fillWidth: true
++                Layout.fillHeight: true
++                Layout.preferredWidth: 1
++                text: model.display
++                focusPolicy: Qt.StrongFocus
++                hoverEnabled: true
++                onClicked: PlasmaLogin.GreeterState.sessionIndex = index
++                Keys.onReturnPressed: clicked()
++                Keys.onEnterPressed: clicked()
++
++                Accessible.role: Accessible.RadioButton
++                Accessible.checked: picked
++
++                background: Rectangle {
++                    radius: 9
++                    color: Qt.alpha(Kirigami.Theme.textColor, choice.picked ? 0.14 : 0)
++                    border.width: choice.visualFocus ? 2 : 0
++                    border.color: Kirigami.Theme.focusColor
++                }
++                contentItem: PlasmaComponents.Label {
++                    text: choice.text
++                    textFormat: Text.PlainText
++                    elide: Text.ElideRight
++                    horizontalAlignment: Text.AlignHCenter
++                    verticalAlignment: Text.AlignVCenter
++                    opacity: choice.picked || choice.hovered || choice.visualFocus ? 1 : 0.7
++                }
+             }
+         }
+     }
+-
+-    onCurrentIndexChanged: {
+-        PlasmaLogin.GreeterState.sessionIndex = root.currentIndex;
+-    }
+ }
