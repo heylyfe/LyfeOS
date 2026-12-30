@@ -60,27 +60,30 @@ case ${1:-} in
     options=()
     while IFS= read -r option; do options+=("--karg-append=$option"); done < "$at/options"
     before=$(deployments)
-    # Second in the start menu until its settings are there, so that a power cut
+    # Not first in the start menu until its settings are there, so that a power cut
     # halfway changes nothing. An update that waited for the next start goes.
     ostree admin deploy --no-merge --not-as-default --karg-none "${options[@]}" --origin-file="$at/origin" "lyfeos/restore/$2"
     new=$(comm -13 <(echo "$before") <(deployments))
     [ -d "$new/etc" ]
-    trap 'ostree admin undeploy 1' ERR
+    # Its place in the start menu, counted from 0. Most often 1.
+    place=$(($(ostree admin status | grep -oE '[0-9a-f]{64}\.[0-9]+' | grep -nxF "${new##*/}" | cut -d: -f1) - 1))
+    trap 'ostree admin undeploy $place' ERR
     find "$new/etc" -mindepth 1 -delete
     tar -C "$new/etc" --xattrs --xattrs-include='*' --acls --selinux --zstd -xpf "$at/etc.tar.zst"
     for file in "${accounts[@]}"; do
       [ ! -e "/etc/$file" ] || cp -a "/etc/$file" "$new/etc/$file"
     done
     sync -f "$new"
-    ostree admin set-default 1
+    ostree admin set-default $place
     trap - ERR
 
     # The guard for updates (lyfeos-updates) watches another version like a new
-    # one: no sign-in screen or desktop, and the PC comes back to this one.
+    # one: no sign-in screen or desktop, and the PC comes back to this one. That is
+    # an extra: from here on the way back is ready, with or without it.
     digest=$(< "$at/digest")
     if [ -n "$digest" ] && [ "$digest" != "$(booted .image.imageDigest)" ]; then
-      grub2-editenv /boot/grub2/grubenv set "greenboot_next_deployment_id=$digest"
-      /usr/libexec/lyfeos-updates arm
+      grub2-editenv /boot/grub2/grubenv set "greenboot_next_deployment_id=$digest" &&
+        /usr/libexec/lyfeos-updates arm || true
     fi
     systemctl reboot
     ;;
