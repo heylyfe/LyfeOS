@@ -15,4 +15,5 @@ desktop-file-edit --set-key=NoDisplay --set-value=true /usr/share/applications/v
 command -v bwrap dbus-daemon import jq kdialog konsole magick pasta systemd-run vncviewer \
     xdg-mime xdotool xfce4-terminal xfwm4 Xvnc > /dev/null
 test -f /usr/share/wallpapers/LyfeOS-Bloom/contents/images/3840x2160.png
-Xvnc -help 2>&1 | grep -q rfbunixpath
+# Not grep -q: it hangs up early, and pipefail then fails the build now and then.
+Xvnc -help 2>&1 | grep rfbunixpath > /dev/null
