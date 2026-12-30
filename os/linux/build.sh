@@ -34,6 +34,9 @@ rm /etc/skel/.config/autostart/{steam,bazzite-portal}.desktop /etc/xdg/autostart
 # Wine, and what opens an .exe.
 bash /ctx/windows-programs/build.sh
 
+# A real Windows for what Wine can't run, when someone asks for it.
+bash /ctx/real-windows/build.sh
+
 # The look: look/files goes over /, then the pictures that look/make-art.sh
 # made before this build, then look/build.sh runs.
 for folder in files made; do
