@@ -27,6 +27,10 @@ moves() { person gsettings get org.gnome.desktop.interface enable-animations; }
 awake() { person busctl --user call org.freedesktop.PowerManagement /org/freedesktop/PowerManagement/Inhibit org.freedesktop.PowerManagement.Inhibit HasInhibit | grep true; }
 not() { ! "$@"; }
 
+# The Windows game of the part before asks "Keep Teacup?" a few seconds after it
+# closes, and that window would take the keys meant for the menu.
+pkill -u test -x kdialog
+echo TEST-MODES-READY
 for _ in {1..60}; do pgrep -u test -f "lyfeos-welcome --performance" > /dev/null && break; sleep 1; done
 pgrep -u test -f "lyfeos-welcome --performance" > /dev/null || modes_failed "The window did not open"
 usual=$(profile)
