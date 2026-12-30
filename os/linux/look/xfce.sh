@@ -23,6 +23,7 @@ for look in Dark:LyfeOS-dark Light:LyfeOS; do
     globals=/usr/share/lyfeos/xfce/${colours,,}/kdeglobals
     install -Dm644 /usr/share/color-schemes/LyfeOS$colours.colors $globals
     kwriteconfig6 --file $globals --group Icons --key Theme ${look#*:}
+    kwriteconfig6 --file $globals --group Sounds --key Theme LyfeOS
 done
 sed -i 's|^Exec=.*|Exec=/usr/libexec/lyfeos-xfce start|' /usr/share/xsessions/xfce.desktop
 # The sign-in screen calls them what the installer calls them.

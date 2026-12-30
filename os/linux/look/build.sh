@@ -21,6 +21,8 @@ cmake -S "$here/windows" -B "$work" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_P
 cmake --build "$work"
 cmake --install "$work"
 bash "$here/../welcome/build.sh"
+bash "$here/sign-in/build.sh" ||
+    echo "::warning::Our sign-in screen does not fit this version of KDE. Check sign-in/greeter.patch; using KDE's layout until then."
 comm -13 "$before" "$after" | xargs -r dnf5 -y remove --no-autoremove
 rm -rf /var/cache/libdnf5
 rm -rf "$work" "$before" "$after"
@@ -47,6 +49,7 @@ kwriteconfig6 "${globals[@]}" --group KDE --key LookAndFeelPackage org.lyfeos.de
 kwriteconfig6 "${globals[@]}" --group KDE --key DefaultDarkLookAndFeel org.lyfeos.desktop
 kwriteconfig6 "${globals[@]}" --group KDE --key DefaultLightLookAndFeel org.lyfeos.light.desktop
 kwriteconfig6 "${globals[@]}" --group "Desktop Entry" --key DefaultProfile LyfeOS.profile
+kwriteconfig6 "${globals[@]}" --group Sounds --key Theme LyfeOS
 for font in font:10 menuFont:10 toolBarFont:9 smallestReadableFont:8; do
     kwriteconfig6 "${globals[@]}" --group General --key "${font%:*}" "Inter,${font#*:},-1,5,50,0,0,0,0,0"
 done
@@ -58,10 +61,6 @@ cp -r "$looks/org.lyfeos.desktop/contents/layouts" "$looks/org.lyfeos.light.desk
 # KDE's Settings asks for "preferences-system", which also stands in for each of
 # its pages. Its own name gets our logo without changing theirs.
 sed -i 's/^Icon=preferences-system$/Icon=systemsettings/' /usr/share/applications/systemsettings.desktop
-
-# The terminal's greeting: our name, and our page for problems.
-sed -i -e '1s/Bazzite.*/LyfeOS/' -e '/discord\.bazzite\|bluesky\.bazzite/d' \
-    -e 's|https://issues\.bazzite\.gg/|https://github.com/heylyfe/LyfeOS/issues|' /usr/share/ublue-os/motd/template*.md
 
 for theme in LyfeOS LyfeOS-dark; do
     gtk-update-icon-cache -qf "/usr/share/icons/$theme"

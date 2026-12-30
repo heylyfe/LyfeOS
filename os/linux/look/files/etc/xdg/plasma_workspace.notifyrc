@@ -1,0 +1,6 @@
+# KDE has sounds for these two, but leaves them off.
+[Event/startkde]
+Action=Sound
+
+[Event/exitkde]
+Action=Sound

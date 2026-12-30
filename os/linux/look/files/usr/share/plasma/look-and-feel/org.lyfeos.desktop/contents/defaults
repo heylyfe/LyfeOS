@@ -7,6 +7,9 @@ ColorScheme=LyfeOSDark
 [kdeglobals][Icons]
 Theme=LyfeOS-dark
 
+[kdeglobals][Sounds]
+Theme=LyfeOS
+
 [plasmarc][Theme]
 name=LyfeOS
 
