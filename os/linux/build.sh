@@ -45,6 +45,9 @@ if [ -f /ctx/look/build.sh ]; then bash /ctx/look/build.sh; fi
 # Files, wallpaper and Wi-Fi from Windows. After the look, which brings XFCE.
 bash /ctx/move-in/build.sh
 
+# AI agents on a screen of their own. After the look too.
+bash /ctx/agents/build.sh
+
 if [ -f /usr/share/pixmaps/lyfeos.svg ]; then
   sed -i 's|^LogoPath=.*|LogoPath=/usr/share/pixmaps/lyfeos.svg|' /etc/xdg/kcm-about-distrorc
 fi

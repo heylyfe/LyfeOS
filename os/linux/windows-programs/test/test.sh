@@ -6,7 +6,7 @@ makensis -V2 "$work/app.nsi"
 makensis -V2 "$work/setup.nsi"
 truncate -s 8M "$work/programs.img"
 mkfs.vfat -n PROGRAMS "$work/programs.img" > /dev/null
-mcopy -i "$work/programs.img" "$work"/*.exe ::
+mcopy -i "$work/programs.img" "$work"/*.exe "$agents"/{claude,page.html} ::
 monitor "drive_add 0 if=none,id=programs,format=raw,readonly=on,file=$work/programs.img"
 monitor "device_add usb-storage,drive=programs"
 wait_for TEST-ASKED 2

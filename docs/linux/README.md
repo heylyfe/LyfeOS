@@ -65,6 +65,28 @@ Install LyfeOS beside Windows or on another drive, then open **Move in from Wind
 
 Not included: programs, shortcuts to them, and passwords saved in browsers (use the browser's own sync). If you let the installer erase the Windows drive, there is nothing left to bring over; its last page says so.
 
+## AI agents on a screen of their own
+
+Claude Code and Codex can work with a browser and a mouse without taking yours. Nothing of this runs until you start it.
+
+1. Get Claude Code or Codex, and a browser, in **Welcome**.
+2. Open **AI agents** in the menu, pick one, and pick the one folder it may use, or nothing.
+3. A terminal opens. Sign in the first time: the box does not know your account. If the sign-in page opens on the agent's own screen, use **Take over** to fill it in.
+4. Tell it what to do. Open **AI agents** again to **Watch**, **Take over** (it keeps its hands off until you close that window) or **Stop**. Closing the terminal stops it too.
+
+| The agent can | The agent can't |
+|---|---|
+| Change and delete everything in the folder you gave it | See your other files, your screen, your clipboard or your messages |
+| Use the internet, and other devices in your home network | Reach programs and services on this PC |
+| Use its own browser, where you decide what it is signed in to | Use your browser, or what you are signed in to there |
+| Use up to half the memory, and the processor when nothing else needs it | Change the system, or get administrator rights |
+
+- It still asks before it runs commands, as always. It does not ask for each click on its own screen.
+- What it did there is in `screen.log`, in `~/.local/share/lyfeos/agents/`. Of typed text only the length is kept.
+- **Delete the box** in the same window signs it out and removes its browser and files. Your folder stays.
+- Files it made in your folder are not in a box when **you** open or run them.
+- One Claude Code and one Codex at a time. Its screen has no graphics card and no sound.
+
 ## How it is made
 
 | File | What it does |
@@ -74,10 +96,11 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
+| `os/linux/agents/` | AI agents: `lyfeos-agent` makes the box and the windows, `lyfeos-agent-screen` is the agent's hands and eyes in it |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
-| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu |
+| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu, and lets a stand-in agent work in its box and try to get out |
 | `os/linux/updates/` | What makes a bad update undo itself |
 | `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |
@@ -92,6 +115,7 @@ Decisions, and why:
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
 
 - **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
+- **Agents get X11 on a VNC screen, not a second KDE.** It is the same in KDE and XFCE, needs 7 MB, and watching comes with it. The box is Flatpak's own (bubblewrap) with podman's network (pasta), both already in Bazzite.
 
 ## Updates
 
@@ -112,6 +136,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
+- Agents: tried with a stand-in agent. The real Claude Code and Codex start in the box and find their screen, but nobody has signed in and given them work there. The box shares the kernel with your PC, so it is a strong wall, not a separate computer.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
 - Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
