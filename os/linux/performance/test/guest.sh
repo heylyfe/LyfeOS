@@ -1,10 +1,12 @@
 # Part of test-iso.sh, inside the virtual PC: test.sh opens Performance and picks
 # Gaming, then this goes through the other modes. $shell is the desktop.
-# Through files: SELinux does not let the person's side write to this script's output.
+# SELinux does not let the person's side have this script's output, not even for its
+# errors, so the answers come through files.
 person() {
   local code=0
+  rm -f /var/home/test/.cache/said{,-wrong}
   systemd-run --user -M test@ --quiet --wait --expand-environment=no \
-    bash -c '"$@" > ~/.cache/said 2> ~/.cache/said-wrong' - "$@" < /dev/null || code=$?
+    bash -c '"$@" > ~/.cache/said 2> ~/.cache/said-wrong' - "$@" < /dev/null 2> /dev/null || code=$?
   cat /var/home/test/.cache/said
   cat /var/home/test/.cache/said-wrong >&2
   return $code
@@ -17,7 +19,7 @@ modes_end() {
   [ "$failed" ] || { echo TEST-MODES-WORKED; return; }
   person lyfeos-mode status
   ausearch -m avc -ts recent | tail -n 20
-  journalctl -b --no-pager | grep -vE "audit\[|lyfeos-windows" | grep -iE "lyfeos-|scx|polkit|tuned" | tail -n 60
+  journalctl -b --no-pager | grep -vE "audit\[|lyfeos-(windows|welcome)" | grep -iE "lyfeos-|scx|polkit|tuned" | tail -n 60
   echo TEST-FAILED
   exit
 }
