@@ -13,7 +13,7 @@
     for host in 127.0.0.1 "$gateway"; do timeout 3 bash -c "< /dev/tcp/$host/8123" && reached=1; done
     [ "$reached" ] || echo "no way to this PC's own services"
     DISPLAY=:0 timeout 3 xdotool getmouselocation || echo "no way to the person's screen"
-    [ "$(curl -sS -m 30 -o /dev/null -w '%{http_code}' https://flathub.org/)" = 200 ] && echo "internet"
+    curl -fsSL -m 30 -o /dev/null https://dl.flathub.org/repo/flathub.flatpakrepo && echo "internet"
     hands open "$(jq -nc --arg target "$PWD/page.html" '{target: $target}')"
     for _ in {1..60}; do [[ $(title) != "Tea page"* ]] || break; sleep 1; done
     # A slow PC shows the title long before the page takes clicks.
