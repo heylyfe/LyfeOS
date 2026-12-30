@@ -1,0 +1,98 @@
+# Runs hidden inside Windows while LyfeOS shows its programs. It opens what
+# lyfeos-real-windows asks for, and tells it which programs were installed.
+# \\tsclient\LyfeOS is a folder on the Linux side:
+#   do\N          a request: "hello", "start ID" or "open FILE". Gone once it is read
+#   files\FILE    the installer or program to open
+#   menu          a line with ID, tab, name for each program, then "end"
+#   icons\ID.png
+$ErrorActionPreference = 'Stop'
+$mutex = New-Object Threading.Mutex($false, 'LyfeOS')
+if (-not $mutex.WaitOne(0)) { exit }
+
+$share = '\\tsclient\LyfeOS'
+$known = "$env:LOCALAPPDATA\LyfeOS-known.txt"
+$utf8 = New-Object Text.UTF8Encoding($false)
+$apps = @{}
+$last = ''
+$next = Get-Date
+
+Add-Type -ReferencedAssemblies System.Drawing @'
+using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+public static class Icons {
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFactory { void GetImage(long size, int flags, out IntPtr bitmap); }
+    [DllImport("shell32", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHCreateItemFromParsingName(string name, IntPtr context, [MarshalAs(UnmanagedType.LPStruct)] Guid id, out IFactory item);
+    [DllImport("gdi32")] static extern bool DeleteObject(IntPtr handle);
+    public static void Save(string app, string file) {
+        IFactory item; IntPtr handle;
+        SHCreateItemFromParsingName("shell:AppsFolder\\" + app, IntPtr.Zero, typeof(IFactory).GUID, out item);
+        item.GetImage(128L << 32 | 128L, 4, out handle);
+        using (var flat = Image.FromHbitmap(handle)) {
+            // The copy has the transparency, but says that it has none.
+            var data = flat.LockBits(new Rectangle(0, 0, flat.Width, flat.Height), ImageLockMode.ReadOnly, flat.PixelFormat);
+            using (var icon = new Bitmap(data.Width, data.Height, data.Stride, PixelFormat.Format32bppPArgb, data.Scan0)) {
+                if (data.Stride > 0) icon.Save(file, ImageFormat.Png);
+            }
+            flat.UnlockBits(data);
+        }
+        DeleteObject(handle);
+    }
+}
+'@
+
+function Update-Menu {
+    $script:apps = @{}
+    $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
+    $md5 = [Security.Cryptography.MD5]::Create()
+    foreach ($item in $folder.Items()) {
+        $id = [BitConverter]::ToString($md5.ComputeHash($utf8.GetBytes($item.Path))).Replace('-', '').Substring(0, 12).ToLower()
+        $script:apps[$id] = $item
+    }
+    # What came with Windows is in its own Start menu. It still changes Microsoft's
+    # apps after the installation, so those are left out by their maker's number.
+    if (-not (Test-Path $known)) { [IO.File]::WriteAllLines($known, [string[]]$script:apps.Keys) }
+    $old = [IO.File]::ReadAllLines($known)
+    $new = @($script:apps.Keys | Where-Object { $old -notcontains $_ -and $script:apps[$_].Path -notlike '*_8wekyb3d8bbwe!*' } | Sort-Object)
+    $text = (@($new | ForEach-Object { "$_`t$($script:apps[$_].Name)" }) + 'end') -join "`n"
+    if ($text -ceq $script:last) { return }
+    New-Item -ItemType Directory -Force "$share\icons" | Out-Null
+    foreach ($id in $new) {
+        if (-not (Test-Path "$share\icons\$id.png")) {
+            try { [Icons]::Save($script:apps[$id].Path, "$share\icons\$id.png") } catch { }
+        }
+    }
+    [IO.File]::WriteAllText("$share\menu", "$text`n", $utf8)
+    $script:last = $text
+}
+
+while ($true) {
+    try {
+        foreach ($request in Get-ChildItem "$share\do" -File) {
+            $what, $name = [IO.File]::ReadAllText($request.FullName).TrimEnd("`n") -split ' ', 2
+            try {
+                if ($what -eq 'start') {
+                    if (-not $apps.ContainsKey($name)) { Update-Menu }
+                    Start-Process "shell:AppsFolder\$($apps[$name].Path)"
+                } elseif ($what -eq 'open') {
+                    # Windows distrusts programs in a network folder, so it gets a copy.
+                    $file = "$env:USERPROFILE\Downloads\$name"
+                    Copy-Item -LiteralPath "$share\files\$name" $file -Force
+                    Remove-Item -LiteralPath "$share\files\$name"
+                    Start-Process -FilePath $file -WorkingDirectory "$env:USERPROFILE\Downloads"
+                } else {
+                    Update-Menu
+                }
+            } catch {
+                Add-Type -AssemblyName System.Windows.Forms
+                [Windows.Forms.MessageBox]::Show("$_", 'Real Windows') | Out-Null
+            }
+            Remove-Item -LiteralPath $request.FullName
+        }
+        if ((Get-Date) -ge $next) {
+            Update-Menu
+            $next = (Get-Date).AddSeconds(5)
+        }
+    } catch { }    # LyfeOS is not connected right now.
+    Start-Sleep -Milliseconds 300
+}

@@ -1,0 +1,140 @@
+#!/usr/bin/bash
+# Installs a real Windows with lyfeos-real-windows and uses it, on a machine with KVM.
+# Not the whole LyfeOS: a virtual PC inside a virtual PC is too slow for that. So the
+# questions are answered by a stand-in for kdialog, and SELinux is not in this test.
+# Windows comes from Microsoft for this run and is deleted with the machine.
+#   test.sh OUT
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+out=$(mkdir -p "$1" && cd "$1" && pwd)
+root=$HOME/.local/share/lyfeos/real-windows
+work=$(mktemp -d)
+export PATH=$work/bin:$PATH DISPLAY=:7 LANG=en_US.UTF-8
+failed=0
+
+mkdir -p "$work/bin" ~/{Desktop,Documents,Downloads,Music,Pictures,Videos}
+sudo cp -r "$here/../files/usr/share/lyfeos" /usr/share/
+cp "$here/../files/usr/bin/lyfeos-real-windows" "$work/bin/"
+cat > "$work/bin/kdialog" <<'S'
+#!/usr/bin/bash
+printf 'KDIALOG %s\n' "$*" >> ~/said
+case $* in *--error*) exit 0 ;; *--progressbar*) echo no.bar /none ;; esac
+S
+printf '#!/usr/bin/bash\necho "TELL $*" >> ~/said\n' > "$work/bin/notify-send"
+printf '#!/usr/bin/bash\ncase $* in *setLabelText*) echo "$4" > ~/progress ;; *) echo false ;; esac\n' > "$work/bin/qdbus-qt6"
+# LyfeOS has Fedora's FreeRDP.
+cat > "$work/bin/xfreerdp" <<'S'
+#!/usr/bin/bash
+cat <&3 > /tmp/rdp.args
+sed '/^\/p:/d' /tmp/rdp.args >> ~/rdp.log
+sed -i '/^\/sound$/d; /^\/microphone$/d' /tmp/rdp.args
+podman run --rm --init --network host --userns keep-id -e DISPLAY -e HOME -v /tmp:/tmp -v "$HOME:$HOME" freerdp xfreerdp /args-from:file:/tmp/rdp.args >> ~/rdp.log 2>&1
+code=$?
+echo "== $(date +%T) ended with $code" >> ~/rdp.log
+exit $code
+S
+# The same virtual PC, with a socket to take pictures of its screen.
+cat > "$work/bin/podman" <<'S'
+#!/usr/bin/bash
+[[ $* != *--device* ]] || set -- run -e MONITOR=/storage/monitor "${@:2}"
+exec /usr/bin/podman "$@"
+S
+chmod +x "$work/bin/"*
+podman build -q -t freerdp - <<< $'FROM fedora:44\nRUN dnf5 -y --setopt=install_weak_deps=False install freerdp' || exit
+
+Xvfb $DISPLAY -screen 0 1600x1000x24 > /dev/null 2>&1 &
+sleep 2
+xsetroot -solid '#31456a'
+xfwm4 --compositor=off > /dev/null 2>&1 &
+
+picture() { import -window root "$out/$1.png"; }
+machine_picture() {
+    echo "screendump /storage/screen.ppm" | socat - "UNIX-CONNECT:$root/disk/monitor" > /dev/null 2>&1
+    sleep 1; convert "$root/disk/screen.ppm" "$out/$1.png" 2> /dev/null
+}
+windows() { xdotool search --onlyvisible --name "$1" 2> /dev/null; }
+# until_ok SECONDS command...
+until_ok() {
+    local end=$((SECONDS + $1)); shift
+    until "$@" > /dev/null 2>&1; do ((SECONDS < end)) || return; sleep 1; done
+}
+check() { # check NAME SECONDS command...
+    local name=$1 from=$SECONDS; shift
+    if until_ok "$@"; then echo "ok    $name ($((SECONDS - from)) s)"; else echo "WRONG $name"; failed=1; fi
+}
+entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
+
+echo "== Setup"
+lyfeos-real-windows > "$out/setup.log" 2>&1 &
+setup=$!
+for i in {1..80}; do
+    kill -0 $setup 2> /dev/null || break
+    sleep 60
+    ((i % 4)) || { machine_picture "1-setup-$i"; cat ~/progress; }
+    journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log" 2>&1
+done
+kill $setup 2> /dev/null && picture 1-setup-stuck
+cat ~/said
+[ -e "$root/ready" ] || { echo "WRONG Windows is not ready"; tail -n 40 "$out/machine.log"; tail -n 60 ~/rdp.log; exit 1; }
+echo "ok    Windows is ready after $((SECONDS / 60)) minutes"
+du -sh "$root/disk"; cat "$root/shared/menu"
+
+echo "== An installer"
+makensis -V2 -NOCD "$here/../../windows-programs/test/app.nsi" > /dev/null
+makensis -V2 -NOCD "$here/../../windows-programs/test/setup.nsi" > /dev/null
+mv "Teacup Setup.exe" ~/Downloads/
+lyfeos-real-windows open "$HOME/Downloads/Teacup Setup.exe" &
+check "the installer opens" 240 windows "Teacup Setup"
+sleep 3; picture 2-installer
+free -m
+xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return; sleep 6; picture 2-installed
+xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return
+check "it is in the menu" 60 entry Teacup
+cat "$(entry Teacup)"; ls -l "$root/shared/icons"; cp "$root"/shared/icons/*.png "$out/" 2> /dev/null
+
+echo "== From the menu, and two at once"
+eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
+check "the program opens" 90 windows "Teacup is open"
+cat > ~/Downloads/check.cmd <<'S'
+@echo off
+start notepad
+powershell -NoProfile -Command "& { (Get-MpComputerStatus | Select AMServiceEnabled,RealTimeProtectionEnabled | Out-String); Confirm-SecureBootUEFI; (Get-Tpm).TpmReady; (Get-CimInstance Win32_OperatingSystem).Caption; (Get-ItemProperty HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings | Out-String); (Get-Service wuauserv,TermService | Out-String); (Get-Culture).Name }" > \\tsclient\Documents\check.txt 2>&1
+S
+lyfeos-real-windows open ~/Downloads/check.cmd &
+check "a second one opens beside it" 90 windows "Notepad"
+check "it can write in Documents" 60 test -s ~/Documents/check.txt
+sleep 10; picture 3-two-programs; cat ~/Documents/check.txt
+xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null; xprop -root _NET_CLIENT_LIST
+
+echo "== Closing them ends the connection, and later that PC"
+for name in "Teacup is open" "Notepad"; do for id in $(windows "$name"); do xdotool windowactivate --sync "$id" key alt+F4; sleep 1; done; done
+check "FreeRDP ends" 240 bash -c '! pgrep -x xfreerdp'
+sleep 5
+check "a program opens again while Windows still runs" 60 bash -c "$(sed -n 's/^Exec=//p' "$(entry Teacup)") > /dev/null 2>&1 & sleep 1; until xdotool search --onlyvisible --name 'Teacup is open'; do sleep 1; done"
+picture 4-again
+for id in $(windows "Teacup is open"); do xdotool windowactivate --sync "$id" key alt+F4; done
+check "FreeRDP ends again" 240 bash -c '! pgrep -x xfreerdp'
+
+echo "== The whole desktop"
+lyfeos-real-windows desktop &
+check "the desktop opens" 200 windows "Real Windows"
+sleep 40; picture 5-desktop
+pkill -x xfreerdp
+check "that PC is off after it" 130 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
+tail -n 5 ~/said
+
+echo "== A program after the desktop, from a PC that is off"
+eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
+check "the program opens" 240 windows "Teacup is open"
+picture 6-after-desktop
+for id in $(windows "Teacup is open"); do xdotool windowactivate --sync "$id" key alt+F4; done
+check "that PC turns off by itself" 700 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
+journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log"
+tail -n 5 "$out/machine.log"
+du -sh "$root/disk"
+
+echo "== Removing it"
+lyfeos-real-windows remove
+[ ! -e "$root" ] && ! entry Teacup && ! /usr/bin/podman images | grep dockur && echo "ok    nothing is left" || { echo "WRONG something is left"; failed=1; }
+cp ~/rdp.log ~/said "$out/"
+exit $failed
