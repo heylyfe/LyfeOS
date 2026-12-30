@@ -13,6 +13,7 @@ mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
 programs=$(dirname "$(realpath "$0")")/windows-programs/test
+android=$(dirname "$(realpath "$0")")/android/test
 welcome=$(dirname "$(realpath "$0")")/welcome/test
 movein=$(dirname "$(realpath "$0")")/move-in/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
@@ -152,7 +153,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
-cat "$welcome/guest.sh" "$movein/guest.sh" "$programs/guest.sh" >> "$work/check.sh"
+cat "$welcome/guest.sh" "$movein/guest.sh" "$programs/guest.sh" "$android/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh" "${windows[@]}"
 sleep 25
 picture 2-key-question
@@ -178,6 +179,7 @@ press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
 . "$movein/test.sh"
 . "$programs/test.sh"
+. "$android/test.sh"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"

@@ -1,0 +1,56 @@
+#!/usr/bin/bash
+# The parts of lyfeos-android that need an administrator. See its polkit file for
+# who may do what.
+#   setup                 downloads Android. Stops when its input closes
+#   windows true|false    a window for each app, or one for all, from the next start
+#   remove                deletes Android, and the apps' data of the person asking
+set -euo pipefail
+export PATH=/usr/bin:/usr/sbin PYTHONUNBUFFERED=1 LC_ALL=C.UTF-8
+place=/var/lib/waydroid
+cd /
+
+clear() {
+    systemctl stop waydroid-container
+    lxc-stop -P $place/lxc -n waydroid -k 2> /dev/null || true
+    # From the inside out. With something still mounted, deleting could reach it.
+    findmnt -rno TARGET | grep "^$place/" | sort -r | xargs -r -n 1 umount || true
+    if findmnt -rno TARGET | grep -q "^$place"; then return 1; fi
+    rm -rf --one-file-system $place
+}
+
+case ${1:-} in
+setup)
+    [ ! -d $place/rootfs ] || exit 0
+    mkdir -p $place
+    # Android has to draw with the graphics card that the screen is on. A Ryzen has
+    # a small one too, and Waydroid would take whichever comes first.
+    # shortcut: picked once, so set Android up again after changing the graphics card.
+    drawing=$'[properties]\nro.hardware.gralloc=default\nro.hardware.egl=swiftshader'
+    for card in /sys/class/drm/renderD*; do
+        [ "$(cat "$card/device/boot_vga" 2> /dev/null)" = 1 ] || continue
+        case $(basename "$(realpath "$card/device/driver")") in
+            amdgpu | i915 | xe | nouveau) drawing=$'[waydroid]\ndrm_device='/dev/dri/${card##*/} ;;
+        esac
+    done
+    echo "$drawing" > $place/waydroid.cfg
+
+    waydroid init -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor < /dev/null &
+    job=$! result=0
+    while kill -0 $job 2> /dev/null; do
+        # More than 128: a second went by. Anything else: nobody is waiting any more.
+        read -r -t 1 _ || [ $? -gt 128 ] || { kill $job; wait $job || true; clear; exit 9; }
+    done
+    wait $job || result=$?
+    if [ $result != 0 ] || [ ! -d $place/rootfs ] || [ ! -s $place/images/vendor.img ]; then clear; exit 1; fi
+    restorecon -R $place ;;
+windows)
+    [[ ${2:-} =~ ^(true|false)$ ]]
+    sed -i '/^persist\.waydroid\.multi_windows=/d' $place/waydroid_base.prop
+    echo "persist.waydroid.multi_windows=$2" >> $place/waydroid_base.prop ;;
+remove)
+    clear
+    home=$(getent passwd "${PKEXEC_UID:?}" | cut -d: -f6)
+    rm -rf --one-file-system "${home:?}/.local/share/waydroid" ;;
+*)
+    exit 2 ;;
+esac

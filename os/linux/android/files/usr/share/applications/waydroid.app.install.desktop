@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Android app
+Icon=smartphone
+Exec=lyfeos-android open %f
+MimeType=application/vnd.android.package-archive;
+NoDisplay=true
