@@ -1,11 +1,17 @@
 # Part of test-iso.sh, inside the virtual PC: test.sh opens Performance and picks
 # Gaming, then this goes through the other modes. $shell is the desktop.
-person() { systemd-run --user -M test@ --quiet --wait --pipe "$@"; }
+# Only pipes go along: handing over this script's own output breaks the connection on
+# the virtual PC (probably SELinux), and with /dev/null or a pipe it works.
+person() { systemd-run --user -M test@ --quiet --wait --pipe "$@" < /dev/null > >(cat) 2> >(cat >&2); }
 profile() { busctl get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile | tr -d '"' | cut -d' ' -f2; }
-modes_failed() {
-  echo "$1"
+# Goes on after a failure, because one run takes an hour. The end says if all worked.
+failed=
+modes_failed() { failed=1; echo "FAILED: $1"; }
+modes_end() {
+  [ "$failed" ] || { echo TEST-MODES-WORKED; return; }
   person lyfeos-mode status
-  journalctl -b --no-pager | grep -iE "lyfeos|scx|polkit|tuned" | tail -n 60
+  ausearch -m avc -ts recent | tail -n 20
+  journalctl -b --no-pager | grep -v "audit\[" | grep -iE "lyfeos-|scx|polkit|tuned" | tail -n 60
   echo TEST-FAILED
   exit
 }
@@ -32,7 +38,7 @@ not() { ! "$@"; }
 pkill -u test -x kdialog
 echo TEST-MODES-READY
 for _ in {1..60}; do pgrep -u test -f "lyfeos-welcome --performance" > /dev/null && break; sleep 1; done
-pgrep -u test -f "lyfeos-welcome --performance" > /dev/null || modes_failed "The window did not open"
+pgrep -u test -f "lyfeos-welcome --performance" > /dev/null || { modes_failed "The window did not open"; modes_end; }
 usual=$(profile)
 echo TEST-MODE-WINDOW
 for _ in {1..60}; do is gaming person lyfeos-mode && break; sleep 1; done
@@ -74,4 +80,4 @@ person systemctl --no-ask-password start sshd && modes_failed "Anyone may start 
 [ ! -e /var/home/test/.local/state/lyfeos/mode-undo ] || modes_failed "Something is left to undo"
 mode scheduler off; mode full-power off; mode normal
 pkill -u test -f "lyfeos-welcome --performance"
-echo TEST-MODES-WORKED
+modes_end
