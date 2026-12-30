@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Remove Windows programs
+Comment=Programs you opened from an .exe or .msi file
+Icon=application-x-msdownload
+Exec=lyfeos-windows remove
+Categories=System;
+Keywords=wine;proton;exe;uninstall;

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Open Windows program
+Icon=application-x-msdownload
+Exec=lyfeos-windows open %f
+MimeType=application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-dosexec;application/x-msi;
+NoDisplay=true

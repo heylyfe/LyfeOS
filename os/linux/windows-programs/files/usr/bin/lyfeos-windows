@@ -1,0 +1,258 @@
+#!/usr/bin/bash
+# Opens Windows programs. Each one lives in a folder of its own under $root:
+#   pc/      the pretend Windows drive (a "prefix"), made by Wine or by Proton
+#   with     "wine" or "proton"
+#   version  the Wine it was last opened with
+#   file     the .exe or .msi it came from, and its size and date
+#   menu/N   links to what the program's menu entry N opens;  menu/N.png its icon
+#
+#   lyfeos-windows open FILE      a double-click on an .exe or .msi
+#   lyfeos-windows start ID N     a menu entry
+#   lyfeos-windows remove [ID]    asks, then removes; without ID it shows a list
+set -uo pipefail
+shopt -s nullglob globstar extglob
+
+root=${XDG_DATA_HOME:-$HOME/.local/share}/lyfeos/windows
+entries=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+title="Windows programs"
+
+ask() { kdialog --title "$title" "$@" 2> /dev/null; }
+# In the background, because it waits when no desktop shows messages.
+tell() { notify-send -a "$title" -i application-x-msdownload "$1" "$2" & }
+# A name that is safe in a dialog (it reads HTML), a menu entry and a file name.
+plain() { local s=${1//[^[:alnum:] ._()\/-]/ }; s=${s//+( )/ }; s=${s#"${s%%[! .-]*}"}; echo "${s% }"; }
+# What the menu calls it, or else the name of the file it came from.
+shown() {
+    local first=("$entries/lyfeos-windows-$1"-+([0-9]).desktop)
+    if [ ${#first[@]} -gt 0 ]; then
+        sed -n '/^Name=/{s///p;q}' "${first[0]}"
+    else
+        echo "${1//_/ }"
+    fi
+}
+
+# in_pc ID command...: runs a command inside the program's own Windows.
+in_pc() {
+    local dir=$root/$1
+    shift
+    # Wine's own menu maker would also take over .txt, .jpg and others.
+    export WINEPREFIX=$dir/pc WINEDLLOVERRIDES="winemenubuilder.exe=d" WINEDEBUG=${WINEDEBUG:--all}
+    if [ "$(< "$dir/with")" = proton ]; then
+        GAMEID=umu-default umu-run "$@"
+    else
+        wine "$@"
+    fi
+}
+
+# icon FILE.lnk PC OUT.png WMCLASS: the biggest picture in the program the shortcut
+# points to. Prints that program's file name.
+icon() {
+    local target file work
+    # A shortcut holds its paths as plain text, in one or two bytes a letter.
+    while IFS= read -r target; do
+        target=${target#?:\\}
+        file=$2/drive_c/${target//\\//}
+        [ -f "$file" ] || continue
+        work=$(mktemp -d)
+        if [[ ${file,,} == *.exe ]]; then
+            wrestool -x -t 14 -o "$work" "$file"
+        else
+            cp "$file" "$work/0.ico"
+        fi 2> /dev/null
+        for ico in "$work"/*.ico; do
+            icotool -x -o "$work" "$ico" 2> /dev/null
+            break
+        done
+        # Pictures are called NAME_index_WIDTHxHEIGHTxBITS.png.
+        ico=$(printf '%s\n' "$work"/*.png | sed -n 's/.*_\([0-9]*\)x[0-9]*x\([0-9]*\)\.png$/\1 \2 &/p' | sort -n | tail -n 1 | cut -d' ' -f3-)
+        [ -z "$ico" ] || cp "$ico" "$3"
+        rm -rf "$work"
+        [[ ${file,,} != *.exe ]] || { basename "$file"; return; }
+    done < <({ strings -n 6 "$1"; strings -el -n 6 "$1"; } | grep -aioE '[a-z]:\\.*\.(exe|ico)')
+}
+
+# entry ID N NAME TARGET: puts one thing in the menu.
+entry() {
+    local dir=$root/$1 class picture=application-x-msdownload
+    ln -sfn "$4" "$dir/menu/$2"
+    if [[ ${4,,} == *.lnk ]]; then
+        class=$(icon "$4" "$dir/pc" "$dir/menu/$2.png")
+    else
+        class=${4##*/}
+        wrestool -x -t 14 -o "$dir/menu/$2.ico" "$4" 2> /dev/null &&
+            icotool -x -w 48 -b 32 -o "$dir/menu/$2.png" "$dir/menu/$2.ico" 2> /dev/null
+    fi
+    [ ! -s "$dir/menu/$2.png" ] || picture=$dir/menu/$2.png
+    mkdir -p "$entries"
+    cat > "$entries/lyfeos-windows-$1-$2.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$3
+Comment=Windows program
+Icon=$picture
+Exec=lyfeos-windows start "$1" $2
+StartupWMClass=$(plain "${class,,}")
+Actions=remove;
+
+[Desktop Action remove]
+Name=Remove from this PC
+Icon=edit-delete
+Exec=lyfeos-windows remove "$1"
+EOF
+}
+
+# menu ID: what the program added to the Start menu or its desktop goes into ours,
+# and what it took away leaves.
+menu() {
+    local dir=$root/$1 file name n seen=" "
+    for file in "$dir"/menu/+([0-9]); do
+        [ -e "$file" ] || rm -f "$file" "$file.png" "$entries/lyfeos-windows-$1-${file##*/}.desktop"
+    done
+    for file in "$dir"/pc/drive_c/ProgramData/Microsoft/Windows/"Start Menu"/**/*.[lL][nN][kK] \
+        "$dir"/pc/drive_c/users/*/AppData/Roaming/Microsoft/Windows/"Start Menu"/**/*.[lL][nN][kK] \
+        "$dir"/pc/drive_c/users/*/Desktop/*.[lL][nN][kK]; do
+        name=$(plain "$(basename "${file%.*}")")
+        # Taking the folder away removes more than the program's own uninstaller.
+        [[ ${name,,} != *uninstall* ]] || continue
+        n=$(cksum <<< "${name,,}")
+        n=${n%% *}
+        [[ $seen != *" $n "* ]] || continue
+        seen+="$n "
+        [ -e "$dir/menu/$n" ] || entry "$1" "$n" "$name" "$file"
+    done
+}
+
+# run ID FILE: until the program and everything it started have closed.
+run() {
+    local id=$1 file=$2 job
+    # Programs look for their other files where they are.
+    cd "$(dirname "$file")" || return
+    if [ "$(< "$root/$id/with")" = wine ]; then
+        # Wine sees its own updates by a file's date, and in this system those are all 0.
+        if [ "$(cat "$root/$id/version" 2> /dev/null)" != "$(wine --version)" ]; then
+            [ ! -e "$root/$id/version" ] || in_pc "$id" wineboot -u
+            wine --version > "$root/$id/version"
+        fi
+        { in_pc "$id" start /wait /unix "$file"; WINEPREFIX=$root/$id/pc wineserver -w; } &
+    else
+        in_pc "$id" start /wait /unix "$file" &
+    fi
+    job=$!
+    while kill -0 $job 2> /dev/null; do
+        sleep 3
+        menu "$id"
+    done
+    menu "$id"
+    wait $job
+}
+
+forget() {
+    WINEPREFIX=$root/$1/pc wineserver -k 2> /dev/null
+    rm -rf "${root:?}/${1:?}"
+    rm -f "$entries/lyfeos-windows-$1"-+([0-9]).desktop
+}
+
+open() {
+    local file stamp id name from n with dir made
+    file=$(realpath -e -- "$1") || { ask --error "This file is gone."; return 1; }
+    stamp="$file"$'\n'"$(stat -c '%s %Y' "$file")"
+
+    # Trusted before: the same file, or one that a program put in its own folder.
+    if [[ $file == "$root"/*/pc/* ]]; then
+        id=${file#"$root"/}
+        run "${id%%/*}" "$file"
+        return
+    fi
+    for dir in "$root"/*/; do
+        dir=${dir%/}
+        [ "$(cat "$dir/file" 2> /dev/null)" = "$stamp" ] || continue
+        run "${dir##*/}" "$file"
+        return
+    done
+
+    name=$(plain "$(basename "${file%.*}")")
+    name=${name//\//}
+    name=${name:-program}
+    from=$(dirname "$file")
+    from=${from/#$(realpath ~)/Home}
+    ask --warningyesnocancel "<p><b>Open $name?</b></p><p>It is a Windows program from <b>$(plain "$from")</b>. It can read and change your files, so open it only if you trust where you got it.</p><p>LyfeOS asks this once. <b>Open as a game</b> uses Steam's Proton. The first time, that downloads for a few minutes.</p>" \
+        --yes-label "Open" --no-label "Open as a game" --cancel-label "Don't open"
+    case $? in
+        0) with=wine ;;
+        1) with=proton ;;
+        *) return ;;
+    esac
+
+    mkdir -p "$root"
+    id=${name// /_} n=
+    until mkdir "$root/$id$n" 2> /dev/null; do
+        [ -d "$root/$id$n" ] || { ask --error "There is no room for this program, or its folder can't be made."; return 1; }
+        n=$((${n:-1} + 1))
+    done
+    id=$id$n dir=$root/$id
+    mkdir "$dir/menu"
+    echo $with > "$dir/with"
+    tell "Getting $name ready" "It opens by itself in a moment."
+    if [ $with = wine ]; then
+        in_pc "$id" wineboot -i && WINEPREFIX=$dir/pc wineserver -w
+        # Its shortcuts belong in our menu, not on the real desktop.
+        for made in "$dir"/pc/drive_c/users/*/Desktop; do
+            [ ! -L "$made" ] || { rm "$made" && mkdir "$made"; }
+        done
+    else
+        mkdir "$dir/pc"
+        in_pc "$id" wineboot -i
+    fi
+    if [ ! -d "$dir/pc/drive_c/windows" ]; then
+        forget "$id"
+        [ $with = wine ] || { ask --error "Proton could not be downloaded. Check the internet, then open $name again."; return 1; }
+        ask --error "Windows programs can't start right now. Is the drive full?"
+        return 1
+    fi
+    echo "$stamp" > "$dir/file"
+    run "$id" "$file"
+
+    # An installer leaves something in the menu. A program without one, or an
+    # installer that was stopped, does not.
+    [ -d "$dir" ] || return
+    set -- "$dir"/menu/+([0-9])
+    if [ $# = 0 ]; then
+        if ask --yesno "<p><b>Keep $name?</b></p><p>Keep puts it in your menu. Remove deletes its folder with everything it saved there. The file you opened stays where it is.</p>" --yes-label "Keep" --no-label "Remove"; then
+            entry "$id" 0 "$name" "$file"
+        else
+            forget "$id"
+        fi
+    else
+        tell "$name is ready" "You can find it in the menu."
+    fi
+}
+
+start() {
+    local file
+    file=$(readlink -e "$root/$1/menu/$2") || {
+        ask --error "<p><b>This program's file is gone.</b></p><p>It was here: $(plain "$(readlink "$root/$1/menu/$2")")</p>"
+        return 1
+    }
+    run "$1" "$file"
+}
+
+remove() {
+    local id=${1:-} dir list=()
+    if [ -z "$id" ]; then
+        for dir in "$root"/*/; do
+            dir=$(basename "$dir")
+            list+=("$dir" "$(shown "$dir")")
+        done
+        [ ${#list[@]} -gt 0 ] || { ask --msgbox "There are no Windows programs on this PC. Double-click an .exe file to open one."; return; }
+        id=$(ask --menu "Which one do you want to remove?" "${list[@]}") || return
+    fi
+    [ -d "$root/$id" ] && [[ $id != */* && $id != .* ]] || return
+    ask --warningcontinuecancel "<p><b>Remove $(shown "$id")?</b></p><p>This closes it and deletes it for good, with its settings and everything it saved in its own folder. What you saved in Documents or anywhere else stays.</p>" --continue-label "Remove" || return
+    forget "$id"
+}
+
+case ${1:-} in
+    open | start) [ $# -ge 2 ] && "$@" ;;
+    remove) "$@" ;;
+    *) sed -n '2,/^set /{/^#/p}' "$0"; exit 2 ;;
+esac

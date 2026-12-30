@@ -38,6 +38,15 @@ To take LyfeOS off again, delete its partitions in Windows' Disk Management and 
 
 Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app store). Steam is in the menu.
 
+## Games and Windows programs
+
+- **Steam** is in the menu. Sign in, and its games run through Proton. Drivers for Xbox (cable, Bluetooth and the wireless dongle), PlayStation, Nintendo and Steam controllers are in the system.
+- **An .exe or .msi** opens with a double-click. LyfeOS asks once per file: **Open** for normal programs and installers (Wine), **Open as a game** for games (Proton, downloaded the first time), or **Don't open**.
+- Each program gets its own folder, about 370 MB, and its place in the menu. What it saves in Documents is in your Documents.
+- To take one off: right-click it in the XFCE menu, or open **Remove Windows programs** in either desktop.
+
+It will not work for programs that bring their own Windows driver, many with strict copy protection, and online games whose anti-cheat refuses Linux. An add-on or patch that is a separate .exe gets a folder of its own too, so it does not find the program it belongs to yet.
+
 ## Move in from Windows
 
 Install LyfeOS beside Windows or on another drive, then open **Move in from Windows** in the menu. It asks for your LyfeOS password, shows your Windows folders with their sizes, and copies what you pick. It also takes your wallpaper.
@@ -62,12 +71,13 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 |---|---|
 | `os/linux/Containerfile`, `build.sh` | The system: Bazzite `stable`, our name, and nothing that opens by itself |
 | `os/linux/look/` | The look (its own work, made in a separate pull request) |
+| `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
-| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards |
+| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu |
 | `os/linux/updates/` | What makes a bad update undo itself |
 | `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |

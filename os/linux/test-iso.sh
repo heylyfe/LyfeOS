@@ -1,7 +1,7 @@
 #!/usr/bin/bash
 # Installs LyfeOS from the ISO onto a virtual PC with Secure Boot on, starts it,
 # and checks it. Needs root, KVM, qemu, OVMF, socat, netpbm, ntfs-3g, gdisk,
-# mtools, dosfstools, hivexsh, setfattr, xxd and cryptsetup.
+# mtools, dosfstools, hivexsh, setfattr, xxd, cryptsetup and nsis.
 #   test-iso.sh LyfeOS.iso folder-for-pictures-and-logs [beside-windows]
 # Without the last word LyfeOS gets an empty drive, and XFCE. With it, the drive
 # looks like Windows made it, and everything on it has to be the same afterwards;
@@ -12,6 +12,7 @@ iso=$(realpath "$1")
 mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
+programs=$(dirname "$(realpath "$0")")/windows-programs/test
 welcome=$(dirname "$(realpath "$0")")/welcome/test
 movein=$(dirname "$(realpath "$0")")/move-in/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
@@ -118,7 +119,16 @@ echo "shell=$shell" > "$work/check.sh"
 cat >> "$work/check.sh" <<'E3'
 # The first start sets the PC up and may restart it once, which ends this
 # script; it runs again on the next start.
-until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do sleep 3; done
+# If Bazzite's part of that fails, say why and try again, as the next start would.
+until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active --quiet display-manager; do
+  sleep 3
+  if systemctl is-failed --quiet bazzite-hardware-setup; then
+    journalctl -b --no-pager -u bazzite-hardware-setup -u rpm-ostreed | tail -n 40
+    sleep 20
+    systemctl restart bazzite-hardware-setup
+  fi
+  ((SECONDS < 300 || SECONDS % 300 > 3)) || systemctl list-jobs --no-pager
+done
 sleep 45
 . /etc/os-release
 echo "$PRETTY_NAME, $(uname -r)"
@@ -140,7 +150,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
-cat "$welcome/guest.sh" "$movein/guest.sh" >> "$work/check.sh"
+cat "$welcome/guest.sh" "$movein/guest.sh" "$programs/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh" "${windows[@]}"
 sleep 25
 picture 2-key-question
@@ -163,6 +173,7 @@ press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
 press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
 . "$movein/test.sh"
+. "$programs/test.sh"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"

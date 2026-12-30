@@ -32,6 +32,9 @@ rm /tmp/info
 # stay in the menu.
 rm /etc/skel/.config/autostart/{steam,bazzite-portal}.desktop /etc/xdg/autostart/bazzite-announcement.desktop
 
+# Wine, and what opens an .exe.
+bash /ctx/windows-programs/build.sh
+
 # The look: look/files goes over /, then the pictures that look/make-art.sh
 # made before this build, then look/build.sh runs.
 for folder in files made; do
