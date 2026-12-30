@@ -37,5 +37,9 @@ du -sh "$home/.local/share/lyfeos/windows"/*
 double_click Teacup.exe
 until_ok 30 pgrep -u test -x kdialog || stop "Nothing asked about the game"
 echo TEST-GAME-ASKED
-until_ok 900 window 'Teacup.exe' && echo TEST-GAME-OPEN || { cat /tmp/opened.log; ps -u test -o args; echo TEST-GAME-DID-NOT-OPEN; }
+game_ended() { window 'Teacup.exe' || pgrep -u test -f 'kdialog.*--error'; }
+until_ok 900 game_ended
+# GitHub answers each address only so often, and the test machines share theirs.
+window 'Teacup.exe' && echo TEST-GAME-OPEN ||
+  { cat /tmp/opened.log; ps -u test -o args; curl -s https://api.github.com/rate_limit | jq -c .rate; echo TEST-GAME-DID-NOT-OPEN; }
 sleep 60 # Ending this script would close the game before its picture.

@@ -183,7 +183,7 @@ until systemctl is-active --quiet bazzite-hardware-setup && systemctl is-active 
     sleep 20
     systemctl restart bazzite-hardware-setup
   fi
-  ((SECONDS % 300 > 3)) || systemctl list-jobs --no-pager
+  ((SECONDS < 300 || SECONDS % 300 > 3)) || systemctl list-jobs --no-pager
 done
 sleep 45
 . /etc/os-release
