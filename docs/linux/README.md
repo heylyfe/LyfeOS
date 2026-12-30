@@ -47,6 +47,20 @@ Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app
 
 It will not work for programs that bring their own Windows driver, many with strict copy protection, and online games whose anti-cheat refuses Linux. An add-on or patch that is a separate .exe gets a folder of its own too, so it does not find the program it belongs to yet.
 
+## JARVIS
+
+1. Open **JARVIS** in the menu, or press **Ctrl+Alt+J**. The first time, its setup asks which AI model to use and downloads it (LFM 3 1.7B unless you pick another).
+2. Press **Ctrl+Alt+J** and talk, in English. A black pill at the top shows what it heard and the answer, and JARVIS says it aloud. The microphone closes when you pause.
+
+Try "Set a timer for ten minutes" or "What's the capital of France?".
+
+- **It runs on your PC.** The internet is for downloading the engine and the model.
+- **Nothing runs until you use it.** After that it stays ready until you sign out. To stop it and free its memory: right-click JARVIS in the menu, **Turn JARVIS off**. To have it from the start: its settings, **Start Jarvis with the desktop**.
+- **The key** is a normal shortcut: change it in the keyboard settings of KDE or XFCE.
+- **A full-screen game covers the pill.** You still hear the answer.
+
+Not on Linux yet: opening apps, sound and media control, the weather, making room for a game by itself, and Echo, which clicks and types for you. The voice is a simple one. New versions of JARVIS come with LyfeOS's own updates, whatever its settings page says.
+
 ## Move in from Windows
 
 Install LyfeOS beside Windows or on another drive, then open **Move in from Windows** in the menu. It asks for your LyfeOS password, shows your Windows folders with their sizes, and copies what you pick. It also takes your wallpaper.
@@ -74,6 +88,7 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 | `os/linux/names/` | Takes Bazzite's name and logo out of menus, the terminal, the updater and the app store, and warns when an update of Bazzite brings one back |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
+| `os/linux/jarvis/` | JARVIS from [heylyfe/jarvis](https://github.com/heylyfe/jarvis), compiled from the commit in `make.sh`. Ours here: the pill (`main.cpp`, `Pill.qml`), the talk key, and the service that keeps it running |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
@@ -92,6 +107,7 @@ Decisions, and why:
 - **The whole system is on the stick**, so installing needs no internet.
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
 
+- **JARVIS is compiled in a build step of its own**, so its compilers never reach the PC. Its window, voice and speech programs stay separate programs, because two of them are GPL. The AI model is not on the stick: it is big, and yours to pick.
 - **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
 
 ## Updates
@@ -113,6 +129,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
+- JARVIS was tried with a made-up microphone and a small model on the processor, never with a real microphone, speakers or a Radeon.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
 - Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".

@@ -1,0 +1,14 @@
+[Unit]
+Description=JARVIS
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=dbus
+BusName=org.lyfeos.Jarvis
+Environment=JARVIS_AUTOSTART_PROGRAM=/usr/libexec/lyfeos-jarvis-start
+ExecStart=/usr/libexec/lyfeos-jarvis-pill
+Restart=on-failure
+# The pill ends the voice and the engine itself.
+KillMode=mixed
+TimeoutStopSec=15
