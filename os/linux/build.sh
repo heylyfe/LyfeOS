@@ -19,6 +19,9 @@ sed -i -e 's|^Name=.*|Name=LyfeOS|' -e "s|^Website=.*|Website=$site|" /etc/xdg/k
 
 sed -i "s|^Bazzite |LyfeOS |" /etc/system-release
 
+# Updates that undo themselves when they go wrong.
+cp -r --no-preserve=ownership /ctx/updates/files/. /
+
 # Where this system came from. "image-name" stays: Bazzite's scripts compare it.
 info=/usr/share/ublue-os/image-info.json
 jq --arg ref "docker://$image" '."image-vendor" = "heylyfe" | ."image-ref" = $ref' $info > /tmp/info
@@ -50,3 +53,8 @@ fi
 grep -qx Name=LyfeOS /etc/xdg/kcm-about-distrorc
 grep -q "^LyfeOS release " /etc/system-release
 jq -e --arg ref "docker://$image" '."image-ref" == $ref and ."image-name" == "bazzite"' $info > /dev/null
+systemctl is-enabled greenboot-healthcheck greenboot-set-rollback-trigger uupd.timer > /dev/null
+grep -q greenboot_next_deployment_id /usr/libexec/greenboot/greenboot
+grep -q "No changes in:" /usr/bin/uupd
+uupd config-dump | jq -e '.modules.system."bootc-binary" == "/usr/libexec/lyfeos-bootc"' > /dev/null
+[ -x /usr/libexec/plasma-login-greeter ]

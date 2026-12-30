@@ -1,0 +1,122 @@
+#!/usr/bin/bash
+# Makes updates safe, together with greenboot, which is Fedora's guard for this.
+# greenboot counts the bad starts after an update and goes back to the version
+# before. This script tells it what a bad start is, and keeps the bad version away.
+#   arm      after an update is ready, just before the PC restarts
+#   screen   greenboot's check: does the sign-in screen or the desktop appear?
+#   desktop  after that: does the desktop appear when someone signs in?
+#   bootc    what the updater runs instead of bootc
+#   notice   at sign-in: says that LyfeOS went back by itself
+set -euo pipefail
+
+env=/boot/grub2/grubenv
+
+# The version on trial, as greenboot wrote it down. Empty on every other start.
+trial() { grub2-editenv $env list | sed -n 's/^greenboot_next_deployment_id=//p'; }
+
+remember() {
+  mount -o remount,rw /boot   # In this service's own view, see PrivateMounts.
+  grub2-editenv $env set "$@"
+}
+
+# The sessions on the PC's own screen: "class user-id desktop session-id".
+sessions() {
+  local id key value
+  for id in $(loginctl list-sessions --no-legend | awk '{ print $1 }'); do
+    local -A is=()
+    while IFS='=' read -r key value; do is[$key]=$value; done < <(loginctl show-session "$id" 2>/dev/null)
+    if [ "${is[Seat]:-} ${is[State]:-}" = "seat0 active" ] && [[ ${is[Type]:-} == wayland || ${is[Type]:-} == x11 ]]; then
+      echo "${is[Class]} ${is[User]} ${is[Desktop]:-none} $id"
+    fi
+  done
+}
+
+screen_shown() {
+  local class rest
+  while read -r class rest; do
+    case $class in
+      greeter) pgrep -f '^/usr/libexec/plasma-login-greeter' > /dev/null && return ;;
+      user*) return ;;
+    esac
+  done < <(sessions)
+  return 1
+}
+
+# lasts SECONDS COMMAND...: true when COMMAND holds for 10 seconds on end, within
+# SECONDS. A program that crashes and restarts all the time does not pass.
+lasts() {
+  local end=$((SECONDS + $1)) good=0
+  shift
+  while ((good < 5)); do
+    if "$@"; then good=$((good + 1)); else good=0; fi
+    ((SECONDS < end)) || return 1
+    sleep 2
+  done
+}
+
+case $1 in
+  arm)
+    # greenboot counts from the first bad start that still reaches its check. This
+    # also counts the ones that hang before it.
+    [ -z "$(trial)" ] || remember boot_counter=3 boot_success=0
+    ;;
+
+  screen)
+    [ -n "$(trial)" ] || exit 0
+    # Bazzite sets the PC up before the sign-in screen, which may take minutes.
+    while [ "$(systemctl is-active bazzite-hardware-setup)" = activating ] && ((SECONDS < 900)); do sleep 2; done
+    lasts 150 screen_shown || { echo "No sign-in screen"; loginctl; exit 1; }
+    ;;
+
+  desktop)
+    while true; do
+      read -r _ user desktop id < <(sessions | grep '^user') || { sleep 3; continue; }
+      case ${desktop,,} in
+        *kde* | *plasma*) shell=plasmashell ;;
+        *xfce*) shell=xfce4-panel ;;
+        *) echo "Nothing to check for '$desktop'"; exit ;;
+      esac
+      if lasts 90 pgrep -u "$user" -x $shell > /dev/null; then
+        echo "$shell is there"
+        exit
+      fi
+      # Signed out in the meantime: wait for the next time.
+      sessions | grep -q " $id\$" && break
+    done
+    echo "Signed in, but no $shell. Going back to the version before."
+    # The next start takes the version before, and greenboot there sees that it is
+    # not the one it expected, and makes that permanent.
+    remember "greenboot_next_deployment_id=$(bootc status --json | jq -r .status.booted.image.imageDigest)" \
+      boot_counter=0 boot_success=0
+    systemctl reboot
+    ;;
+
+  bootc)
+    shift
+    if [ "$1" = upgrade ]; then
+      # Newer than this one, and still not in use: someone, or greenboot, went back.
+      read -r left image < <(bootc status --json | jq -r '.status |
+        select(.rollback.image.timestamp > .booted.image.timestamp) |
+        "\(.rollback.image.imageDigest) \(.booted.image.image.image)"') || true
+      latest=
+      # Without an answer this fails, and the updater tries again later.
+      [ -z "${left:-}" ] || latest=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://$image")
+      if [ -n "$latest" ] && [ "$latest" = "$left" ]; then
+        echo "No changes in: $image (this PC went back from the newest version, so it waits for the next one)"
+        exit
+      fi
+    fi
+    exec bootc "$@"
+    ;;
+
+  notice)
+    for _ in {1..100}; do
+      if systemctl is-active --quiet greenboot-healthcheck; then
+        grep -qs "FALLBACK BOOT" /etc/motd.d/boot-status || exit 0
+        exec notify-send --app-name=LyfeOS --icon=/usr/share/pixmaps/lyfeos.svg --urgency=critical "LyfeOS went back to the version before" \
+          "The last update did not start well on this PC. Your files are as they were. LyfeOS skips that update and waits for the next one."
+      fi
+      sleep 3
+    done
+    ;;
+esac
