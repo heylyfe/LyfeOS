@@ -1,0 +1,18 @@
+# A processor scheduler made for games, which the kernel loads as a plug-in. When
+# this stops or crashes, the kernel's own takes over again at once. Off unless
+# someone ticks it, see docs/linux/README.md.
+[Unit]
+Description=Gaming scheduler for user %i
+BindsTo=user@%i.service
+After=user@%i.service
+
+[Service]
+ExecCondition=/usr/bin/grep -qx disabled /sys/kernel/sched_ext/state
+ExecStart=/usr/bin/scx_lavd --performance
+ExecStartPost=/usr/bin/bash -c 'for i in {1..50}; do grep -qx enabled /sys/kernel/sched_ext/state && exit; sleep 0.2; done; exit 1'
+KillSignal=SIGINT
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
