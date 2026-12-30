@@ -13,6 +13,7 @@ mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
 programs=$(dirname "$(realpath "$0")")/windows-programs/test
+welcome=$(dirname "$(realpath "$0")")/welcome/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 shell=xfce4-panel
 [ "$mode" != beside-windows ] || shell=plasmashell
@@ -205,6 +206,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
+cat "$welcome/guest.sh" >> "$work/check.sh"
 cat "$programs/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh"
 sleep 25
@@ -222,6 +224,7 @@ press "${password[@]}" ret
 wait_for TEST-DESKTOP 4
 sleep 45
 picture 6-desktop
+. "$welcome/test.sh"
 press meta_l; sleep 4; picture 6-launcher
 press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
 press "${password[@]}" ret; sleep 6; picture 6-unlocked
