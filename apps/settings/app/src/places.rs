@@ -50,6 +50,8 @@ pub enum Block {
     Measure,
     /// `whole_pc::ALL`, which need an administrator.
     WholePc,
+    /// The Wi-Fi passwords in a file, for LyfeOS on Linux.
+    MoveWifi,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,6 +261,7 @@ pub const PLACES: &[Place] = &[
                     "network-advancedsettings",
                 ])],
             ),
+            card("Moving to Linux", &[Part(B::MoveWifi)]),
         ],
     ),
     place(
@@ -605,6 +608,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "energy efficient ethernet eee green lan nic ping spikes latency",
         "Tweaks",
     ),
+    (
+        "Take my Wi-Fi to LyfeOS on Linux",
+        "move save password passwords wireless mot de passe",
+        "Network",
+    ),
 ];
 
 /// Those that have every word of `query`, with the number of their place.
@@ -644,6 +652,7 @@ mod tests {
         assert_eq!(found("expo"), ["PC check-up"]);
         assert_eq!(found("calendar clock"), ["Desktop and taskbar"]);
         assert_eq!(found("hotkeys"), ["Shortcuts"]);
+        assert_eq!(found("linux"), ["Network"]);
         assert_eq!(found(""), [""; 0]);
         assert_eq!(found("zzz"), [""; 0]);
     }

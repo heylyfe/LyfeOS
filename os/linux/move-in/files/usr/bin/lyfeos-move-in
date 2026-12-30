@@ -1,0 +1,364 @@
+#!/usr/bin/bash
+# Brings someone's files, wallpaper and Wi-Fi over from the Windows on this PC.
+# It only copies, and Windows stays as it is: lyfeos-windows-drives opens the
+# drives read-only. Nothing that is already here gets replaced.
+set -uo pipefail
+shopt -s nullglob
+
+title="Move in from Windows"
+work=$(mktemp -d)
+bar=()
+finish() {
+    bar_close
+    # The drives close when their helper's input does.
+    if [ -n "${DRIVES_PID:-}" ]; then
+        local input=${DRIVES[1]}
+        exec {input}>&-
+        wait "$DRIVES_PID"
+    fi
+    rm -rf "$work"
+} 2> /dev/null
+trap finish EXIT
+
+ask() { kdialog --title "$title" --icon folder-download "$@" 2> /dev/null; }
+# A name that is safe in a dialog, which reads HTML and takes & for a shortcut key.
+plain() { local s=${1//&/ and }; s=${s//</ }; echo "${s//>/ }"; }
+size() { numfmt --to=si --format='%.1f' "$1" | sed 's/\.0//; s/[Kk]$/ kB/; s/\([MGT]\)$/ \1B/; s/\([0-9]\)$/\1 bytes/'; }
+
+bar_open() { read -ra bar < <(ask --progressbar "$1" 100); }
+bar_do() { [ -z "${bar[0]:-}" ] || qdbus-qt6 "${bar[@]}" "$@" 2> /dev/null; }
+bar_close() { bar_do close > /dev/null; bar=(); }
+
+# drives_say WORD...: asks the helper something, and puts its answers in $said.
+drives_say() {
+    local line
+    printf '%s\n' "$@" >&"${DRIVES[1]}"
+    said=()
+    while IFS= read -r line <&"${DRIVES[0]}"; do
+        said+=("$line")
+        case $line in drive* | locked*) ;; *) return ;; esac
+    done
+    return 1
+}
+take_drives() {
+    local line
+    for line in "${said[@]}"; do [[ $line != "drive "* ]] || drives+=("${line#drive }"); done
+}
+
+# registry FILE KEY NAME: what Windows remembers under that name.
+registry() { hivexget "$1" "$2" "$3" 2> /dev/null | tr -d '\0\r'; }
+
+# here PATH: where a folder that Windows calls PATH is on Linux.
+here() {
+    local path=$1 drive found=()
+    path=${path/#%USERPROFILE%/"C:\\Users\\${home##*/}"}
+    [[ $path == [A-Za-z]:\\?* ]] || return
+    path=${path:3}
+    path=${path//\\//}
+    if [ -d "${home%/Users/*}/$path" ] && [[ $1 != [D-Zd-z]:* ]]; then
+        echo "${home%/Users/*}/$path"
+        return
+    fi
+    for drive in "${drives[@]}"; do
+        [ "$drive" = "${home%/Users/*}" ] || [ ! -d "$drive/$path" ] || found+=("$drive/$path")
+    done
+    # Two drives with such a folder: Linux can't tell which one Windows meant.
+    [ ${#found[@]} != 1 ] || echo "${found[0]}"
+}
+
+# look ID FOLDER: lists what can be copied in $work/ID.files, and what is only in
+# OneDrive in $work/ID.away. Prints the size.
+look() {
+    local id=$1 folder=$2 other skip=()
+    for other in "${known[@]}"; do [[ $other != "$folder"/* ]] || skip+=(-path "$other" -prune -o); done
+    : > "$work/$id.away"
+    # Windows' own notes and its shortcuts to programs mean nothing here.
+    # Not the folder itself: rsync would take all that is in it.
+    find "$folder" -mindepth 1 "${skip[@]}" \( -type d -o -type f ! -iname desktop.ini ! -iname thumbs.db ! -iname '*.lnk' \
+        -o -lname '*unsupported reparse*' \) -printf '%y %b %s %P\0' 2>> "$work/$id.errors" > "$work/$id.all"
+    # A file that OneDrive keeps online has its full size here but no contents, and
+    # would be read as zeros. Windows marks it as sparse and as a "reparse point",
+    # or as offline. Only files with less on the drive than their size can be one.
+    # ntfs-3g shows every OneDrive file as a link to nowhere.
+    gawk -v RS='\0' -v ORS='\0' -v away="$work/$id.away" '
+        { type = $1; less = $2 * 512 < $3; sub(/^. [0-9]+ [0-9]+ /, "") }
+        type == "l" { print > away }
+        type == "f" && less' "$work/$id.all" |
+        (cd "$folder" && xargs -0r getfattr -h -e hex -n system.ntfs_attrib_be -- 2>> "$work/$id.errors") |
+        while IFS= read -r line; do
+            case $line in
+                "# file: "*) name=${line#"# file: "} ;;
+                system.ntfs_attrib_be=*)
+                    flags=$((${line#*=}))
+                    if (((flags & 0x600) == 0x600 || flags & 0x1000)); then printf '%b\0' "$name"; fi
+                    ;;
+            esac
+        done >> "$work/$id.away"
+    gawk -v RS='\0' -v ORS='\0' -v away="$work/$id.away" -v files="$work/$id.files" '
+        BEGIN { while ((getline name < away) > 0) gone[name] = 1; printf "" > files }
+        {
+            type = $1; size = $3; sub(/^. [0-9]+ [0-9]+ /, "")
+            if ($0 in gone) next
+            print "./" $0 > files
+            if (type == "f") total += size
+        }
+        END { printf "%.0f", total }' "$work/$id.all"
+}
+
+# copy ID FOLDER TO: copies what look found, and moves the bar on.
+copy() {
+    local id=$1 folder=$2 to=$3 part name tick=
+    mkdir -p "$to"
+    # The same name with something else in it: what is here stays.
+    rsync -tnO --from0 --files-from="$work/$id.files" --existing --out-format='%n' "$folder/" "$to/" 2> /dev/null |
+        while IFS= read -r name; do [[ $name == */ ]] || echo "$to/$name"; done >> "$work/kept"
+    systemd-inhibit --what=sleep:idle --who="$title" --why="Copying your files" \
+        rsync -tO --from0 --files-from="$work/$id.files" --ignore-existing \
+        --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r -p --info=progress2 "$folder/" "$to/" 2>> "$work/$id.errors" |
+        stdbuf -oL tr '\r' '\n' | while read -r part _; do
+            # Once a second: there is a line for each file.
+            [ "$SECONDS" != "$tick" ] || continue
+            tick=$SECONDS
+            [ "$(bar_do wasCancelled)" != true ] || exit 9
+            part=${part//[!0-9]/}
+            [ -z "$part" ] || bar_do Set "" value $(((done_bytes + part) * 100 / (chosen_bytes + 1)))
+        done
+    local result=("${PIPESTATUS[@]}")
+    [ "${result[2]}" != 9 ] || return 1
+    # 23 and 24: some files could not be read. Their names are in ID.errors.
+    [[ ${result[0]} =~ ^(0|23|24)$ ]] || return 2
+}
+
+wallpaper() {
+    local file=$1 kind to screen
+    kind=$(file -b --extension "$file")
+    kind=${kind%%/*}
+    to=$(xdg-user-dir PICTURES)
+    [ "$to" != "$HOME" ] || to=$HOME/Pictures
+    mkdir -p "$to"
+    to+="/Windows wallpaper.${kind/jpeg/jpg}"
+    cp --update=none "$file" "$to" && chmod 644 "$to" || return
+    if [[ $XDG_CURRENT_DESKTOP == *XFCE* ]]; then
+        {
+            xfconf-query -c xfce4-desktop -l | grep '/last-image$'
+            xrandr --listmonitors | awk 'NR > 1 { print "/backdrop/screen0/monitor" $NF "/workspace0/last-image" }'
+        } | sort -u | while read -r screen; do
+            xfconf-query -c xfce4-desktop -p "$screen" -n -t string -s "$to"
+        done
+    else
+        plasma-apply-wallpaperimage "$to"
+    fi > /dev/null 2>&1
+}
+
+# wifi FILE: one network, as "netsh wlan export profile key=clear" writes it.
+wifi() {
+    local file=$1 ssid security hidden password=
+    value() { xmllint --nonet --xpath "string(//*[local-name()='$1'])" "$file" 2> /dev/null; }
+    ssid=$(value hex)
+    hidden=$(value nonBroadcast)
+    case $(value authentication) in
+        open) security=none; [ "$(value encryption)" = none ] || return ;;
+        OWE) security=owe ;;
+        WPAPSK | WPA2PSK) security=wpa-psk ;;
+        # "Transition" is a router that also takes the older WPA2.
+        WPA3SAE) security=sae; [ "$(value transitionMode)" != true ] || security=wpa-psk ;;
+        *) return 1 ;;
+    esac
+    if [[ $security != none && $security != owe ]]; then
+        [ "$(value protected)" = false ] && password=$(value keyMaterial) && [ -n "$password" ] || return
+    fi
+    drives_say "wifi ${ssid,,} $security ${hidden:-false}" "$password" && [[ ${said[-1]} =~ ^(ok|known)$ ]]
+}
+
+# --- The questions ---
+
+ask --yesno "<p><b>Bring your things over from Windows?</b></p><p>LyfeOS looks for Windows on this PC, and you pick what to copy: folders, your wallpaper and Wi-Fi.</p><p>It only copies. Windows stays exactly as it is.</p>" \
+    --yes-label "Look for Windows" --no-label "Not now" || exit 0
+
+coproc DRIVES { exec pkexec /usr/libexec/lyfeos-windows-drives 2> "$work/drives.errors"; }
+drives=() locked=() said=()
+while IFS= read -r line <&"${DRIVES[0]}"; do
+    case $line in
+        ready | busy) break ;;
+        locked*) locked+=("${line#locked }") ;;
+        *) said+=("$line") ;;
+    esac
+done
+case $line in
+    ready) ;;
+    busy) ask --sorry "This is open already."; exit 1 ;;
+    *) exit 1 ;;            # No password, no look.
+esac
+take_drives
+
+for line in "${locked[@]}"; do
+    read -r device id name <<< "$line"
+    wrong=
+    [ "$id" = - ] && which= || which="<p>It is the one whose ID starts with <b>$(tr a-f A-F <<< "${id%%-*}")</b>.</p>"
+    while key=$(ask --inputbox "$wrong<p><b>BitLocker locks this Windows drive: $(plain "$name")</b></p><p>Type its recovery key, 48 numbers. You find it on <b>aka.ms/myrecoverykey</b>, with the Microsoft account you use in Windows.</p>$which<p>LyfeOS uses the key once and does not keep it. Cancel leaves this drive out.</p>"); do
+        digits=${key//[^0-9]/}
+        # A drive can also have a password, so other text goes on as it is.
+        if [ ${#digits} = 48 ] && [[ $key != *[^0-9[:space:]-]* ]]; then key=$(sed 's/....../&-/g; s/-$//' <<< "$digits"); fi
+        drives_say "unlock $device" "$key" || break
+        case ${said[-1]} in
+            ok) take_drives; break ;;
+            wrong) wrong="<p><b>That key does not fit this drive. Check the numbers.</b></p>" ;;
+            *) ask --sorry "<p><b>This drive can't be read from here.</b></p><p>In Windows, turn BitLocker off for it, or copy your files to another drive.</p>"; break ;;
+        esac
+    done
+done
+
+people=()
+for drive in "${drives[@]}"; do
+    while IFS= read -r -d '' file; do
+        [[ ${file%/*} == */@(Default|"Default User"|"All Users"|Public|defaultuser0) ]] || people+=("${file%/*}")
+    done < <(find "$drive/Users" -mindepth 2 -maxdepth 2 -iname ntuser.dat -print0 2> /dev/null)
+done
+case ${#people[@]} in
+    0)
+        if [ ${#locked[@]} -gt 0 ]; then
+            ask --sorry "<p><b>Nothing was copied.</b></p><p>A Windows drive on this PC is still locked. Start this again when you have its recovery key.</p>"
+            exit 1
+        fi
+        ask --sorry "<p><b>There is no Windows with your files to read on this PC.</b></p><p>If it is on a drive you took out, plug that in and try again. If the installer erased it, its files are gone from this PC.</p>"
+        exit 1
+        ;;
+    1) home=${people[0]} ;;
+    *)
+        list=()
+        for i in "${!people[@]}"; do list+=("$i" "$(plain "${people[i]##*/}")"); done
+        i=$(ask --menu "Whose things do you want to bring over?" "${list[@]}") || exit 0
+        home=${people[i]}
+        ;;
+esac
+user=$(find "$home" -maxdepth 1 -iname ntuser.dat | head -n 1)
+
+bar_open "Looking at your files in Windows. Many files take a few minutes."
+bar_do Set "" maximum 0 > /dev/null
+
+# The six that Windows and Linux both have. In Windows they can be anywhere, often
+# in OneDrive or on a second drive.
+shell='Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
+from=() to=() label=() tick=() known=()
+declare -A six
+while read -r there here name; do
+    folder=$(here "$(registry "$user" "$shell" "${there//_/ }")")
+    folder=${folder:-$home/$name}
+    known+=("$folder")
+    six[$name]=yes
+    where=
+    case $folder in
+        "$home/$name") ;;
+        "$home"/OneDrive*) where=", in OneDrive" ;;
+        *) where=", in another place" ;;
+    esac
+    # Someone without such a folder yet gets their home folder as the answer.
+    there=$(xdg-user-dir "$here")
+    [ "$there" != "$HOME" ] || there=$HOME/$name
+    from+=("$folder") to+=("$there") label+=("$name|$where") tick+=(on)
+done << 'FOLDERS'
+Personal DOCUMENTS Documents
+Desktop DESKTOP Desktop
+{374DE290-123F-4565-9164-39C4925E467B} DOWNLOAD Downloads
+My_Pictures PICTURES Pictures
+My_Music MUSIC Music
+My_Video VIDEOS Videos
+FOLDERS
+for folder in "$home"/*/; do
+    folder=${folder%/}
+    [ ! -L "$folder" ] || continue
+    printf '%s\n' "${known[@]}" | grep -qxF -- "$folder" && continue
+    case ${folder##*/} in
+        # Windows' own.
+        AppData | Contacts | Favorites | Links | Searches | "3D Objects" | IntelGraphicsProfiles | MicrosoftEdgeBackups) continue ;;
+    esac
+    where=
+    [ -z "${six[${folder##*/}]:-}" ] || where=", left in the old place"
+    from+=("$folder") to+=("$HOME/${folder##*/}") label+=("${folder##*/}|$where") tick+=(off)
+done
+
+list=() bytes=() away=0
+for i in "${!from[@]}"; do
+    bytes[i]=0
+    [ -d "${from[i]}" ] || continue
+    bytes[i]=$(look "$i" "${from[i]}")
+    online=$(tr -cd '\0' < "$work/$i.away" | wc -c)
+    away=$((away + online))
+    [ "${bytes[i]}" != 0 ] || continue
+    list+=("$i" "$(plain "${label[i]%|*}")  ($(size "${bytes[i]}")${label[i]#*|})" "${tick[i]}")
+done
+picture=$home/AppData/Roaming/Microsoft/Windows/Themes/TranscodedWallpaper
+if [ -s "$picture" ] && [ -n "$(registry "$user" 'Control Panel\Desktop' WallPaper)" ]; then list+=(wallpaper "Your wallpaper" on); fi
+networks=("$home"/AppData/Local/LyfeOS/move/*.xml)
+[ ${#networks[@]} = 0 ] || list+=(wifi "Wi-Fi networks and their passwords  (${#networks[@]})" on)
+bar_close
+if [ ${#list[@]} = 0 ]; then
+    ask --sorry "There is nothing to bring over: the folders of $(plain "${home##*/}") are empty."
+    exit 1
+fi
+
+online=
+[ $away = 0 ] || online="<p><b>$away files are only in OneDrive</b>, not on this PC, so they can't be copied. Get them from onedrive.com.</p>"
+full=
+while :; do
+    picks=$(ask --separate-output --checklist "$full<p><b>What do you want to bring over from ${home##*/}?</b></p><p>Everything in colour comes along. Click a line to change it.<br>Files that are already here stay as they are.</p>$online" "${list[@]}") || exit 0
+    mapfile -t picks < <(printf %s "$picks")
+    [ ${#picks[@]} -gt 0 ] || exit 0
+    chosen_bytes=0
+    for i in "${picks[@]}"; do [[ $i == *[a-z]* ]] || chosen_bytes=$((chosen_bytes + bytes[i])); done
+    # 5 GB stay free, because a full drive stops the system from working.
+    room=$(($(df --output=avail -B1 "$HOME" | tail -n 1) - 5000000000))
+    ((chosen_bytes > room)) || break
+    ((room > 0)) || room=0
+    full="<p><b>That is $(size $chosen_bytes), and there is room for $(size $room). Pick less.</b></p>"
+done
+
+# --- The move ---
+
+: > "$work/kept"
+done_bytes=0 notes='' stopped=''
+bar_open "Copying your files"
+bar_do showCancelButton true > /dev/null
+for i in "${picks[@]}"; do
+    case $i in
+        wallpaper) wallpaper "$picture" || notes+="<p>Your wallpaper could not be read.</p>" ;;
+        wifi)
+            added=0
+            for file in "${networks[@]}"; do if wifi "$file"; then added=$((added + 1)); fi; done
+            [ $added = ${#networks[@]} ] || notes+="<p>$added of ${#networks[@]} Wi-Fi networks are ready. Join the others by hand, such as those of a school or a company.</p>"
+            notes+="<p>The file with your Wi-Fi passwords is still in Windows, because LyfeOS changes nothing there. To delete it, open LyfeOS Settings in Windows and turn off Network, Take my Wi-Fi to LyfeOS on Linux.</p>"
+            ;;
+        *)
+            bar_do setLabelText "Copying $(plain "${label[i]%|*}")" > /dev/null
+            copy "$i" "${from[i]}" "${to[i]}"
+            case $? in
+                1) stopped="You stopped it. What is here already is complete, and starting again goes on from there."; break ;;
+                2) stopped="Copying $(plain "${label[i]%|*}") stopped: $(plain "$(tail -n 1 "$work/$i.errors")")"; break ;;
+            esac
+            done_bytes=$((done_bytes + bytes[i]))
+            ;;
+    esac
+done
+bar_close
+
+# What did not come over, by name.
+report="$HOME/Not copied from Windows.txt"
+part() { [ ! -s "$2" ] || { echo "$1"; echo; cat "$2"; echo; }; }
+{
+    for i in "${!from[@]}"; do
+        [ ! -f "$work/$i.away" ] || while IFS= read -r -d '' name; do echo "${from[i]##*/}/$name"; done < "$work/$i.away" >> "$work/away"
+        [[ ! " ${picks[*]} " == *" $i "* ]] || cat "$work/$i.errors" >> "$work/errors"
+    done
+    part "Only in OneDrive, not on this PC. Get them from onedrive.com:" "$work/away"
+    part "Already here with something else in it. The one that was here stays:" "$work/kept"
+    part "Could not be read:" "$work/errors"
+} > "$work/report"
+if [ -s "$work/report" ]; then
+    cp "$work/report" "$report"
+    notes+="<p>Some files did not come over. Their names are in <b>${report##*/}</b> in your home folder.</p>"
+fi
+if [ -n "$stopped" ]; then
+    ask --sorry "<p><b>Not everything is here yet.</b></p><p>$stopped</p>$notes"
+    exit 1
+fi
+ask --msgbox "<p><b>Done. $(size $done_bytes) came over, and Windows is as it was.</b></p>$notes"

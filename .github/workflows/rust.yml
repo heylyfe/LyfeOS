@@ -177,7 +177,8 @@ jobs:
               {"name": "Updates window", "path": "apps/updater/app"},
               {"name": "Browser setup", "path": "apps/browser-setup"},
               {"name": "Setup command", "path": "apps/setup/cli"},
-              {"name": "Setup pack builder", "path": "apps/setup/pack"}
+              {"name": "Setup pack builder", "path": "apps/setup/pack"},
+              {"name": "Linux look art", "path": "os/linux/look/art"}
             ]
         run: |
           set -euo pipefail

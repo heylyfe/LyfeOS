@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Move in from Windows
+Comment=Copy your files, wallpaper and Wi-Fi from Windows. Windows stays as it is.
+Icon=folder-download
+Exec=lyfeos-move-in
+Categories=System;Utility;
+Keywords=windows;bitlocker;files;copy;import;wifi;wallpaper;

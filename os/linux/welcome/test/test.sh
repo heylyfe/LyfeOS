@@ -9,6 +9,7 @@ press ret; sleep 2; click 597 362; sleep 2; picture 6-welcome-games
 press ret; sleep 2; picture 6-welcome-apps
 press ret; sleep 2; click 917 579; sleep 2; picture 6-welcome-coding
 press ret; sleep 2; click 597 303; sleep 2; picture 6-welcome-ai
+press ret; sleep 2; picture 6-welcome-windows
 press ret; sleep 2; picture 6-welcome-ready
 press ret; sleep 10; picture 6-welcome-busy
 wait_for TEST-WELCOME-WORKED 16

@@ -34,7 +34,9 @@ use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
 use windows_sys::Win32::System::Power as power;
 use windows_sys::Win32::System::Registry as reg;
 use windows_sys::Win32::System::Services as svc;
-use windows_sys::Win32::System::SystemInformation::{GetSystemFirmwareTable, RSMB};
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemDirectoryW, GetSystemFirmwareTable, RSMB,
+};
 use windows_sys::Win32::System::SystemServices as services;
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
 use windows_sys::Win32::UI::Accessibility as access;
@@ -815,6 +817,14 @@ fn as_administrator(window: HWND, words: &str) -> Result<bool, String> {
 /// The same, with the number that the other copy ended with.
 pub fn ask_administrator(window: HWND, words: &str) -> Result<Option<u32>, String> {
     let program = std::env::current_exe().map_err(|error| error.to_string())?;
+    run_as_administrator(window, &program, words)
+}
+
+fn run_as_administrator(
+    window: HWND,
+    program: &std::path::Path,
+    words: &str,
+) -> Result<Option<u32>, String> {
     let (verb, program) = (wide("runas"), wide(&program.to_string_lossy()));
     let words = wide(words);
     let mut info = shell::SHELLEXECUTEINFOW {
@@ -841,6 +851,48 @@ pub fn ask_administrator(window: HWND, words: &str) -> Result<Option<u32>, Strin
         CloseHandle(info.hProcess);
         Ok(Some(code))
     }
+}
+
+/// Where LyfeOS on Linux looks for the Wi-Fi of this PC (os/linux/move-in).
+fn move_folder() -> std::path::PathBuf {
+    let folder = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+    std::path::Path::new(&folder).join(r"LyfeOS\move")
+}
+
+fn moving_wifi() -> Vec<std::path::PathBuf> {
+    let files = std::fs::read_dir(move_folder()).into_iter().flatten();
+    files
+        .flatten()
+        .map(|file| file.path())
+        .filter(|path| path.extension().is_some_and(|ending| ending == "xml"))
+        .collect()
+}
+
+pub fn wifi_waits_for_linux() -> bool {
+    !moving_wifi().is_empty()
+}
+
+/// Windows' own program writes the networks with their passwords, which only an
+/// administrator may. Gives how many there are, or nothing when the person said no.
+pub fn save_wifi_for_linux(window: HWND) -> Result<Option<usize>, String> {
+    let folder = move_folder();
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let words = format!(
+        "wlan export profile key=clear folder=\"{}\"",
+        folder.display()
+    );
+    let mut system = [0u16; 260];
+    let length = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) };
+    let system = String::from_utf16_lossy(&system[..length as usize]);
+    let netsh = std::path::Path::new(&system).join("netsh.exe");
+    Ok(run_as_administrator(window, &netsh, &words)?.map(|_| moving_wifi().len()))
+}
+
+pub fn forget_wifi_for_linux() -> Result<(), String> {
+    for file in moving_wifi() {
+        std::fs::remove_file(file).map_err(|error| error.to_string())?;
+    }
+    Ok(())
 }
 
 const POWER: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
