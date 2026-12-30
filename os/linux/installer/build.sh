@@ -36,6 +36,8 @@ done
 
 cat /ctx/lyfeos.ks >> /usr/share/anaconda/interactive-defaults.ks
 cp /usr/share/applications/liveinst.desktop /etc/xdg/autostart/
+# The welcome screen is for the installed system.
+rm /etc/xdg/autostart/org.lyfeos.welcome.desktop
 sed -i 's/^livesys_session=.*/livesys_session="kde"/' /etc/sysconfig/livesys
 
 # These set up, update or judge an installed system, not a stick.

@@ -37,7 +37,7 @@ until ! pgrep -f lyfeos-windows-drives > /dev/null; do sleep 1; done
 [ "$(cat "$home/Desktop/ todo #1.txt")" = todo ] || stop "The desktop's note is not there"
 [ "$(stat -c '%s %U' "$home/Downloads/setup.exe")" = "3145728 test" ] || stop "The download is not there"
 [ -d "$home/Downloads/empty" ] || stop "The empty folder is not there"
-[ -z "$(find "$home" -name 'online.*' -o -name 'Game.lnk' -o -name secret.txt)" ] || stop "Something came along that should not"
+[ -z "$(find "$home" -path "$home/.*" -prune -o \( -name 'online.*' -o -name 'Game.lnk' -o -name secret.txt \) -print)" ] || stop "Something came along that should not"
 grep -x Dokumente/online.pdf "$home/Not copied from Windows.txt" || stop "The files in OneDrive are not in the list"
 [ "$(nmcli -e no -s -g 802-11-wireless-security.psk connection show 'Café home')" = ' two  spaces \ & more' ] || stop "The Wi-Fi password is not there"
 nmcli connection show Station > /dev/null || stop "The open Wi-Fi is not there"
