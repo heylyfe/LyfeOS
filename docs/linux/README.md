@@ -80,7 +80,8 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
 | `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu |
 | `os/linux/updates/` | What makes a bad update undo itself |
-| `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
+| `os/linux/restore/` | Restore points: the window, and the part that runs as administrator |
+| `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates, and goes back to a restore point (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |
 
 Decisions, and why:
@@ -104,7 +105,28 @@ LyfeOS looks for an update every day, or when you press the button in **System U
 
 Either way your files stay as they are, and LyfeOS skips that update and waits for the next one. Things set for the whole PC since the update, such as a new Wi-Fi password or a new account password, go back too. To get the skipped version after all, use Rollback Last Update once more.
 
-How it works: Fedora's greenboot counts the starts after an update. `/usr/libexec/lyfeos-updates` tells it whether the screen came up, and stands between the updater and `bootc` to skip a version that this PC came back from. Starting Windows from our menu does not count as a try.
+### Restore points
+
+Going back by itself is for updates. A restore point is for you: make one before you try something, and go back to it days or months later.
+
+1. Open **Restore points** in the menu, type a name, and give your LyfeOS password.
+2. To go back, open it again, pick the point, then **Go back and restart**.
+
+| Goes back | Stays as it is today |
+|---|---|
+| The LyfeOS version, with its drivers and everything in it | Your files |
+| Settings of the whole PC: Wi-Fi, printers, drives, services, what Linux is started with | Apps from the app store, Wine programs, Homebrew tools |
+| | Accounts and passwords, wallpaper, bar and the settings of your apps |
+
+- **It is not a backup.** Everything is on the same drive. Copy the files you can't lose somewhere else.
+- **Changed your mind?** System Updater, **Rollback Last Update** brings back how it was before you went back, until the next update.
+- **No sign-in screen?** If that comes from an update, LyfeOS goes back by itself. Otherwise pick the second LyfeOS in the start menu (there is one after the first update), and open Restore points there.
+- **The point is from an older LyfeOS?** Then the version you left is skipped, like after any other way back, and the next one installs as usual.
+- **Room:** a point takes about 13 MB while its LyfeOS version is in use, and can hold on to several GB once updates replaced that version. Delete the ones you don't need.
+
+In a terminal, also without a desktop: `ls /var/lib/lyfeos/restore`, then `sudo /usr/libexec/lyfeos-restore go` and the number.
+
+How updates work: Fedora's greenboot counts the starts after an update. `/usr/libexec/lyfeos-updates` tells it whether the screen came up, and stands between the updater and `bootc` to skip a version that this PC came back from. Starting Windows from our menu does not count as a try.
 
 PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills it only from `vibe/main`, and only when the virtual PC test passed. That image is public, like this repository: anyone can download it, and installed PCs need no account to update.
 
@@ -118,6 +140,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.
 - An update that shows a sign-in screen and a desktop counts as good, also when the picture is wrong or something else is broken. Only the first sign-in after the update's first start is watched, and only for KDE and XFCE.
+- Restore points are only made by hand, and leave out how your desktop looks.
 - Our image has no signature of its own yet; PCs trust the download from GitHub.
 - UEFI PCs only (nearly every PC since 2012).
 - Before telling other people about it: read Fedora's and Bazzite's rules about their names.
