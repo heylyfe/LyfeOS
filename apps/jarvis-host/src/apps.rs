@@ -154,6 +154,7 @@ impl VoiceAppTable {
     }
 
     pub fn resolve(&self, text: &str) -> Option<&VoiceApp> {
+        let text = &jarvis_core::input::strip_request_prefixes(text);
         let normalized = text
             .split_whitespace()
             .collect::<Vec<_>>()

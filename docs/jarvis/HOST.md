@@ -298,11 +298,11 @@ $appPaths = @(
 $appPaths | ForEach-Object { '{0}: {1}' -f $_, (Test-Path $_) }
 ```
 
-1. Hold the hotkey and say `open notepad`, then release it. Expected: a Core prompt beginning `Confirmation required:` with a pending ID. **Notepad must not open yet.**
+1. Hold the hotkey and say `open notepad`, then release it. Expected: a Core prompt beginning `Confirmation required:` and ending `Say yes or no.` **Notepad must not open yet.**
 2. Say `confirm`, or type `:confirm ID` using the exact displayed ID and press Enter. Expected: Notepad opens in your current session without an admin prompt, followed by a launch response whose window-state verification remains incomplete.
 3. Repeat with `take a screenshot` and confirm. Expected: Snipping Tool opens for you to act; no image is captured or saved automatically.
 4. For each available new launcher, test `open sketch`, `play music`, and `open launcher` in the same way. Expected before confirmation: no new app window or process. Expected after confirmation: the corresponding stable launcher starts per-user without elevation. Media must not start a track automatically. Launcher can remain hidden; use its configured hotkey, normally `Ctrl+Space`, to check its window. Sketch can be checked only if your existing `sketch\launch.exe` really belongs to Sketch; this PR does not supply or verify that app.
-5. If a per-user launcher is absent, record the exact response to its phrase and paste it back. Do not create a fake `launch.exe` or assume the command worked. Repeat `open notepad` or an available new-app phrase, but say `deny` or type `:deny ID`. Expected: `Action denied; no tool execution was started.` and no launch.
+5. If a per-user launcher is absent, record the exact response to its phrase and paste it back. Do not create a fake `launch.exe` or assume the command worked. Repeat `open notepad` or an available new-app phrase, but say or type `no`. Expected: `Action denied; no tool execution was started.` and no launch.
 6. Try a wrong ID once. Expected: an error and no launch; the correct pending action remains available to deny.
 
 These are intentional visible-app tests, not headless evidence. Record exactly what opened before and after each confirmation.

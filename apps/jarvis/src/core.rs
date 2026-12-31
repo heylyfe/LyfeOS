@@ -15,7 +15,7 @@ use crate::{
     context::{recent_messages, ContextMessage, ConversationContext},
     error::{CoreError, Result},
     full_access::{FullAccessAcceptance, FullAccessSettings, FULL_ACCESS_ACCEPTANCE},
-    input::{InputProcessor, Language, ProcessedInput},
+    input::{strip_request_prefixes, InputProcessor, Language, ProcessedInput},
     memory::{MemoryEntry, MemoryStore},
     model::{
         parse_model_intent, EscalationRequest, Guest, ModelIntent, ModelManager, ModelProvider,
@@ -858,7 +858,7 @@ impl JarvisCore {
                 processed.language,
                 RouteSource::Deterministic,
                 TurnStatus::NoAction,
-                "No safe deterministic route matched and no model provider is configured; no action was taken.".to_string(),
+                "I need a language model to answer that. Pick one in Settings, under JARVIS.".to_string(),
             ));
         };
         let request = self.model_request(processed.text.clone(), processed.language, history);
@@ -893,7 +893,10 @@ impl JarvisCore {
     ) -> ModelRequest {
         let allow_escalation = self.specialist_model.is_some();
         let mut tools = self.tools.definitions();
-        if plain_answer_request(&input) {
+        if greeting(&input) {
+            // LFM 3 answered "Hello" with a task for Echo.
+            tools.clear();
+        } else if plain_answer_request(&input) {
             // A plain question gets no confirmation-requiring tools, so the
             // model cannot turn it into a pending action.
             tools.retain(|tool| {
@@ -1372,10 +1375,8 @@ impl JarvisCore {
             }
             Ok(Dispatch::ConfirmationRequired(pending)) => {
                 let response = format!(
-                    "Confirmation required: {}. Say or type 'yes' to approve or 'no' to deny. Typed commands: :confirm {} or :deny {}.",
-                    pending.summary(),
-                    pending.id(),
-                    pending.id()
+                    "Confirmation required: {}. Say yes or no.",
+                    pending.summary()
                 );
                 self.audit.record(
                     request_id,
@@ -1968,34 +1969,30 @@ fn confirmation_answer(text: &str) -> Option<bool> {
     }
 }
 
+/// Only a hello or a thank you, with or without the name.
+fn greeting(text: &str) -> bool {
+    let said = text
+        .to_lowercase()
+        .replace("jarvis", " ")
+        .replace(|ch: char| !ch.is_alphanumeric(), " ");
+    let words: Vec<_> = said.split_whitespace().collect();
+    matches!(
+        words.join(" ").as_str(),
+        "hello" | "hello there" | "hi" | "hi there" | "hey" | "hey there"
+            | "good morning" | "good afternoon" | "good evening" | "good night"
+            | "thanks" | "thank you" | "goodbye" | "bye"
+            | "bonjour" | "bonsoir" | "salut" | "coucou" | "merci" | "au revoir" | "bonne nuit"
+    )
+}
+
 /// True for a plain question or answer request, including a polite question
 /// like "Can you explain...?". An explicit action request ("Can you click...?")
 /// is not a plain question and may still ask for confirmation.
 fn plain_answer_request(text: &str) -> bool {
-    let mut said = text
-        .trim()
-        .trim_matches(['.', '!', '?', ','])
-        .trim()
-        .to_lowercase();
-    loop {
-        let next = [
-            "please ",
-            "can you ",
-            "could you ",
-            "would you ",
-            "will you ",
-            "i want you to ",
-            "i'd like you to ",
-            "i would like you to ",
-        ]
-        .iter()
-        .find_map(|prefix| said.strip_prefix(prefix))
-        .map(|rest| rest.trim_start().to_string());
-        match next {
-            Some(rest) if rest != said => said = rest,
-            _ => break,
-        }
+    if greeting(text) {
+        return true;
     }
+    let said = strip_request_prefixes(text).to_lowercase();
     let first = said.split_whitespace().next().unwrap_or("");
     if matches!(
         first,

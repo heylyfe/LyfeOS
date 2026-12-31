@@ -920,7 +920,7 @@ fn vision_fallback_miss_posts_no_input() {
         .client()
         .said
         .iter()
-        .any(|text| text.contains("could not resolve")));
+        .any(|text| text.contains("on the screen")));
     harness.close();
 }
 

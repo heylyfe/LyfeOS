@@ -202,6 +202,7 @@ fn missing_apps_are_skipped() {
 
     let table = VoiceAppTable::load(directory.path()).unwrap();
     assert_eq!(table.iter().count(), 1);
+    assert!(table.resolve("Jarvis, can you open notepad?").is_some());
     assert!(table.resolve("take a screenshot").is_none());
     assert!(table.resolve("open sketch").is_none());
     assert!(table.resolve("play music").is_none());

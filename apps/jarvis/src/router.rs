@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::{
     adapters::MonitorMetric,
-    input::{Language, ProcessedInput},
+    input::{strip_request_prefixes, Language, ProcessedInput},
     tool::ToolCall,
 };
 
@@ -120,7 +120,7 @@ impl DeterministicRouter {
                 arguments: json!({}),
             });
         }
-        if let Some(task) = screen_task_text(&input.text, &lower) {
+        if let Some(task) = screen_task_text(&input.text) {
             return RouteDecision::Tool(ToolCall {
                 tool: "screen_task".to_string(),
                 arguments: json!({ "task": task }),
@@ -287,24 +287,41 @@ fn macro_name(command: &str) -> Option<&str> {
     (name.is_empty() || name.starts_with(' ')).then(|| name.trim())
 }
 
-fn screen_task_text(text: &str, lower: &str) -> Option<String> {
+/// True for a clear screen request that Core routes to Echo, including a
+/// polite question like "can you open notepad?". Plain questions stay out.
+pub fn is_screen_request(text: &str) -> bool {
+    screen_task_text(text).is_some()
+}
+
+fn screen_task_text(text: &str) -> Option<String> {
+    let request = strip_request_prefixes(text);
     for prefix in ["screen task", "ask echo", "echo"] {
-        if let Some(task) = strip_prefix(text, &format!("{prefix} ")) {
+        if let Some(task) = strip_prefix(&request, &format!("{prefix} ")) {
             return Some(task.to_string());
         }
     }
-    let app_search = lower.starts_with("find ")
+    let said = request.to_lowercase();
+    let open_app = said.strip_prefix("open ").is_some_and(|name| {
+        let name = name.trim();
+        !name.is_empty()
+            && !name.contains(['/', '\\', ':', '.', '~'])
+            && !name.split(' ').any(|word| {
+                ["setup", "project", "workspace", "projet", "espace", "macro"].contains(&word)
+            })
+    });
+    let app_search = said.starts_with("find ")
         && [" in ", " app", " screen", " window"]
             .iter()
-            .any(|marker| lower.contains(marker));
-    let screen_request = lower.starts_with("click ")
-        || lower.starts_with("type ")
-        || lower.starts_with("fill ")
-        || lower.starts_with("open my ")
+            .any(|marker| said.contains(marker));
+    let screen_request = said.starts_with("click ")
+        || said.starts_with("type ")
+        || said.starts_with("fill ")
+        || said.starts_with("open my ")
+        || open_app
         || app_search
-        || lower.contains(" on my screen")
-        || lower.contains(" on the screen");
-    screen_request.then(|| text.trim().to_string())
+        || said.contains(" on my screen")
+        || said.contains(" on the screen");
+    screen_request.then_some(request)
 }
 
 fn strip_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -360,6 +377,50 @@ fn help_text(language: Language) -> &'static str {
         }
         _ => {
             "Commands: remember this <fact>, forget that, what do you know about <topic>, morning brief, screen task <text>, ask my vault <text>, find <text>, file info <path>, create folder <path>, open <path>, watch me do <name>, play macro <name>, open setup <name>, monitor cpu|memory|gpu. File, settings, network and vault-memory changes require an explicit yes. Say 'what did you just do' for the last 20 actions."
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(text: &str) -> ProcessedInput {
+        ProcessedInput {
+            text: text.to_string(),
+            language: Language::English,
+        }
+    }
+
+    #[test]
+    fn polite_and_plain_app_requests_route_to_echo() {
+        for said in [
+            "click help",
+            "type hello in search",
+            "open my downloads folder",
+            "open notepad",
+            "can you open notepad?",
+            "Could you please click the Help button?",
+        ] {
+            assert!(is_screen_request(said), "{said}");
+            assert!(
+                matches!(DeterministicRouter.route(&input(said)), RouteDecision::Tool(call) if call.tool == "screen_task"),
+                "{said}"
+            );
+        }
+    }
+
+    #[test]
+    fn questions_paths_and_setups_stay_out_of_echo_screen_tasks() {
+        for said in [
+            "what is the moon",
+            "how do I open notepad?",
+            "what happens if you open my downloads folder?",
+            "open /tmp/report.txt",
+            "open setup coding",
+            "open readme.txt",
+        ] {
+            assert!(!is_screen_request(said), "{said}");
         }
     }
 }
