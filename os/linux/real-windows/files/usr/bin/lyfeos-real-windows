@@ -125,16 +125,18 @@ started() {
 
 # show: puts the programs on the desktop until they are closed.
 show() {
-    local since=$SECONDS began job
+    local since=$SECONDS patience=0 began job
     while :; do
         rdp "/app:program:C:\\Windows\\System32\\conhost.exe,cmd:--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\OEM\\helper.ps1" 9>&- &
         job=$! began=$SECONDS
+        ((patience += 20))
         while kill -0 $job 2> /dev/null; do
             sleep 1
             menu
             requests || since=$SECONDS began=$SECONDS
-            # Connected, but nobody there takes the request. Connecting again starts a new helper.
-            ((SECONDS - began < 60)) || pkill -P $job
+            # Connected, but nobody there takes the request. That happens right after Windows
+            # started, and connecting again helps. Each try gets longer, for a slow PC.
+            ((SECONDS - began < patience)) || pkill -P $job
             # On the second try Windows does not end it when no window comes.
             ((${tries:-0} == 0 || SECONDS - asked < 300)) || [ -e "$root/shared/shown" ] || pkill -P $job
         done

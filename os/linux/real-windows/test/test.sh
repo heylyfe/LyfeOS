@@ -194,6 +194,12 @@ if [ $failed = 1 ]; then # What does that Windows show?
     pkill -x lyfeos-xfreerdp; pkill -f "lyfeos-real-windows start"; sleep 3
     lyfeos-real-windows desktop & sleep 40; picture 7-why; cp ~/rdp.log ~/said "$out/"; exit 1
 fi
+# What did that Windows do before it answered? It is slow the first time after a start.
+cat > "$work/why.cmd" <<'S'
+@powershell -NoProfile -Command "$from = (Get-Date).AddMinutes(-8); Get-CimInstance Win32_Process | Sort-Object CreationDate | ForEach-Object { '{0:HH:mm:ss.f} process {1} {2} {3} {4}' -f $_.CreationDate, $_.ProcessId, $_.ParentProcessId, $_.SessionId, $_.Name } | Out-File -Encoding ascii '\\tsclient\LyfeOS\why'; foreach ($name in 'Windows PowerShell', 'Microsoft-Windows-PowerShell/Operational', 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational', 'Microsoft-Windows-TerminalServices-RemoteConnectionManager/Operational', 'Microsoft-Windows-RemoteDesktopServices-RdpCoreTS/Operational', 'Application', 'System') { Get-WinEvent -FilterHashtable @{ LogName = $name; StartTime = $from } -ErrorAction SilentlyContinue | Sort-Object TimeCreated | ForEach-Object { '{0:HH:mm:ss.f} {1} {2} {3}' -f $_.TimeCreated, $name, $_.Id, ((-split $_.Message) -join ' ') } | Out-File -Append -Encoding ascii '\\tsclient\LyfeOS\why' }; 'end' | Out-File -Append -Encoding ascii '\\tsclient\LyfeOS\why'"
+S
+lyfeos-real-windows open "$work/why.cmd" &
+until_ok 90 grep -q "^end" "$root/shared/why"; sort "$root/shared/why" > "$out/why.txt"; wc -l "$out/why.txt"
 close_teacup
 check "that PC turns off by itself" 700 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
 journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log"
