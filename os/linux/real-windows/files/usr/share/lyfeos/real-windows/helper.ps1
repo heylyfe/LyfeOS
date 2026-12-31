@@ -18,7 +18,7 @@ $next = Get-Date
 $waiting = [DateTime]::MinValue
 
 Add-Type -ReferencedAssemblies System.Drawing @'
-using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
 public static class Icons {
     [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IFactory { void GetImage(long size, int flags, out IntPtr bitmap); }
@@ -38,6 +38,27 @@ public static class Icons {
             flat.UnlockBits(data);
         }
         DeleteObject(handle);
+    }
+}
+public static class OpenWindows {
+    delegate bool Found(IntPtr window, IntPtr nothing);
+    [DllImport("user32")] static extern bool EnumWindows(Found found, IntPtr nothing);
+    [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32")] static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
+    // The programs that have a window a person can see. Get-Process knows too, but needs a second.
+    public static string[] Programs() {
+        var names = new List<string>();
+        EnumWindows((window, nothing) => {
+            int hidden = 0, process;
+            DwmGetWindowAttribute(window, 14, out hidden, 4); // the desktop hides some that say they are visible
+            if (!IsWindowVisible(window) || hidden != 0 || (GetWindowLong(window, -20) & 0x80) != 0) return true; // 0x80: a helper window
+            GetWindowThreadProcessId(window, out process);
+            try { names.Add(Process.GetProcessById(process).ProcessName); } catch (ArgumentException) { }
+            return true;
+        }, IntPtr.Zero);
+        return names.ToArray();
     }
 }
 '@
@@ -129,9 +150,9 @@ while ($true) {
         }
         # The menu waits: it takes seconds, and by then that window may be closed again.
         if ($waiting -gt (Get-Date)) {
-            $programs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Name -notin 'rdpinit', 'rdpshell', 'TextInputHost', 'ShellAppRuntime' }
+            $programs = @([OpenWindows]::Programs() | Where-Object { $_ -notin 'rdpinit', 'rdpshell', 'TextInputHost', 'ShellAppRuntime' })
             if ($programs) {
-                [IO.File]::WriteAllLines("$share\shown", [string[]]$programs.Name)
+                [IO.File]::WriteAllLines("$share\shown", [string[]]$programs)
                 $waiting = [DateTime]::MinValue
             }
         } elseif ((Get-Date) -ge $next) {
