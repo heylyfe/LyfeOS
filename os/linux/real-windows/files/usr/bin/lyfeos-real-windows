@@ -125,20 +125,22 @@ started() {
 
 # show: puts the programs on the desktop until they are closed.
 show() {
-    local since=$SECONDS job
+    local since=$SECONDS began job
     while :; do
         rdp "/app:program:C:\\Windows\\System32\\conhost.exe,cmd:--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\OEM\\helper.ps1" 9>&- &
-        job=$!
+        job=$! began=$SECONDS
         while kill -0 $job 2> /dev/null; do
             sleep 1
             menu
-            requests || since=$SECONDS
+            requests || since=$SECONDS began=$SECONDS
+            # Connected, but nobody there takes the request. Connecting again starts a new helper.
+            ((SECONDS - began < 90)) || pkill -P $job
             # On the second try Windows does not end it when no window comes.
-            ((${tries:-0} == 0 || SECONDS - asked < 120)) || [ -e "$root/shared/shown" ] || pkill -P $job
+            ((${tries:-0} == 0 || SECONDS - asked < 300)) || [ -e "$root/shared/shown" ] || pkill -P $job
         done
         requests || return 0
         # Windows is still starting, or a program was asked for just now.
-        if ! systemctl --user -q is-active $unit || ((SECONDS - since > 300)); then
+        if ! systemctl --user -q is-active $unit || ((SECONDS - since > 400)); then
             rm -f "$root"/shared/do/*
             ask --error "Windows did not answer. Open Real Windows, turn it off there, and try again."
             return 1
@@ -155,7 +157,7 @@ connect() {
     # Windows disconnects 20 seconds after the last window closed, but also when a
     # program takes longer than that to show its first one.
     while show || return; do
-        [ ! -e "$root/shared/shown" ] && ((SECONDS - asked < 90 && tries++ < 3)) || break
+        [ ! -e "$root/shared/shown" ] && ((SECONDS - asked < 300 && ++tries)) || break
     done
     # Ready for the next program for five minutes, then the memory is free again.
     touch "$root/used"

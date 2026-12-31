@@ -8,11 +8,9 @@
 #   shown         there when what was asked for has a window, with whose windows there are
 #   problem       the last thing that went wrong here
 $ErrorActionPreference = 'Stop'
-$mutex = New-Object Threading.Mutex($false, 'LyfeOS')
-if (-not $mutex.WaitOne(0)) { exit }
-
 $share = '\\tsclient\LyfeOS'
 $known = "$env:LOCALAPPDATA\LyfeOS-known.txt"
+$alive = "$env:LOCALAPPDATA\LyfeOS-alive.txt" # who runs this, written again on each round
 $utf8 = New-Object Text.UTF8Encoding($false)
 $apps = @{}
 $last = ''
@@ -87,18 +85,33 @@ function Update-Menu {
     $script:last = $text
 }
 
+# Each connection starts this again. One is enough, unless that one hangs.
+if (Test-Path $alive) {
+    $other = Get-Process -Id ([int][IO.File]::ReadAllText($alive)) -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'powershell' -and $_.Id -ne $PID }
+    if ($other) {
+        if ((Get-Item $alive).LastWriteTime -gt (Get-Date).AddSeconds(-30)) { exit }
+        Stop-Process $other -Force
+        Write-Problem 'The helper before this one was stuck.'
+    }
+}
+
 while ($true) {
     try {
+        [IO.File]::WriteAllText($alive, $PID)
         foreach ($request in Get-ChildItem "$share\do" -File) {
             $what, $name = [IO.File]::ReadAllText($request.FullName).TrimEnd("`n") -split ' ', 2
+            $failed = $null
+            # Taken: what happens now may take long, and is done once.
+            if ($what -ne 'hello') { Remove-Item -LiteralPath $request.FullName }
             try {
-                if ($what -ne 'hello') { $waiting = (Get-Date).AddMinutes(2) }
+                if ($what -ne 'hello') { $waiting = (Get-Date).AddMinutes(5) }
                 if ($what -eq 'start') {
                     if (-not $apps.ContainsKey($name)) { Update-Menu }
                     Start-Process $apps[$name].Path
                 } elseif ($what -eq 'open') {
                     # Windows distrusts programs in a network folder, so it gets a copy.
                     $file = "$env:USERPROFILE\Downloads\$name"
+                    (Get-Item $alive).LastWriteTime = (Get-Date).AddMinutes(30) # A large file is not a hang.
                     Copy-Item -LiteralPath "$share\files\$name" $file -Force
                     Remove-Item -LiteralPath "$share\files\$name"
                     Start-Process -FilePath $file -WorkingDirectory "$env:USERPROFILE\Downloads"
@@ -106,10 +119,13 @@ while ($true) {
                     Update-Menu
                 }
             } catch {
-                Add-Type -AssemblyName System.Windows.Forms
-                [Windows.Forms.MessageBox]::Show("$_", 'Real Windows') | Out-Null
+                $failed = "$_"
             }
-            Remove-Item -LiteralPath $request.FullName
+            if ($what -eq 'hello') { Remove-Item -LiteralPath $request.FullName }
+            if ($failed) {
+                Add-Type -AssemblyName System.Windows.Forms
+                [Windows.Forms.MessageBox]::Show($failed, 'Real Windows') | Out-Null
+            }
         }
         # The menu waits: it takes seconds, and by then that window may be closed again.
         if ($waiting -gt (Get-Date)) {

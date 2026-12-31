@@ -30,8 +30,10 @@ cat <&3 > /tmp/rdp.args
 sed '/^\/p:/d' /tmp/rdp.args >> ~/rdp.log
 sed -i '/^\/sound$/d; /^\/microphone$/d; s/^\/log-level:.*/\/log-level:WARN/' /tmp/rdp.args
 echo /log-filters:com.freerdp.client.x11:TRACE >> /tmp/rdp.args
-podman run --rm --init --network host --userns keep-id -e DISPLAY -e HOME -v /tmp:/tmp -v "$HOME:$HOME" freerdp lyfeos-xfreerdp /args-from:file:/tmp/rdp.args >> ~/rdp.log 2>&1
-code=$?
+podman run --rm --init --network host --userns keep-id -e DISPLAY -e HOME -v /tmp:/tmp -v "$HOME:$HOME" freerdp lyfeos-xfreerdp /args-from:file:/tmp/rdp.args >> ~/rdp.log 2>&1 &
+trap "kill $!" TERM
+wait $!; code=$?
+[ $code -lt 128 ] || wait $!
 echo "== $(date +%T) ended with $code" >> ~/rdp.log
 exit $code
 S
@@ -172,13 +174,17 @@ lyfeos-real-windows desktop &
 check "the desktop opens" 200 windows "Real Windows"
 sleep 40; picture 5-desktop
 pkill -x lyfeos-xfreerdp
-check "that PC is off after it" 130 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
+check "that PC is off after it" 130 bash -c '[ "$(systemctl --user is-active lyfeos-real-windows)" = inactive ]'
 tail -n 5 ~/said
 
 echo "== A program after the desktop, from a PC that is off"
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
-check "the program opens" 240 windows "Teacup is open"
-picture 6-after-desktop
+check "the program opens" 300 windows "Teacup is open"
+picture 6-after-desktop; cat "$root/shared/problem" 2> /dev/null; grep "ended with" ~/rdp.log | tail -n 4
+if [ $failed = 1 ]; then # What does that Windows show?
+    pkill -x lyfeos-xfreerdp; pkill -f "lyfeos-real-windows start"; sleep 3
+    lyfeos-real-windows desktop & sleep 40; picture 7-why; cp ~/rdp.log ~/said "$out/"; exit 1
+fi
 close_teacup
 check "that PC turns off by itself" 700 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
 journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log"
