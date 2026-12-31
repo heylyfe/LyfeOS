@@ -1,0 +1,69 @@
+#!/usr/bin/bash
+# The window for restore points: make one, go back to one, delete one.
+# lyfeos-restore does the work, as administrator.
+set -uo pipefail
+shopt -s nullglob
+
+title="Restore points"
+errors=$(mktemp)
+trap 'rm -f "$errors"' EXIT
+ask() { kdialog --title "$title" --icon document-open-recent "$@" 2> /dev/null; }
+# A name that is safe in a dialog, which reads HTML and takes & for a shortcut key.
+plain() { local s=${1//&/ and }; s=${s//</ }; echo "${s//>/ }"; }
+
+# work TEXT WORD...: runs lyfeos-restore, and shows TEXT meanwhile.
+work() {
+    local bar code
+    read -ra bar < <(ask --progressbar "$1" 0)
+    # Its Cancel would close the bar and nothing else.
+    [ -z "${bar[0]:-}" ] || qdbus-qt6 "${bar[@]}" showCancelButton false > /dev/null 2>&1
+    pkexec /usr/libexec/lyfeos-restore "${@:2}" > /dev/null 2> "$errors"
+    code=$?
+    [ -z "${bar[0]:-}" ] || qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
+    # 126 and 127: no password, so nothing happened and there is nothing to say.
+    [ $code != 0 ] && [ $code != 126 ] && [ $code != 127 ] &&
+        ask --sorry "<p><b>That did not work. Your PC is as it was.</b></p><p>$(plain "$(tail -n 1 "$errors")")</p>"
+    return $code
+}
+
+make() {
+    local name
+    name=$(ask --inputbox "<p><b>Keep how your PC is now</b></p><p>It keeps the system and the settings of the whole PC, such as Wi-Fi, printers and drives.<br>Not your own files, apps, wallpaper or bar.</p><p>What are you about to do? The name helps you find it again.</p>" "Before a change") || return
+    work "Making a restore point" save "$name" &&
+        ask --msgbox "<p><b>Restore point made.</b></p><p>To go back to it, open Restore points in the menu.</p>"
+}
+
+while true; do
+    list=() names=()
+    for file in /var/lib/lyfeos/restore/*/name; do
+        id=${file%/name}
+        id=${id##*/}
+        when=$(date -d "${id:0:8} ${id:9:2}:${id:11:2}" '+%-d %B %Y, %H:%M')
+        name=$(plain "$(< "$file")")
+        system=$(< "${file%/name}/system")
+        names[${#list[@]} / 2]="${name:-Restore point}"
+        list+=("$id" "$when   ${name:-Restore point}${system:+   (LyfeOS of $(date -d "$system" '+%-d %B'))}")
+    done
+    if [ ${#list[@]} = 0 ]; then
+        make || exit 0
+        continue
+    fi
+    # Newest first.
+    rows=()
+    for ((i = ${#list[@]} - 2; i >= 0; i -= 2)); do rows+=("${list[@]:i:2}"); done
+    # As wide as its first line. With --geometry XFCE puts it half under the bar.
+    pick=$(ask --menu "Make a restore point, or pick one to go back to it or delete it. The newest one is at the top." \
+        new "Make a new restore point" "${rows[@]}") || exit 0
+    if [ "$pick" = new ]; then make; continue; fi
+
+    for i in "${!names[@]}"; do [ "${list[i * 2]}" != "$pick" ] || name=${names[i]}; done
+    ask --yes-label "Go back and restart" --no-label "Delete it" --cancel-label "Cancel" --warningyesnocancel \
+        "<p><b>Go back to \"$name\"?</b></p><p>The system and the settings of the whole PC become what they were then.<br>Your files, apps, accounts, passwords, wallpaper and bar stay as they are.</p><p><b>The PC restarts right away. Save your work first.</b></p><p>Not what you wanted afterwards? System Updater, Rollback Last Update undoes it.</p>"
+    case $? in
+        0) work "Going back. The PC restarts by itself." go "$pick" && exit 0 ;;
+        1)
+            ask --yes-label "Delete" --no-label "Keep it" --warningyesno "Delete the restore point \"$name\"? This can't be undone." &&
+                work "Deleting the restore point" delete "$pick"
+            ;;
+    esac
+done

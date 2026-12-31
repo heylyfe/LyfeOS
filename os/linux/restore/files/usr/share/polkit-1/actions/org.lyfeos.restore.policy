@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration Incorporated//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>LyfeOS</vendor>
+  <action id="org.lyfeos.restore">
+    <description>Make, use or delete a restore point</description>
+    <message>Restore points hold the settings of the whole PC, so they need your LyfeOS password.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lyfeos-restore</annotate>
+  </action>
+</policyconfig>
