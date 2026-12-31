@@ -133,6 +133,8 @@ show() {
             sleep 1
             menu
             requests || since=$SECONDS
+            # On the second try Windows does not end it when no window comes.
+            ((${tries:-0} == 0 || SECONDS - asked < 120)) || [ -e "$root/shared/shown" ] || pkill -P $job
         done
         requests || return 0
         # Windows is still starting, or a program was asked for just now.
@@ -262,7 +264,7 @@ start() {
 desktop() {
     [ -e "$root/ready" ] || return
     exec 9> "$root/lock"
-    flock -n 9 || { ask --msgbox "Close your Windows programs first, and wait half a minute. Then the whole desktop can open."; return; }
+    flock -w 5 9 || { ask --msgbox "Close your Windows programs first, and wait half a minute. Then the whole desktop can open."; return; }
     started "Its desktop opens by itself." || return
     local start=$SECONDS shown
     while systemctl --user -q is-active $unit; do

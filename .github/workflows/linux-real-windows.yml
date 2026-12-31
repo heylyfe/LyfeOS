@@ -6,8 +6,6 @@ on:
     paths:
       - "os/linux/real-windows/**"
       - ".github/workflows/linux-real-windows.yml"
-  push:
-    branches: [claude/project-thread-9g88fw]
 
 permissions:
   contents: read

@@ -17,7 +17,7 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $apps = @{}
 $last = ''
 $next = Get-Date
-$waiting = $false
+$waiting = [DateTime]::MinValue
 
 Add-Type -ReferencedAssemblies System.Drawing @'
 using System; using System.Drawing; using System.Drawing.Imaging; using System.Runtime.InteropServices;
@@ -92,7 +92,7 @@ while ($true) {
         foreach ($request in Get-ChildItem "$share\do" -File) {
             $what, $name = [IO.File]::ReadAllText($request.FullName).TrimEnd("`n") -split ' ', 2
             try {
-                if ($what -ne 'hello') { $waiting = $true }
+                if ($what -ne 'hello') { $waiting = (Get-Date).AddMinutes(2) }
                 if ($what -eq 'start') {
                     if (-not $apps.ContainsKey($name)) { Update-Menu }
                     Start-Process $apps[$name].Path
@@ -111,14 +111,14 @@ while ($true) {
             }
             Remove-Item -LiteralPath $request.FullName
         }
-        if ($waiting) {
-            $programs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Name -notin 'rdpinit', 'rdpshell', 'TextInputHost' }
+        # The menu waits: it takes seconds, and by then that window may be closed again.
+        if ($waiting -gt (Get-Date)) {
+            $programs = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.Name -notin 'rdpinit', 'rdpshell', 'TextInputHost', 'ShellAppRuntime' }
             if ($programs) {
                 [IO.File]::WriteAllLines("$share\shown", [string[]]$programs.Name)
-                $waiting = $false
+                $waiting = [DateTime]::MinValue
             }
-        }
-        if ((Get-Date) -ge $next) {
+        } elseif ((Get-Date) -ge $next) {
             Update-Menu
             $next = (Get-Date).AddSeconds(5)
         }
