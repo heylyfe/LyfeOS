@@ -13,6 +13,7 @@ mkdir -p "$2"
 out=$(realpath "$2")
 mode=${3:-empty-drive}
 programs=$(dirname "$(realpath "$0")")/windows-programs/test
+performance=$(dirname "$(realpath "$0")")/performance/test
 welcome=$(dirname "$(realpath "$0")")/welcome/test
 movein=$(dirname "$(realpath "$0")")/move-in/test
 jarvis=$(dirname "$(realpath "$0")")/jarvis/test
@@ -153,7 +154,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
-cat "$welcome/guest.sh" "$movein/guest.sh" "$jarvis/guest.sh" "$programs/guest.sh" >> "$work/check.sh"
+cat "$welcome/guest.sh" "$movein/guest.sh" "$jarvis/guest.sh" "$programs/guest.sh" "$performance/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh" "${windows[@]}"
 sleep 25
 picture 2-key-question
@@ -180,6 +181,7 @@ grep -a "SecureBoot enabled" "$log"
 . "$movein/test.sh"
 . "$jarvis/test.sh"
 . "$programs/test.sh"
+. "$performance/test.sh"
 
 if [ "$mode" = beside-windows ]; then
   echo "== Windows is in the start menu, and starts"

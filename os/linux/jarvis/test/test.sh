@@ -5,6 +5,7 @@ wait_for TEST-JARVIS-WAITS 3
 press ctrl-alt-j
 wait_for TEST-JARVIS-SETUP 3
 picture 9-jarvis-1-setup
+wait_for TEST-ECHO-SEES 3
 wait_for TEST-JARVIS-READY 3
 press ctrl-alt-j
 wait_for TEST-JARVIS-LISTENS 3

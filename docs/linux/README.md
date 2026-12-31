@@ -71,6 +71,29 @@ Try "Set a timer for ten minutes" or "What's the capital of France?".
 
 Not on Linux yet: sound and media control, the weather, and making room for a game by itself. The voice is a simple one. New versions of JARVIS come with LyfeOS's own updates, whatever its settings page says.
 
+## Performance modes
+
+Open **Performance** in the menu, in KDE or XFCE, and pick one. In the terminal: `lyfeos-mode gaming`. A mode stays until you pick another, also after a restart.
+
+| Mode | What it does |
+|---|---|
+| Normal | Nothing |
+| Gaming | Messages wait silently, and file search stops indexing |
+| Saver | The system's own power saver (a slower processor), and no animations |
+| Minimal | No animations, no indexing, and in KDE no on-screen keyboard, which otherwise waits in memory |
+| AI | The PC does not go to sleep by itself |
+
+**Off until you tick them,** because nobody has measured them on your PC: in Gaming, **Processor at full power** and **Game first** (the scheduler scx_lavd, which is in Bazzite). With a Radeon card, **Cooler and quieter** lowers its power limit by 15%, never below what the card itself allows. For a fan curve or the voltage, **Get LACT** installs [LACT](https://github.com/ilya-zlobintsev/LACT) from Flathub. When its service runs, our tick steps aside.
+
+**Does a tick help your game?** Keep it only if the numbers say so:
+
+1. In Steam: right-click the game > Properties > Launch options: `MANGOHUD_CONFIG=fps_metrics=avg+0.01 mangohud %command%`
+2. Play the same two minutes, without the tick. Right Shift + F9 at the start sets the numbers to zero.
+3. Write down the average and the 1% number (how low it drops). Do it three times.
+4. Do the same with the tick. A difference smaller than the one between your own three tries is no difference.
+
+**Everything goes back by itself** when you pick another mode, sign out, or something crashes. After a power cut the next sign-in puts it right. A setting you changed yourself meanwhile stays yours.
+
 ## Move in from Windows
 
 Install LyfeOS beside Windows or on another drive, then open **Move in from Windows** in the menu. It asks for your LyfeOS password, shows your Windows folders with their sizes, and copies what you pick. It also takes your wallpaper.
@@ -100,6 +123,7 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/jarvis/` | JARVIS from [heylyfe/jarvis](https://github.com/heylyfe/jarvis), compiled from the commit in `make.sh`. Ours here: the pill (`main.cpp`, `Pill.qml`), the talk key, and the service that keeps it running |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
+| `os/linux/performance/` | The performance modes: `lyfeos-mode` does them, `lyfeos-hold` asks the desktop for quiet, power or staying awake, `lyfeos-radeon` sets the card's limit. The window is `os/linux/welcome/Performance.qml` |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
@@ -119,6 +143,8 @@ Decisions, and why:
 
 - **JARVIS is compiled in a build step of its own**, so its compilers never reach the PC. Its window, voice and speech programs stay separate programs, because two of them are GPL. The AI model is not on the stick: it is big, and yours to pick.
 - **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
+- **Performance modes use what the system already has:** its power profiles, and its own "do not disturb" and "stay awake". KDE and the power service drop these by themselves when our program ends. There is no memory cleaner and no list of kernel tweaks, because nothing shows that they help. The two services that need an administrator can only be started and stopped, only by whoever sits at the PC, and take no settings.
+- **scx_lavd (GPL-2.0) and LACT (MIT) are other people's programs.** The first is in Bazzite, unchanged. The second is not in LyfeOS and is downloaded only when asked.
 
 ## Updates
 
@@ -141,6 +167,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
 - JARVIS and Echo were tried with a made-up microphone and models on the processor, never with a real microphone, speakers or a Radeon. Gemma 4 12B loaded and answered there, but too slowly to plan for Echo; those plans were tried with a smaller Gemma.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
+- Performance modes: no speed, noise or power use was measured, and the Radeon limit was only tried on a made-up card. LACT was not tried either. Updates may still download while you play.
 - Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.

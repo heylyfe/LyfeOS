@@ -1,0 +1,11 @@
+[Unit]
+Description=Lower power limit for the Radeon card, for user %i
+BindsTo=user@%i.service
+After=user@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+RuntimeDirectory=lyfeos-radeon
+ExecStart=/usr/libexec/lyfeos-radeon cool
+ExecStop=/usr/libexec/lyfeos-radeon normal

@@ -131,6 +131,7 @@ const APPS: &[(&str, &[&str])] = &[
         &["lyfeos-launcher", "start-here-kde", "start-here"],
     ),
     ("jarvis", &["lyfeos-jarvis"]),
+    ("control-centre", &["org.lyfeos.performance"]),
     ("lyfeos", &["lyfeos", "distributor-logo"]),
 ];
 const DRAWN: &[(&str, &str, &[&str])] = &[

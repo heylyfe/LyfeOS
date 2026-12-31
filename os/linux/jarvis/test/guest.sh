@@ -15,6 +15,14 @@ jarvis_until pgrep -u test -f lyfeos-jarvis/jarvis-settings-window
 sleep 10
 echo TEST-JARVIS-SETUP
 sleep 15
+# Echo reads the window in front: the way it takes to the screen works here.
+echo_sees() {
+  runuser -u test -- env XDG_RUNTIME_DIR=/run/user/"$(id -u test)" systemd-run --user --wait -q \
+    -p "StandardOutput=file:/run/user/$(id -u test)/echo-sees" /usr/lib/lyfeos-jarvis/desktop-agent look 1
+  grep "things in" /run/user/"$(id -u test)"/echo-sees
+}
+jarvis_until echo_sees
+echo TEST-ECHO-SEES
 jarvis_until curl -fs -X POST 127.0.0.1:5199/api/setup/complete
 pkill -u test -f lyfeos-jarvis/jarvis-settings-window
 sleep 3
