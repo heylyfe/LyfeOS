@@ -17,12 +17,20 @@ done
 waydroid=/usr/lib/waydroid/tools/services/user_manager.py
 sed -i 's/f"waydroid app /f"lyfeos-android run app /' $waydroid
 sed -i 's/^Exec=waydroid app /Exec=lyfeos-android run app /' /usr/share/applications/waydroid.market.desktop
+# With all of Android in one window, Waydroid would show the app alone and hide
+# Android's buttons. That needs a new window, which Cage does not follow.
+launcher=/usr/lib/waydroid/tools/actions/app_manager.py
+sed -i '/^def launch(/,/^def list(/{
+    s/"waydroid.active_apps", args.PACKAGE/"waydroid.active_apps", args.PACKAGE if platformService.getprop("persist.waydroid.multi_windows", "false") == "true" else "Waydroid"/
+    s/"immersive.status=\*"/"null*"/
+}' $launcher
 update-desktop-database /usr/share/applications
 
 # Stop the build if something this counts on is gone.
 [ "$(grep -c 'f"lyfeos-android run app ' $waydroid)" = 2 ]
 grep -q '^Exec=lyfeos-android' /usr/share/applications/waydroid.market.desktop
-python3 -m py_compile $waydroid
+[ "$(sed -n '/^def launch(/,/^def list(/p' $launcher | grep -cE 'else "Waydroid"\)$|"null\*"\)$')" = 2 ]
+python3 -m py_compile $waydroid $launcher
 command -v cage curl kdialog lxc-start notify-send pkexec qdbus-qt6 setxkbmap systemd-run unzip waydroid xdotool xprop > /dev/null
 test -x /usr/libexec/waydroid-container-stop
 # This system's kernel has what Android needs.

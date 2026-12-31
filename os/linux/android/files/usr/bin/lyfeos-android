@@ -73,9 +73,9 @@ start() {
     for _ in {1..150}; do
         sleep 2
         running || break
-        [ -n "$(apps)" ] || continue
-        # It is still opening its home screen, and loses what comes now.
-        own_windows || sleep 4
+        [ -n "$(apps)" ] && [ "$(timeout 10 waydroid prop get sys.boot_completed 2> /dev/null)" = 1 ] || continue
+        # Its home screen still comes, over what opens now.
+        own_windows || sleep 6
         return 0
     done
     stop
@@ -91,8 +91,6 @@ run() {
     fi
     waydroid "$@"
     own_windows && return
-    # Keeps Android's own buttons on the screen, to get back from an app.
-    waydroid prop set waydroid.active_apps Waydroid
     xdotool search --class '^Waydroid$' windowactivate 2> /dev/null
 }
 

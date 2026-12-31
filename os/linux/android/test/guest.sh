@@ -13,7 +13,9 @@ android_failed() {
   echo "$1"
   ps -u test -o args | grep -E "kdialog|lyfeos|waydroid|cage"
   timeout 20 waydroid status; tail -n 40 /var/lib/waydroid/waydroid.log
-  timeout 20 waydroid logcat -d 2> /dev/null | grep -E " [EF] " | tail -n 40
+  timeout 20 waydroid logcat -d 2> /dev/null > /tmp/logcat
+  grep -E " [EF] " /tmp/logcat | tail -n 40; grep -E "ActivityTaskManager: (START|Displayed)|boot_completed" /tmp/logcat | tail -n 20
+  timeout 20 waydroid shell -- dumpsys activity activities | grep -E "ResumedActivity"
   journalctl -b --no-pager | grep -iE "lyfeos-android|waydroid" | tail -n 40
   ausearch -m avc -ts recent | grep -iE "waydroid|lxc|binder|dnsmasq" | tail -n 20
   findmnt | grep waydroid
@@ -31,6 +33,8 @@ asked() { pgrep -u test -x kdialog; }
 gone() { ! "$@"; }
 # Android's programs are in this PC's own list too.
 android_app() { pgrep -f "^$1"; }
+# android_front NAME: it is the one in front, or its question is.
+android_front() { timeout 20 waydroid shell -- dumpsys activity activities | grep -E "topResumedActivity=.*($1|permissioncontroller)/"; }
 android_up() { systemctl --user -M test@ is-active lyfeos-android 2> /dev/null; }
 set_up() { [ -d /var/lib/waydroid/rootfs ]; }
 
@@ -71,6 +75,7 @@ android_test() {
     echo TEST-APK-ASKED
     android_until 120 "The app of the .apk is not in the menu" entry_of $app
     android_until 60 "The app of the .apk did not open" android_app $app
+    android_until 60 "The app of the .apk is not in front" android_front $app
     sleep 15
     echo TEST-APK-OPEN
     sleep 10
@@ -81,11 +86,11 @@ android_test() {
   if [ $shell != plasmashell ]; then
     echo TEST-ANDROID-CLOSE
     android_until 60 "Closing the window does not stop Android" gone android_up
-    sleep 3; grep waydroid/rootfs /proc/mounts | cut -c1-120; stat /var/lib/waydroid/rootfs/vendor/waydroid.prop; umount /var/lib/waydroid/rootfs/vendor/waydroid.prop; dmesg | tail -n 5 # DIAG
     # Starts again from a menu entry, like any app.
     as_person gio launch $person/.local/share/applications/waydroid.org.fdroid.fdroid.desktop
     android_until 180 "F-Droid did not start from the menu" android_app org.fdroid.fdroid
     sleep 20
+    android_until 10 "F-Droid is not in front" android_front org.fdroid.fdroid
   fi
   echo TEST-ANDROID-AGAIN
   sleep 10
