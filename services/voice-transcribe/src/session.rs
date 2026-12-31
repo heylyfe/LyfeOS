@@ -117,33 +117,23 @@ impl<E: SpeechEngine> SpeechToText for Worker<E> {
             .active
             .take_if(|active| active.id == session_id)
             .ok_or_else(unknown_session)?;
-        // The speech model invents sentences on silence, so it only ever gets
-        // audio in which the voice detector found speech.
-        let speech = self
-            .engine
-            .find_speech(&active.pcm, MAX_CHUNK - 2 * PADDING)
-            .map_err(VoiceError::Asr)?;
-        let mut events = Vec::new();
-        for range in chunks(&speech, active.pcm.len()) {
-            let text = self
-                .engine
-                .transcribe(&active.pcm[range.clone()], active.language.as_str())
-                .map_err(VoiceError::Asr)?;
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            if text.is_empty() {
-                continue;
-            }
-            events.push(TranscriptionEvent::Final(TranscriptionResult {
-                session_id,
-                segment_id: events.len() as u64 + 1,
-                text,
-                language: active.language,
-                language_confidence: None,
-                is_final: true,
-                start_ms: (range.start * 1_000 / SAMPLE_RATE) as u64,
-                end_ms: (range.end * 1_000 / SAMPLE_RATE) as u64,
-            }));
-        }
+        let events = read(&mut self.engine, &active.pcm, active.language.as_str())
+            .map_err(VoiceError::Asr)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, (range, text))| {
+                TranscriptionEvent::Final(TranscriptionResult {
+                    session_id,
+                    segment_id: index as u64 + 1,
+                    text,
+                    language: active.language,
+                    language_confidence: None,
+                    is_final: true,
+                    start_ms: (range.start * 1_000 / SAMPLE_RATE) as u64,
+                    end_ms: (range.end * 1_000 / SAMPLE_RATE) as u64,
+                })
+            })
+            .collect();
         Ok(events)
     }
 
@@ -186,9 +176,34 @@ fn unknown_session() -> VoiceError {
     VoiceError::InvalidConfig("unknown voice session".into())
 }
 
-/// Joins neighbouring speech into chunks of at most `MAX_CHUNK` samples, cut in
-/// the pauses. Padding never reaches into a neighbouring chunk's speech.
+/// What was said in 16 kHz mono audio, and where.
+pub fn read(
+    engine: &mut impl SpeechEngine,
+    pcm: &[f32],
+    language: &str,
+) -> Result<Vec<(Range<usize>, String)>, String> {
+    // Some speech models invent sentences on silence, so they only ever get
+    // audio in which the voice detector found speech.
+    let speech = engine.find_speech(pcm, MAX_CHUNK - 2 * PADDING)?;
+    let mut said = Vec::new();
+    for range in chunks(&speech, pcm.len()) {
+        let text = engine.transcribe(&pcm[range.clone()], language)?;
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !text.is_empty() {
+            said.push((range, text));
+        }
+    }
+    Ok(said)
+}
+
+/// A recording with speech stays whole, because the detector misses quiet
+/// beginnings and ends. One too long for the models is cut in its pauses, into
+/// chunks of at most `MAX_CHUNK` samples whose padding never reaches into a
+/// neighbouring chunk's speech.
 fn chunks(speech: &[Range<usize>], len: usize) -> Vec<Range<usize>> {
+    if !speech.is_empty() && len <= MAX_CHUNK {
+        return std::iter::once(0..len).collect();
+    }
     let mut joined: Vec<Range<usize>> = Vec::new();
     for part in speech {
         match joined.last_mut() {
@@ -277,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn speech_is_transcribed_once_in_the_chosen_language() {
+    fn a_recording_with_speech_is_read_whole_in_the_chosen_language() {
         let mut worker = Worker::new(FakeEngine {
             speech: vec![8_000..16_000, 20_000..40_000],
             text: " Bonjour,\nça va ? ",
@@ -291,8 +306,8 @@ mod tests {
         };
         assert_eq!(result.text, "Bonjour, ça va ?");
         assert_eq!(result.language, Language::French);
-        assert_eq!((result.start_ms, result.end_ms), (300, 2_700));
-        assert_eq!(worker.engine.calls, vec![(38_400, "fr".to_string())]);
+        assert_eq!((result.start_ms, result.end_ms), (0, 3_000));
+        assert_eq!(worker.engine.calls, vec![(48_000, "fr".to_string())]);
         // The worker is ready for the next recording.
         start(&mut worker, Some(Language::English)).unwrap();
     }

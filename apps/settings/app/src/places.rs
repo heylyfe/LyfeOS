@@ -48,6 +48,8 @@ pub enum Block {
     Crashes,
     /// The engine and the chosen model of JARVIS: get them, or delete them.
     Downloads,
+    /// The same, for what JARVIS hears with.
+    SpeechDownloads,
     /// How smoothly a game runs before and after one change.
     Measure,
     /// `whole_pc::ALL`, which need an administrator.
@@ -349,6 +351,10 @@ pub const PLACES: &[Place] = &[
             card(
                 "What JARVIS thinks with",
                 &[Set("jarvis.host.model"), Part(B::Downloads)],
+            ),
+            card(
+                "What JARVIS hears with",
+                &[Set("jarvis.host.speech"), Part(B::SpeechDownloads)],
             ),
             card(
                 "AI models",

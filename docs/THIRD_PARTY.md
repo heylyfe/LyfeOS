@@ -388,11 +388,11 @@ No code, art or text was copied, so there is no notice to carry. Whoever copies 
 
 Icons, pointers and theme frames are drawn here, and the sounds are calculated here, without recordings. Icons that we did not draw come from KDE's Breeze, already in the base. Logos of other makers (Steam, Lutris, Bazaar, Waydroid) are left alone.
 
-## crates/ai-downloads (first-party crate, 2026-12-29)
+## crates/ai-downloads (first-party crate, 2026-12-29, listening models 2026-12-31)
 
 First-party downloader. The idea of a pinned list with checksums comes from the owner's own repository, https://github.com/heylyfe/jarvis at `c2eb54e`; the code is new. Dependencies: `ureq` 2.12.1, `sha2` 0.10.9, `fs2` 0.4.3 and `flate2` 1.1.11 (MIT OR Apache-2.0) and `zip` 9.10.0 (MIT), all unmodified; `Cargo.lock` is the exact list.
 
-These files are downloaded to the person's PC after a press on Download. None is in Git, in the pack or linked in; each runs as or in a separate `llama-server` process. Integrated, not forked: used as published. LyfeOS does not pass them on, so the notices stay with their publishers; shipping one later would need its licence text beside it.
+These files are downloaded to the person's PC after a press on Download. None is in Git, in the pack or linked in; each runs as or in a separate process, `llama-server` or our `transcribe-worker`. Integrated, not forked: used as published. LyfeOS does not pass them on, so the notices stay with their publishers; shipping one later would need its licence text beside it.
 
 | File | Version | Licence | From |
 |---|---|---|---|
@@ -401,3 +401,8 @@ These files are downloaded to the person's PC after a press on Download. None is
 | `Qwen3-1.7B-Q4_K_M.gguf` | `d7f544ee` | Apache-2.0 | https://huggingface.co/unsloth/Qwen3-1.7B-GGUF |
 | `granite-4.0-1b-Q4_K_M.gguf` | `638f3dd9` | Apache-2.0 | https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF |
 | `Qwen3-0.6B-Q4_K_M.gguf` | `50968a44` | Apache-2.0 | https://huggingface.co/unsloth/Qwen3-0.6B-GGUF |
+| `cohere-transcribe-2.0-nano-Q8_0.gguf` | `e964315c` | Apache-2.0 | https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf |
+| `cohere-transcribe-2.0-Q8_0.gguf` | `c5ee570b` | Apache-2.0 | https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf |
+| `Qwen3-ASR-1.7B-Q8_0.gguf` | `0e0a596e` | Apache-2.0 | https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf |
+| `parakeet-ultra-Q8_0.gguf` | `a1539be1` | CC-BY-4.0: name moondream, the maker, and say that it is a converted copy | https://huggingface.co/handy-computer/parakeet-ultra-gguf |
+| `silero-vad-v6.2-F32.gguf` | `a9b2d61c` | MIT | https://huggingface.co/handy-computer/silero-vad-v6.2-gguf |

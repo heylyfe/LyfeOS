@@ -4,10 +4,10 @@ use desktop_agent::EchoSettings;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_host::{
-    best_gpu, find_downloaded, load_host_settings, look_for_engine_updates, platform_hotkey,
-    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, HotkeyBackend, NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable,
-    VoiceHost,
+    best_gpu, find_downloaded, find_speech, load_host_settings, look_for_engine_updates,
+    platform_hotkey, run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl,
+    HostCoreAdapter, HostRenderer, HotkeyBackend, Listening, NoopHotkey, NoteVault,
+    RestartingTtsProvider, SpeechModel, VoiceAppTable, VoiceHost,
 };
 #[cfg(windows)]
 use jarvis_host::{engines_memory, OwnEngines, ResourceEngineActivity, WithSession};
@@ -63,6 +63,7 @@ struct LiveOptions {
     tinyasr_model: Option<PathBuf>,
     tinyasr_vad: Option<PathBuf>,
     tinyasr_french_model: Option<PathBuf>,
+    transcribe_worker: Option<PathBuf>,
     espeak_worker: Option<PathBuf>,
     pocket_tts: Option<PathBuf>,
     pocket_home: Option<PathBuf>,
@@ -119,6 +120,7 @@ impl Default for LiveOptions {
             tinyasr_model: None,
             tinyasr_vad: None,
             tinyasr_french_model: None,
+            transcribe_worker: None,
             espeak_worker: None,
             pocket_tts: None,
             pocket_home: None,
@@ -211,6 +213,9 @@ fn parse_live_args(args: Vec<String>) -> Result<LiveOptions, String> {
             "--tinyasr-french-model" => {
                 options.tinyasr_french_model =
                     Some(PathBuf::from(value("--tinyasr-french-model")?));
+            }
+            "--transcribe-worker" => {
+                options.transcribe_worker = Some(PathBuf::from(value("--transcribe-worker")?));
             }
             "--espeak-worker" => {
                 options.espeak_worker = Some(PathBuf::from(value("--espeak-worker")?));
@@ -310,12 +315,16 @@ fn run_live(mut options: LiveOptions) -> Result<(), String> {
     }
     let hotkey = settings.push_to_talk_hotkey;
     let pill_config = settings.pill;
-    let asr = make_asr(
-        &tinyasr_worker,
-        &tinyasr_model,
-        &tinyasr_vad,
-        options.tinyasr_french_model.as_deref(),
-    );
+    let hears_with = chosen_speech(&options, &tinyasr_worker, &settings.speech)?;
+    let asr = Arc::new(Listening::new(
+        hears_with.as_ref().map(|it| it.provider(WORKER_TIMEOUT)),
+        make_asr(
+            &tinyasr_worker,
+            &tinyasr_model,
+            &tinyasr_vad,
+            options.tinyasr_french_model.as_deref(),
+        ),
+    ));
     let espeak = make_tts(&espeak_worker)?;
     let pocket = pocket_tts(&options, Arc::clone(&espeak))?;
     let tts = match &pocket {
@@ -366,6 +375,7 @@ fn run_live(mut options: LiveOptions) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let engines: Vec<PathBuf> = [
         Some(&tinyasr_worker),
+        hears_with.as_ref().map(|it| &it.worker),
         Some(&espeak_worker),
         options.pocket_tts.as_ref(),
         options.llama.server.as_ref(),
@@ -514,7 +524,7 @@ fn make_asr(
     model: &Path,
     vad: &Path,
     french_model: Option<&Path>,
-) -> Arc<ServedAsrProvider> {
+) -> ServedAsrProvider {
     let mut args = vec![
         "--model".to_string(),
         model.to_string_lossy().into_owned(),
@@ -534,12 +544,46 @@ fn make_asr(
             model.to_string_lossy().into_owned(),
         ]);
     }
-    Arc::new(ServedAsrProvider::new(
-        "tinyasr-worker",
-        worker,
-        args,
-        WORKER_TIMEOUT,
-    ))
+    ServedAsrProvider::new("tinyasr-worker", worker, args, WORKER_TIMEOUT)
+}
+
+/// The listening model from Settings, or None for TinyASR.
+fn chosen_speech(
+    options: &LiveOptions,
+    tinyasr_worker: &Path,
+    id: &str,
+) -> Result<Option<SpeechModel>, String> {
+    let workers = match &options.transcribe_worker {
+        Some(worker) if !worker.is_file() => {
+            return Err(format!(
+                "the transcribe worker is not a file: {}",
+                worker.display()
+            ));
+        }
+        Some(worker) => vec![worker.clone()],
+        None => {
+            let name = format!("transcribe-worker{}", std::env::consts::EXE_SUFFIX);
+            let own = std::env::current_exe().unwrap_or_default();
+            vec![
+                own.with_file_name(&name),
+                tinyasr_worker.with_file_name(&name),
+            ]
+        }
+    };
+    let Some(shelf) = Shelf::open() else {
+        return Ok(None);
+    };
+    Ok(match find_speech(&shelf, id, &workers) {
+        Ok(found) => {
+            let name = found.as_ref().map_or("TinyASR", |it| it.name);
+            eprintln!("Listening with {name}.");
+            found
+        }
+        Err(why) => {
+            eprintln!("{why}. JARVIS listens with TinyASR until then.");
+            None
+        }
+    })
 }
 
 fn make_tts(worker: &Path) -> Result<Arc<dyn TtsProvider>, String> {
@@ -768,6 +812,7 @@ fn usage() -> &'static str {
         "  jarvis-host mic-test [--settings PATH]\n",
         "  jarvis-host run --enabled --tinyasr-worker PATH --tinyasr-model PATH ",
         "--tinyasr-vad PATH --espeak-worker PATH [--tinyasr-french-model PATH] ",
+        "[--transcribe-worker PATH] ",
         "[--game-allowlist FILE] [--vault-root DIR] [--wake-ref WAV ...] ",
         "[--language en|fr] [--settings PATH] ",
         "[--pocket-tts PATH --pocket-home DIR [--voice peter_yearsley]] ",

@@ -2,7 +2,7 @@
   "schema_version": "1.0.0",
   "generator": "cargo tree --locked --edges normal,build + cargo metadata --locked --format-version 1",
   "scope": "Host default-feature normal/build dependency graph; development, test, inactive optional and other-target packages are excluded. Not a binary-specific distribution manifest or vulnerability/licence audit.",
-  "cargo_lock_sha256": "b87626b8fbc65a5c87cf4d047e27d23a501f6baae420dc3c7f83991504cdde83",
+  "cargo_lock_sha256": "9e09ed58af678b488734ea94d1ba56777d44adc88ce05040c5600ac5c08703aa",
   "application": {
     "name": "voice-transcribe-worker",
     "version": "0.1.0",

@@ -1,6 +1,8 @@
 //! Against a small server on this PC, so no test needs the internet.
 
-use ai_downloads::{model, size, Failed, Item, Progress, Shelf, ENGINE, MODELS};
+use ai_downloads::{
+    model, size, speech, Failed, Item, Progress, Shelf, ENGINE, MODELS, SPEECH, VOICE_DETECTOR,
+};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -189,12 +191,15 @@ fn a_full_disk_is_said_before_the_download() {
 
 #[test]
 fn every_real_file_is_pinned_to_one_version() {
-    for item in std::iter::once(&ENGINE).chain(&MODELS) {
+    let all = [&ENGINE, &VOICE_DETECTOR];
+    for item in all.into_iter().chain(&MODELS).chain(&SPEECH) {
         assert!(item.url.starts_with("https://"), "{}", item.id);
         assert!(item.url.ends_with(item.file), "{}", item.id);
         assert!(!item.url.contains("/main/"), "{}", item.id);
         assert_eq!(item.sha256.len(), 64, "{}", item.id);
-        assert_eq!(model(item.id) == item, !item.is_engine());
+        // What it hears with is never what it thinks with.
+        assert_eq!(model(item.id) == item, MODELS.contains(item));
+        assert_eq!(speech(item.id) == Some(item), SPEECH.contains(item));
     }
     assert_eq!(model("nonsense").id, "lfm3-1.7b");
     assert_eq!(size(1_099_627_808), "1.1 GB");
