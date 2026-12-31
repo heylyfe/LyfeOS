@@ -5,7 +5,8 @@ import org.kde.layershell as LayerShell
 
 // The black pill at the top of the screen, as on Windows (docs/jarvis/WAKE-PILL.md):
 // what JARVIS is doing, and under it what was heard and answered. Clicks go
-// through it, it never takes the keyboard, and a full-screen game covers it.
+// through it except while it asks something, it never takes the keyboard, and a
+// full-screen game covers it.
 Window {
     id: root
 
@@ -13,14 +14,15 @@ Window {
     readonly property int quick: Kirigami.Units.longDuration > 1 ? 200 : 0
     readonly property color accent: jarvis.state === "Error" ? "#F28B95"
                                   : jarvis.guest ? "#E3B341" : jarvis.state === "Done" ? "#8FD4A4" : "#D96C8A"
-    readonly property string words: jarvis.message || ({
+    readonly property bool asking: jarvis.question !== ""
+    readonly property string words: asking ? "Is this OK?" : jarvis.message || ({
         Listening: "Listening", Thinking: "Thinking", Acting: "Working on it", Speaking: jarvis.guest || "JARVIS",
         Done: "Done", Timer: "Timer", Error: "Something went wrong"
     }[jarvis.state] ?? jarvis.guest) || "JARVIS"
     // A running timer keeps the pill, but not the words of a while ago.
     readonly property bool active: ["Listening", "Thinking", "Acting", "Speaking"].includes(jarvis.state)
     property bool reading: false
-    readonly property bool shown: busy || (reading && jarvis.answer !== "")
+    readonly property bool shown: asking || busy || (reading && jarvis.answer !== "")
 
     onActiveChanged: active ? (rest.stop(), reading = true) : rest.restart()
     Connections {
@@ -44,7 +46,7 @@ Window {
     y: Screen.virtualY
     color: "transparent"
     flags: Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-         | Qt.WindowTransparentForInput | Qt.Tool
+         | (asking ? 0 : Qt.WindowTransparentForInput) | Qt.Tool
     visible: shown || pill.opacity > 0
     title: "JARVIS"
 
@@ -57,7 +59,8 @@ Window {
         id: pill
         anchors.horizontalCenter: parent.horizontalCenter
         y: 8
-        width: Math.min(root.width, column.implicitWidth + 36)
+        // Whole and even, or its middle and its right edge fall between pixels.
+        width: Math.min(root.width, 2 * Math.ceil(column.implicitWidth / 2) + 36)
         height: column.implicitHeight + 22
         radius: Math.min(20, height / 2)
         color: "#17171B"
@@ -68,7 +71,7 @@ Window {
         Behavior on height { NumberAnimation { duration: root.quick; easing.type: Easing.OutCubic } }
         clip: true
         Accessible.role: Accessible.AlertMessage
-        Accessible.name: root.words + ". " + jarvis.answer
+        Accessible.name: root.words + ". " + (jarvis.question || jarvis.answer)
 
         Column {
             id: column
@@ -99,12 +102,56 @@ Window {
                 maximumLineCount: 2
             }
             Words {
-                visible: root.reading && text
+                visible: root.reading && text && !root.asking
                 text: jarvis.answer
                 maximumLineCount: 6
             }
+            Words {
+                visible: root.asking
+                text: jarvis.question
+                maximumLineCount: 6
+            }
+            Row {
+                visible: root.asking
+                topPadding: 4
+                spacing: 8
+                Choice { text: "Yes"; onChosen: jarvis.Answer(true) }
+                Choice { text: "No"; onChosen: jarvis.Answer(false) }
+            }
         }
     }
+
+    component Choice: Rectangle {
+        id: choice
+        property alias text: label.text
+        signal chosen()
+        width: Math.max(88, label.implicitWidth + 32)
+        height: label.implicitHeight + 16
+        radius: height / 2
+        color: mouse.pressed ? "#4A4A57" : mouse.containsMouse ? "#3A3A44" : "#2A2A32"
+        border.color: "#8A8A99"
+        Accessible.role: Accessible.Button
+        Accessible.name: text
+        Accessible.onPressAction: chosen()
+        Words {
+            id: label
+            anchors.centerIn: parent
+        }
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            hoverEnabled: true
+            enabled: ready.asked        // Not a click that was on its way elsewhere.
+            onClicked: choice.chosen()
+        }
+    }
+    Timer {
+        id: ready
+        property bool asked: false
+        interval: 400
+        onTriggered: asked = true
+    }
+    onAskingChanged: { ready.asked = false; asking ? ready.restart() : ready.stop(); }
 
     component Words: Text {
         width: Math.min(implicitWidth, root.width - 40)

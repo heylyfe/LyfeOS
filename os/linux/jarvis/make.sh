@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 
 # A new JARVIS on Linux LyfeOS is a new commit here.
 source=https://github.com/heylyfe/jarvis
-commit=580adba31eb0da54f36c719d269ca5fc7293bc62
+commit=3e697e3428bda2648db27716b8086a5cef276b24
 
 dnf5 -y install --setopt=install_weak_deps=False cargo gcc-c++ cmake git-core unzip \
     alsa-lib-devel gtk3-devel webkit2gtk4.1-devel qt6-qtdeclarative-devel
@@ -17,16 +17,17 @@ git fetch -q --depth 1 $source $commit
 git checkout -q FETCH_HEAD
 
 export CARGO_TARGET_DIR=$work/target CARGO_HOME=$work/cargo JARVIS_COMMIT=$commit
-build() { cargo build --release --locked --manifest-path "jarvis/$1/Cargo.toml" "${@:2}"; }
-build apps/jarvis-settings
-build apps/jarvis-window
-build apps/jarvis-host --features native-audio
-build services/voice-tinyasr
-build services/voice-espeak
+build() { cargo build --release --locked --manifest-path "$1/Cargo.toml" "${@:2}"; }
+build jarvis/apps/jarvis-settings
+build jarvis/apps/jarvis-window
+build jarvis/apps/jarvis-host --features native-audio
+build jarvis/services/voice-tinyasr
+build jarvis/services/voice-espeak
+build echo/apps/desktop-agent
 
 programs=/out/usr/lib/lyfeos-jarvis
 made=$CARGO_TARGET_DIR/release
-install -Dst $programs "$made"/jarvis-{settings,settings-window,host}
+install -Dst $programs "$made"/{jarvis-{settings,settings-window,host},desktop-agent}
 install -Dst $programs/voice "$made"/{tinyasr,espeak-ng}-worker
 
 # What it needs to understand speech, from JARVIS's last release: Hugging Face,

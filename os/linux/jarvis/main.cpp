@@ -1,7 +1,8 @@
-// Keeps JARVIS running in the background and shows its pill. Two programs of
-// JARVIS do the work: jarvis-settings (the engine, and what its window shows)
-// and jarvis-host (the microphone, the answers and the voice). This one starts
-// them, passes the talk key on, and draws what jarvis-host prints.
+// Keeps JARVIS running in the background and shows its pill. Three programs of
+// JARVIS do the work: jarvis-settings (the engines, and what its window shows),
+// jarvis-host (the microphone, the answers and the voice) and desktop-agent
+// (Echo, which uses the mouse and the keyboard). This one starts them, passes
+// the talk key on, draws what they print, and brings back a yes or a no.
 #include <QDBusConnection>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -33,11 +34,12 @@ class Jarvis : public QObject {
     Q_PROPERTY(QString heard MEMBER heard NOTIFY changed)
     Q_PROPERTY(QString answer MEMBER answer NOTIFY changed)
     Q_PROPERTY(QString guest MEMBER guest NOTIFY changed)
+    Q_PROPERTY(QString question MEMBER question NOTIFY changed)
     Q_PROPERTY(bool dimmed MEMBER dimmed NOTIFY changed)
 
 public:
     Jarvis() {
-        for (QProcess *one : {&server, &host})
+        for (QProcess *one : {&server, &host, &echo})
             one->setChildProcessModifier([] { prctl(PR_SET_PDEATHSIG, SIGTERM); });
         server.setProcessChannelMode(QProcess::ForwardedChannels);
         connect(&host, &QProcess::readyReadStandardOutput, this, [this] {
@@ -59,6 +61,19 @@ public:
             show(QStringLiteral("Error"), code ? why.section(QStringLiteral("jarvis-host: "), -1) : QStringLiteral("JARVIS stopped"));
             QTimer::singleShot(8000, this, [this] { if (host.state() == QProcess::NotRunning) show(QStringLiteral("Hidden")); });
         });
+        connect(&echo, &QProcess::readyReadStandardOutput, this, [this] {
+            while (echo.canReadLine())
+                told(QJsonDocument::fromJson(echo.readLine()).object());
+        });
+        connect(&echo, &QProcess::finished, this, [this] {
+            asks(QString());
+            if (!stopping)
+                QTimer::singleShot(5000, this, &Jarvis::startEcho);
+        });
+        echo.setProcessChannelMode(QProcess::ForwardedErrorChannel);
+        // No answer is a no: JARVIS takes nothing else while it waits for one.
+        patience.setSingleShot(true);
+        connect(&patience, &QTimer::timeout, this, [this] { Answer(false); });
         connect(&server, &QProcess::finished, this, [this](int code) {
             // Without code: another JARVIS of this person has the port, so use that one.
             if (code && !stopping)
@@ -70,9 +85,10 @@ public:
 
     ~Jarvis() override {
         stopping = true;
-        for (QProcess *one : {&host, &server})
+        for (QProcess *one : {&host, &echo, &server})
             one->terminate();
         host.waitForFinished(3000);
+        echo.waitForFinished(3000);
         server.waitForFinished(8000);   // It ends the engine first.
     }
 
@@ -99,8 +115,21 @@ public Q_SLOTS:
                 stopping = false;
             }
             startHost();
+            startEcho();
             press();
         }, [] { QCoreApplication::exit(1); });      // systemd starts all of it again.
+    }
+
+    // The buttons under a question.
+    void Answer(bool yes) {
+        if (question.isEmpty())
+            return;
+        if (asked.isNull())
+            host.write(yes ? "yes\n" : "no\n");
+        else
+            echo.write(QJsonDocument(QJsonObject{{QStringLiteral("op"), QStringLiteral("confirm")},
+                {QStringLiteral("confirm_id"), asked}, {QStringLiteral("approved"), yes}}).toJson(QJsonDocument::Compact) + '\n');
+        asks(QString());
     }
 
 Q_SIGNALS:
@@ -118,6 +147,7 @@ private:
                 return;
             ask(QStringLiteral("engine/start"), true);
             startHost();
+            startEcho();
         }, [this, tries] {
             if (tries > 0)
                 QTimer::singleShot(100, this, [this, tries] { begin(tries - 1); });
@@ -153,6 +183,43 @@ private:
         host.start(HERE + QStringLiteral("jarvis-host"), {QStringLiteral("run"), QStringLiteral("--enabled")});
     }
 
+    // It waits by itself for as long as Echo is off in the settings.
+    void startEcho() {
+        if (echo.state() == QProcess::NotRunning)
+            echo.start(HERE + QStringLiteral("desktop-agent"), {QStringLiteral("echo")});
+    }
+
+    // One JSON object of Echo's.
+    void told(const QJsonObject &event) {
+        const QString what = event[QStringLiteral("ev")].toString();
+        if (what == QStringLiteral("confirm")) {
+            // Echo itself says no when its own time is up.
+            // Its reason ends with the rule that matched, such as ": f4+option".
+            static const QRegularExpression rule(QStringLiteral("( — [^:]*): .*$"));
+            asks(event[QStringLiteral("summary")].toString().replace(rule, QStringLiteral("\\1")), event[QStringLiteral("confirm_id")]);
+        } else if (what == QStringLiteral("confirm.resolved") && !asked.isNull()) {
+            asks(QString());
+        } else if (what == QStringLiteral("say")) {
+            // Why it could not do something. "c_2 failed: …" is for its log.
+            const QString text = event[QStringLiteral("text")].toString();
+            if (text.isEmpty() || text.startsWith(QStringLiteral("c_")))
+                return;
+            answer = text;
+            Q_EMIT changed();
+            Q_EMIT answered();
+        }
+    }
+
+    void asks(const QString &what, const QJsonValue &id = {}) {
+        question = what;
+        asked = id;
+        if (what.isEmpty() || !id.isNull())
+            patience.stop();
+        else
+            patience.start(30000);
+        Q_EMIT changed();
+    }
+
     // An empty line opens or closes the microphone.
     void press() {
         open = !open;
@@ -179,7 +246,9 @@ private:
             if (now == QStringLiteral("Listening") && state != now)
                 heard = answer = QString();
             fresh = fresh || now == QStringLiteral("Hidden") || now == QStringLiteral("Done");
-            guest = is.captured(2) == QStringLiteral("JARVIS") ? QString() : is.captured(2);
+            // A bare Hidden does not say with whom: the answer can still be read.
+            if (is.hasCaptured(2))
+                guest = is.captured(2) == QStringLiteral("JARVIS") ? QString() : is.captured(2);
             dimmed = is.captured(5) == QStringLiteral("true");
             speaking = false;
             // The microphone closes once there is something to answer, nobody
@@ -192,6 +261,8 @@ private:
                 host.write("\n");
             }
         } else if (line.startsWith(QStringLiteral("You: "))) {
+            if (asked.isNull())
+                asks(QString());
             heard = line.mid(5);
             answer.clear();
             speaking = fresh = false;
@@ -199,6 +270,11 @@ private:
         } else if (line.startsWith(QStringLiteral("Jarvis: "))) {
             if (fresh)
                 heard = answer = QString();
+            static const QRegularExpression wants(QStringLiteral("^Jarvis: Confirmation required: (.*)\\. Say yes or no\\.$"));
+            if (const auto is = wants.match(line); is.hasMatch())
+                return asks(is.captured(1));
+            if (asked.isNull())
+                asks(QString());
             answer += (answer.isEmpty() ? QString() : QStringLiteral(" ")) + line.mid(8);
             speaking = true;
             fresh = false;
@@ -210,9 +286,11 @@ private:
         }
     }
 
-    QProcess server, host;
+    QProcess server, host, echo;
+    QTimer patience;
+    QJsonValue asked;     // Which question of Echo's; null for one of JARVIS's.
     QNetworkAccessManager web;
-    QString state = QStringLiteral("Hidden"), message, heard, answer, guest, last;
+    QString state = QStringLiteral("Hidden"), message, heard, answer, guest, question, last;
     QByteArray trouble;
     bool dimmed = false, open = false, noModel = false, stopping = false, speaking = false, fresh = true;
 };

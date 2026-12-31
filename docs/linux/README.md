@@ -59,7 +59,17 @@ Try "Set a timer for ten minutes" or "What's the capital of France?".
 - **The key** is a normal shortcut: change it in the keyboard settings of KDE or XFCE.
 - **A full-screen game covers the pill.** You still hear the answer.
 
-Not on Linux yet: opening apps, sound and media control, the weather, making room for a game by itself, and Echo, which clicks and types for you. The voice is a simple one. New versions of JARVIS come with LyfeOS's own updates, whatever its settings page says.
+### Echo: JARVIS clicks and types for you
+
+1. In JARVIS's settings, open **Echo** and turn it on.
+2. Press **Ctrl+Alt+J** and say "Echo, open downloads" or "Echo, close this window".
+
+- **It asks first** before a risky step, with **Yes** and **No** on the pill. No answer in 30 seconds is a no.
+- **Long jobs need the bigger brain.** Pick Gemma 4 12B as the bigger brain and download it, about 7 GB. It loads only when it is needed.
+- **Say "Summon Gemma"** to talk to Gemma yourself. The pill turns gold and says Gemma. "Back to LFM three" ends it.
+- Some programs, many made with web technology, do not say what is on their window. Echo cannot click in those.
+
+Not on Linux yet: sound and media control, the weather, and making room for a game by itself. The voice is a simple one. New versions of JARVIS come with LyfeOS's own updates, whatever its settings page says.
 
 ## Move in from Windows
 
@@ -129,7 +139,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
-- JARVIS was tried with a made-up microphone and a small model on the processor, never with a real microphone, speakers or a Radeon.
+- JARVIS and Echo were tried with a made-up microphone and models on the processor, never with a real microphone, speakers or a Radeon. Gemma 4 12B loaded and answered there, but too slowly to plan for Echo; those plans were tried with a smaller Gemma.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
 - Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".

@@ -12,10 +12,10 @@ xmllint --noout $keys
 
 # Stop the build if something this counts on is gone.
 grep -q 'value="lyfeos-jarvis talk"' $keys
-command -v busctl dbus-update-activation-environment > /dev/null
+command -v lyfeos-jarvis busctl dbus-update-activation-environment > /dev/null
 test -f /usr/lib64/qt6/qml/org/kde/layershell/qmldir
 # The microphone and the speaker, through PipeWire.
 test -f /usr/lib64/alsa-lib/libasound_module_pcm_pipewire.so
-for program in /usr/lib/lyfeos-jarvis/jarvis-* /usr/lib/lyfeos-jarvis/voice/*-worker /usr/libexec/lyfeos-jarvis-pill; do
+for program in /usr/lib/lyfeos-jarvis/{jarvis-*,desktop-agent} /usr/lib/lyfeos-jarvis/voice/*-worker /usr/libexec/lyfeos-jarvis-pill; do
     if ldd "$program" | grep "not found"; then exit 1; fi
 done

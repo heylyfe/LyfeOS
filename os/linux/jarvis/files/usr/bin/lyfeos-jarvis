@@ -1,0 +1,21 @@
+#!/usr/bin/bash
+# JARVIS on Linux LyfeOS. Without a word: opens its window.
+#   lyfeos-jarvis [open | talk | start | stop]
+set -euo pipefail
+
+bus=org.lyfeos.Jarvis
+# systemd starts it, so it has to know which screen this is.
+start() {
+    dbus-update-activation-environment --systemd DISPLAY WAYLAND_DISPLAY XAUTHORITY \
+        XDG_CURRENT_DESKTOP XDG_SESSION_TYPE 2> /dev/null || true
+    # A call to somebody who is not there yet starts them, and waits.
+    busctl --user call $bus / org.freedesktop.DBus.Peer Ping > /dev/null
+}
+
+case ${1:-open} in
+    open) start || true; exec /usr/lib/lyfeos-jarvis/jarvis-settings ;;
+    talk) start; busctl --user call $bus / $bus Talk ;;
+    start) start ;;
+    stop) systemctl --user stop lyfeos-jarvis ;;
+    *) sed -n 's/^#   //p' "$0"; exit 2 ;;
+esac
