@@ -70,7 +70,7 @@ jobs:
             out/LyfeOS.iso
             out/LyfeOS.iso.sha256
           compression-level: 0
-          retention-days: 14
+          retention-days: 30
       # Installed PCs update from here. Only what is merged gets here, tested.
       - name: Publish the image
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/vibe/main'
