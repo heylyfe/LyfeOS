@@ -93,6 +93,15 @@ large() { # large NAME WIDTH HEIGHT: a window of at least that size
     done
     return 1
 }
+# Windows overlooked a single Alt+F4 once, so this asks again, as a person would.
+close_window() {
+    local try id
+    for try in 1 2 3; do
+        for id in $(windows "$1"); do xdotool windowactivate --sync "$id"; sleep 1; xdotool key alt+F4; sleep 2; done
+        [ -n "$(windows "$1")" ] || { echo "ok    $1 closes (try $try)"; return; }
+    done
+    echo "WRONG $1 closes"; failed=1; picture stuck; cp ~/rdp.log ~/said "$out/"; exit 1
+}
 entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
 
 echo "== Setup"
@@ -155,11 +164,11 @@ S
 lyfeos-real-windows open ~/Downloads/grow.cmd &
 check "a window opens that grows at once" 60 windows "Growing"
 check "all of it is there" 4 large Growing 650 450
-picture 3-growing; xdotool search --onlyvisible --name "Growing" windowactivate --sync key alt+F4; sleep 2
+picture 3-growing; close_window Growing
 
 echo "== Closing them ends the connection, and later that PC"
 close_teacup; sleep 2
-for id in $(windows "Notepad"); do xdotool windowactivate "$id"; sleep 1; xdotool key alt+F4; sleep 1; done
+close_window Notepad
 sleep 5; cat "$root/shared/shown"; picture 3-all-closed; xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null
 check "FreeRDP ends" 240 bash -c '! pgrep -x lyfeos-xfreerdp'
 sleep 5

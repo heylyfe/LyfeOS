@@ -134,7 +134,7 @@ show() {
             menu
             requests || since=$SECONDS began=$SECONDS
             # Connected, but nobody there takes the request. Connecting again starts a new helper.
-            ((SECONDS - began < 90)) || pkill -P $job
+            ((SECONDS - began < 60)) || pkill -P $job
             # On the second try Windows does not end it when no window comes.
             ((${tries:-0} == 0 || SECONDS - asked < 300)) || [ -e "$root/shared/shown" ] || pkill -P $job
         done
