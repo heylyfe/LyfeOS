@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Android apps
+Comment=Set up, open or remove Android apps
+Icon=smartphone
+Exec=lyfeos-android
+Categories=System;
+Keywords=waydroid;apk;phone;f-droid;

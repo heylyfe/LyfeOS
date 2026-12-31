@@ -1,0 +1,233 @@
+#!/usr/bin/bash
+# Android apps, with Waydroid. Nothing of it is downloaded or runs before
+# someone asks for it.
+#   lyfeos-android              the menu entry: sets it up, opens, stops or removes it
+#   lyfeos-android open FILE    a double-click on an .apk
+#   lyfeos-android run ARG...   a command of Waydroid that needs Android running
+#   lyfeos-android session      Android itself, started by this script through systemd
+set -uo pipefail
+
+title="Android apps"
+unit=lyfeos-android.service
+store=org.fdroid.fdroid
+entries=${XDG_DATA_HOME:-$HOME/.local/share}/applications
+
+ask() { kdialog --icon smartphone --title "$title" "$@" 2> /dev/null; }
+# In the background, because it waits when no desktop shows messages.
+tell() { notify-send -a "$title" -i smartphone "$1" "$2" & }
+# A name that is safe in a dialog, which reads HTML.
+plain() { local s=${1//&/ and }; s=${s//</ }; echo "${s//>/ }"; }
+bar_do() { [ -z "${bar[0]:-}" ] || qdbus-qt6 "${bar[@]}" "$@" 2> /dev/null; }
+root() { pkexec /usr/libexec/lyfeos-android-root "$@"; }
+
+ready_made() { [ -e /var/lib/waydroid/waydroid.cfg ] && [ -d /var/lib/waydroid/rootfs ]; }
+running() { systemctl --user is-active --quiet $unit; }
+apps() { timeout 10 waydroid app list 2> /dev/null | sed -n 's/^packageName: //p' | sort; }
+# KDE gives each Android app a window. XFCE can't (it is X11), so there all of
+# Android is in one window, made by Cage.
+own_windows() { [ -n "${WAYLAND_DISPLAY:-}" ]; }
+
+stop() {
+    systemctl --user stop $unit 2> /dev/null
+    pkexec /usr/libexec/waydroid-container-stop
+}
+
+session() {
+    local cage window width height
+    own_windows && exec waydroid session start
+    # Android takes the keyboard's language from here.
+    eval "$(setxkbmap -query | sed -nE 's/^(layout|variant): +([a-z0-9_,()-]+)$/export XKB_DEFAULT_\U\1\E="\2"/p')"
+    cage -- waydroid show-full-ui &
+    cage=$!
+    # Cage gives its window no name that says what it is.
+    for _ in {1..100}; do
+        for window in $(xprop -root _NET_CLIENT_LIST | grep -o '0x[0-9a-f]*'); do
+            xprop -id "$window" WM_CLASS _NET_WM_NAME WM_NAME 2> /dev/null | grep -qi wlroots && break 2
+        done
+        window=
+        sleep 0.1
+    done
+    if [ -n "$window" ]; then
+        read -r width height < <(xdotool getdisplaygeometry)
+        xdotool set_window --name Android --classname waydroid --class Waydroid "$window" \
+            windowsize "$window" $((width * 3 / 4)) $((height * 3 / 4)) windowmove "$window" $((width / 8)) $((height / 12))
+        # Cage stays after its window was closed, for as long as Android runs.
+        while kill -0 $cage 2> /dev/null && xprop -id "$window" WM_STATE > /dev/null 2>&1; do sleep 1; done
+    else
+        wait $cage
+    fi
+    waydroid session stop
+}
+
+# start: Android, until it answers.
+start() {
+    local name keep=()
+    running && return
+    root windows "$(own_windows && echo true || echo false)" || return
+    for name in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_CURRENT_DESKTOP; do
+        [ -z "${!name:-}" ] || keep+=(-E "$name=${!name}")
+    done
+    systemctl --user reset-failed $unit 2> /dev/null
+    systemd-run --user --quiet --collect --unit=$unit -p PartOf=graphical-session.target "${keep[@]}" lyfeos-android session
+    # The very first start takes a minute or two.
+    for _ in {1..150}; do
+        sleep 2
+        running || break
+        [ -n "$(apps)" ] && [ "$(timeout 10 waydroid prop get sys.boot_completed 2> /dev/null)" = 1 ] || continue
+        # Its home screen still comes, over what opens now.
+        sleep 6
+        return 0
+    done
+    stop
+    ask --error "<p><b>Android did not start.</b></p><p>Restart the PC and try once more. If it still fails, <b>waydroid log</b> in a terminal says why.</p>"
+    return 1
+}
+
+run() {
+    ready_made || setup || return
+    if ! running; then
+        tell "Starting Android" "It takes about half a minute."
+        start || return
+    fi
+    for _ in 1 2 3; do
+        waydroid "$@"
+        [ "${*:1:2}" = "app launch" ] || break
+        # Android can lose this while it is busy. Its programs are in this PC's list too.
+        for _ in {1..10}; do ! pgrep -f "^${3:-}" > /dev/null || break 2; sleep 0.5; done
+    done
+    own_windows && return
+    xdotool search --class '^Waydroid$' windowactivate 2> /dev/null
+}
+
+setup() {
+    local line input output job result work part
+    ask --warningcontinuecancel "<p><b>Set up Android apps?</b></p><p>This downloads Android 13 (LineageOS, through Waydroid), about 1.1 GB, and needs 5 GB on the drive. After that, Android apps are in your menu next to your other apps.</p><p>There is no Google Play. Apps come from <b>F-Droid</b>, a store for open-source apps, or from an .apk file you trust. Apps made only for phone processors (ARM), which many games are, don't run.</p><p>Android can use the internet, your home network and your speakers. It can't see your files. You can remove all of it here later.</p>" --continue-label "Set up" || return
+    if [ "$(df --output=avail -B1G /var/lib | tail -n 1)" -lt 6 ]; then
+        ask --error "There is not enough room on the drive. Android needs 5 GB."
+        return 1
+    fi
+
+    read -ra bar < <(ask --progressbar "Waiting for your password…" 100)
+    bar_do showCancelButton true > /dev/null
+    coproc ROOT { root setup 2>&1 | stdbuf -oL tr '\r' '\n'; }
+    job=$ROOT_PID
+    # Copies, because bash closes its own when the helper ends.
+    exec {output}<&"${ROOT[0]}" {input}>&"${ROOT[1]}"
+    eval "exec ${ROOT[1]}>&-"
+    while IFS= read -r line <&"$output"; do
+        # "[Downloading] 123.45 MB/847.45 MB", first the system, then its drivers.
+        if [[ $line =~ ^\[Downloading\]\ +([0-9]+)[0-9.]*\ MB/([0-9]+) ]]; then
+            part="Downloading Android…"
+            ((BASH_REMATCH[2] > 400)) || part="Downloading what fits it to this PC…"
+            bar_do setLabelText "$part"
+            bar_do Set "" value $((BASH_REMATCH[1] * 100 / (BASH_REMATCH[2] + 1)))
+        elif [[ $line == *Extracting* ]]; then
+            bar_do setLabelText "Unpacking…"
+        fi
+        if [ "$(bar_do wasCancelled)" = true ]; then
+            exec {input}>&-         # The helper stops and cleans up.
+            break
+        fi
+    done
+    wait "$job"
+    result=$?
+    exec {output}<&- {input}>&-
+    if ! ready_made; then
+        bar_do close > /dev/null
+        # 126 and 127: no password. 9: cancelled.
+        [[ $result =~ ^(9|126|127)$ ]] ||
+            ask --error "<p><b>Android could not be downloaded.</b></p><p>Check the internet and try again. Nothing was left on the drive.</p>"
+        return 1
+    fi
+
+    bar_do setLabelText "Starting Android for the first time. This takes a minute or two…"
+    bar_do Set "" maximum 0
+    bar_do showCancelButton false > /dev/null
+    start || { bar_do close > /dev/null; return 1; }
+    bar_do setLabelText "Getting F-Droid, the app store…"
+    work=$(mktemp -d)
+    if curl -fsSL --retry 3 -o "$work/f-droid.apk" https://f-droid.org/F-Droid.apk && install_app "$work/f-droid.apk" $store; then
+        tell "Android apps are ready" "Get apps in F-Droid. They show up in your menu."
+    else
+        ask --error "<p><b>Android works, but F-Droid did not install.</b></p><p>Get it from f-droid.org and double-click the file.</p>"
+    fi
+    rm -rf "$work"
+    bar_do close > /dev/null
+    return 0
+}
+
+# install_app FILE [NAME]: until Android has the app NAME, or a new one. Prints the new one.
+install_app() {
+    local before now
+    before=$(apps)
+    waydroid app install "$1" > /dev/null 2>&1
+    for _ in {1..30}; do
+        now=$(apps)
+        if [ -n "${2:-}" ]; then
+            ! grep -qx "$2" <<< "$now" || return 0
+        else
+            now=$(comm -13 <(echo "$before") <(echo "$now"))
+            [ -z "$now" ] || { echo "$now"; return 0; }
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+open() {
+    local file name inside from new
+    file=$(realpath -e -- "$1") || { ask --error "This file is gone."; return 1; }
+    name=$(plain "$(basename "$file" .apk)")
+    if ! inside=$(unzip -Z1 "$file" 2> /dev/null) || ! grep -qx AndroidManifest.xml <<< "$inside"; then
+        ask --error "<p><b>$name can't be installed.</b></p><p>It is not a complete Android app. Download it again, as one .apk file.</p>"
+        return 1
+    fi
+    if grep -q '^lib/' <<< "$inside" && ! grep -qE '^lib/x86(_64)?/' <<< "$inside"; then
+        ask --error "<p><b>$name only runs on phones.</b></p><p>This file is made for ARM processors, and this PC has another kind. Look for a version that says <b>x86_64</b> or <b>universal</b>.</p>"
+        return 1
+    fi
+    ready_made || setup || return
+    from=$(dirname "$file")
+    from=${from/#$(realpath ~)/Home}
+    ask --warningcontinuecancel "<p><b>Install $name?</b></p><p>It is an Android app from <b>$(plain "$from")</b>. It can't see your files, but it can use the internet, so install it only if you trust where you got it.</p>" --continue-label "Install" || return
+    tell "Installing $name" "Android starts first if it is not open."
+    start || return
+    if new=$(install_app "$file"); then
+        tell "$name is installed" "You can find it in the menu."
+        [[ $new == *$'\n'* ]] || run app launch "$new"
+    else
+        ask --msgbox "<p><b>No new app came from $name.</b></p><p>If you had it already, it is now up to date. If not, Android refused the file.</p>"
+    fi
+}
+
+remove() {
+    ask --warningcontinuecancel "<p><b>Remove Android and all its apps?</b></p><p>This deletes them for good, with everything they saved. Your other files stay. You can set it up again later.</p>" --continue-label "Remove" || return
+    systemctl --user stop $unit 2> /dev/null
+    if root remove; then
+        rm -f "$entries"/waydroid.*.desktop "$entries/Waydroid.desktop"
+        tell "Android is gone" "Its apps left the menu."
+    elif ready_made; then
+        ask --error "Android could not be removed. Restart the PC and try again."
+    fi
+}
+
+menu() {
+    local choices=(open "Open Android" store "Get apps (F-Droid)")
+    ready_made || { setup && run app launch $store; return; }
+    ! running || choices+=(stop "Stop Android, to free its memory")
+    choices+=(remove "Remove Android and all its apps…")
+    case $(ask --default open --menu "Android apps are in your menu. To install an .apk file, double-click it." "${choices[@]}") in
+        open) run show-full-ui ;;
+        store) run app launch $store ;;
+        stop) stop ;;
+        remove) remove ;;
+    esac
+}
+
+case ${1:-menu} in
+    menu) menu ;;
+    session) session ;;
+    open) [ $# = 2 ] && open "$2" ;;
+    run) [ $# -ge 2 ] && "$@" ;;
+    *) sed -n '2,/^set /{/^#/p}' "$0"; exit 2 ;;
+esac

@@ -37,6 +37,9 @@ rm /etc/skel/.config/autostart/{steam,bazzite-portal}.desktop /etc/xdg/autostart
 # Wine, and what opens an .exe.
 bash /ctx/windows-programs/build.sh
 
+# Android apps, for who sets them up.
+bash /ctx/android/build.sh
+
 # The look: look/files goes over /, then the pictures that look/make-art.sh
 # made before this build, then look/build.sh runs.
 for folder in files made; do

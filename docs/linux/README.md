@@ -47,6 +47,27 @@ Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app
 
 It will not work for programs that bring their own Windows driver, many with strict copy protection, and online games whose anti-cheat refuses Linux. An add-on or patch that is a separate .exe gets a folder of its own too, so it does not find the program it belongs to yet.
 
+## Android apps
+
+Nothing of Android is on the PC until you ask for it.
+
+1. Open **Android apps** in the menu and press **Set up**. It downloads about 1.1 GB and needs 5 GB on the drive.
+2. **F-Droid** opens, a store for free and open-source apps. What you install there shows up in your menu.
+3. An app from somewhere else: double-click its `.apk` file. LyfeOS asks first.
+4. To free its memory, open **Android apps** > **Stop Android**. To take it all off, **Remove Android and all its apps** in the same window.
+
+| | KDE | XFCE |
+|---|---|---|
+| Android apps | Each one has a window of its own | All in one window that looks like a tablet. Closing it stops Android |
+| Copy and paste with your other apps | Text | No |
+
+- **It can't:** see your files, or use Google Play. Apps that need Google's services, and banking apps that check the phone, often refuse to work.
+- **It can:** use the internet, the devices in your home network, services on this PC, your speakers and a webcam.
+- **Many games don't run.** This Android runs apps made for PC processors (x86) and apps without processor code. Files made only for phone processors (ARM) are refused with a message.
+- Android has its own updates: its Settings > System > Updater.
+- Google Play and a translator for ARM apps are not offered here, because they are not free to pass on. Bazzite's `ujust configure-waydroid` can add them, at your own choice and under their makers' terms.
+- One person at a time: a second account on this PC can only start Android after the first one stopped it. Removing Android leaves the other accounts' app data in their `.local/share/waydroid`.
+
 ## JARVIS
 
 1. Open **JARVIS** in the menu, or press **Ctrl+Alt+J**. The first time, its setup asks which AI model to use and downloads it (LFM 3 1.7B unless you pick another).
@@ -143,6 +164,7 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | `os/linux/look/` | The look, the sounds and the sign-in screen |
 | `os/linux/names/` | Takes Bazzite's name and logo out of menus, the terminal, the updater and the app store, and warns when an update of Bazzite brings one back |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
+| `os/linux/android/` | Android apps: `lyfeos-android` sets up, opens and removes Waydroid, and `lyfeos-android-root` is the small part that runs as administrator |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/jarvis/` | JARVIS from [heylyfe/jarvis](https://github.com/heylyfe/jarvis), compiled from the commit in `make.sh`. Ours here: the pill (`main.cpp`, `Pill.qml`), the talk key, and the service that keeps it running |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
@@ -151,7 +173,7 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
-| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu, and lets a stand-in agent work in its box and try to get out |
+| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu, lets a stand-in agent work in its box and try to get out, and sets up Android, installs an app in it and removes it again |
 | `os/linux/updates/` | What makes a bad update undo itself |
 | `os/linux/restore/` | Restore points: the window, and the part that runs as administrator |
 | `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates, and goes back to a restore point (`test-pc.sh` is what both share) |
@@ -160,6 +182,7 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 Decisions, and why:
 
 - **The welcome screen ships no apps.** Apps come from Flathub, coding and AI tools mostly from Homebrew (Visual Studio Code from the tap of Bazzite's makers), ComfyUI from its makers' own download, each under its own licence and with its own updates. It takes the place of Bazzite Portal, whose extras still work in the terminal with `ujust`.
+- **Android through Waydroid, not an emulator.** Waydroid and Cage are already in Bazzite, so this adds a few KB. It shares the kernel with your PC: a wall, but not a separate computer. Its two menu entries make way for ours.
 - **Bazzite's kernel stays.** It is made for games, and it is signed. The stick itself starts with Fedora's kernel, because every Secure Boot PC already trusts that one.
 - **`ID=bazzite` stays** in `/usr/lib/os-release`, and so does the image name in Bazzite's own info file. Boot files and Bazzite's scripts look them up. The About page says "Built on Bazzite", and the updater's page about the system names the people who make it, as fair credit.
 - **The installer never picks a drive or "Erase" for you** when there is something to lose. Our pages are English only for now.
@@ -212,6 +235,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
+- Android has only run on the virtual PC, drawn by the processor. Radeon cards, games and video in it are untested. It is set up for the graphics card the screen is on; after changing the card, remove it and set it up again.
 - JARVIS and Echo were tried with a made-up microphone and models on the processor, never with a real microphone, speakers or a Radeon. Gemma 4 12B loaded and answered there, but too slowly to plan for Echo; those plans were tried with a smaller Gemma.
 - Agents: tried with a stand-in agent. The real Claude Code and Codex start in the box and find their screen, but nobody has signed in and given them work there. The box shares the kernel with your PC, so it is a strong wall, not a separate computer.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
