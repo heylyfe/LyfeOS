@@ -1,0 +1,10 @@
+[Unit]
+Description=LyfeOS performance mode
+PartOf=graphical-session.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/usr/bin/lyfeos-mode run
+ExecStopPost=/usr/bin/lyfeos-mode undo
+TimeoutStartSec=60

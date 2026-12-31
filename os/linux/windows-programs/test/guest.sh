@@ -1,6 +1,7 @@
 # The part of the Windows programs test that runs inside the virtual PC, after
 # ../../test-iso.sh's own check. test.sh plugs in a stick to say it may start.
 until [ -e /dev/disk/by-label/PROGRAMS ]; do sleep 1; done
+sleep 15 # Until test.sh has closed what KDE opens for a new stick.
 mkdir /tmp/programs
 mount -o ro /dev/disk/by-label/PROGRAMS /tmp/programs
 home=$(getent passwd test | cut -d: -f6)

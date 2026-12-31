@@ -1,0 +1,37 @@
+#!/usr/bin/bash
+# The power limit of a Radeon card, through the kernel's own file for it.
+#   lyfeos-radeon show      "COOL OWN" in watts, or nothing without a card that has one
+#   lyfeos-radeon cool      as root: 85% of the card's own limit, never below its lowest
+#   lyfeos-radeon normal    as root: back to how it was
+# It stays inside what the card allows and only goes down. A restart undoes it too.
+set -euo pipefail
+shopt -s nullglob
+
+sys=${LYFEOS_SYS:-/sys}
+before=${RUNTIME_DIRECTORY:-/run/lyfeos-radeon}
+
+found=
+for card in "$sys"/class/hwmon/hwmon*; do
+    [ "$(cat "$card/name")" = amdgpu ] && [ -r "$card/power1_cap_default" ] || continue
+    own=$(< "$card/power1_cap_default") lowest=$(< "$card/power1_cap_min")
+    cool=$((own * 85 / 100 / 1000000 * 1000000))
+    ((cool >= lowest)) || cool=$lowest
+    # A chip inside the processor, or a card that can't go lower.
+    ((own > 0 && cool < own)) || continue
+    found=1
+    saved=$before/${card##*/}
+    case $1 in
+    show)
+        echo "$((cool / 1000000)) $((own / 1000000))"
+        exit ;;
+    cool)
+        now=$(< "$card/power1_cap")
+        ((now > cool)) || continue
+        echo "$now" > "$saved"
+        echo "$cool" > "$card/power1_cap" ;;
+    normal)
+        # Another program may have changed it since. Then that stays.
+        if [ -e "$saved" ] && [ "$(< "$card/power1_cap")" = "$cool" ]; then cat "$saved" > "$card/power1_cap"; fi ;;
+    esac
+done
+[ "$1" != cool ] || [ -n "$found" ] || { echo "No Radeon card here that takes a lower limit" >&2; exit 1; }

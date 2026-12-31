@@ -61,8 +61,32 @@ Open **Real Windows** in the menu. It installs Windows 11 in a hidden virtual PC
 | Memory | A third of it, 4 to 8 GB (5 GB on a PC with 16), only while it is on. It turns off five minutes after you close the last program |
 | Licence | **You need your own.** Open its desktop from **Real Windows** and enter the key in Settings, System, Activation. A licence that came with a PC often may not move to a virtual one |
 | Files | It sees Desktop, Documents, Downloads, Music, Pictures and Videos, and can change them. Not the rest of your home folder |
+| Safety | Defender, updates, Secure Boot and the TPM are on. Windows does not ask before a program changes the system, as the setup we build on turns that question off: open only programs you trust |
 | Won't work | Games with anti-cheat, and heavy 3D or video work: it can't use the graphics card. Some programs refuse any virtual PC |
 | Taking it off | **Real Windows**, **Remove Windows from LyfeOS**. That deletes all of it |
+
+## Performance modes
+
+Open **Performance** in the menu, in KDE or XFCE, and pick one. In the terminal: `lyfeos-mode gaming`. A mode stays until you pick another, also after a restart.
+
+| Mode | What it does |
+|---|---|
+| Normal | Nothing |
+| Gaming | Messages wait silently, and file search stops indexing |
+| Saver | The system's own power saver (a slower processor), and no animations |
+| Minimal | No animations, no indexing, and in KDE no on-screen keyboard, which otherwise waits in memory |
+| AI | The PC does not go to sleep by itself |
+
+**Off until you tick them,** because nobody has measured them on your PC: in Gaming, **Processor at full power** and **Game first** (the scheduler scx_lavd, which is in Bazzite). With a Radeon card, **Cooler and quieter** lowers its power limit by 15%, never below what the card itself allows. For a fan curve or the voltage, **Get LACT** installs [LACT](https://github.com/ilya-zlobintsev/LACT) from Flathub. When its service runs, our tick steps aside.
+
+**Does a tick help your game?** Keep it only if the numbers say so:
+
+1. In Steam: right-click the game > Properties > Launch options: `MANGOHUD_CONFIG=fps_metrics=avg+0.01 mangohud %command%`
+2. Play the same two minutes, without the tick. Right Shift + F9 at the start sets the numbers to zero.
+3. Write down the average and the 1% number (how low it drops). Do it three times.
+4. Do the same with the tick. A difference smaller than the one between your own three tries is no difference.
+
+**Everything goes back by itself** when you pick another mode, sign out, or something crashes. After a power cut the next sign-in puts it right. A setting you changed yourself meanwhile stays yours.
 
 ## Move in from Windows
 
@@ -82,6 +106,28 @@ Install LyfeOS beside Windows or on another drive, then open **Move in from Wind
 
 Not included: programs, shortcuts to them, and passwords saved in browsers (use the browser's own sync). If you let the installer erase the Windows drive, there is nothing left to bring over; its last page says so.
 
+## AI agents on a screen of their own
+
+Claude Code and Codex can work with a browser and a mouse without taking yours. Nothing of this runs until you start it.
+
+1. Get Claude Code or Codex, and a browser, in **Welcome**.
+2. Open **AI agents** in the menu, pick one, and pick the one folder it may use, or nothing.
+3. A terminal opens. Sign in the first time: the box does not know your account. If the sign-in page opens on the agent's own screen, use **Take over** to fill it in.
+4. Tell it what to do. Open **AI agents** again to **Watch**, **Take over** (it keeps its hands off until you close that window) or **Stop**. Closing the terminal stops it too.
+
+| The agent can | The agent can't |
+|---|---|
+| Change and delete everything in the folder you gave it | See your other files, your screen, your clipboard or your messages |
+| Use the internet, and other devices in your home network | Reach programs and services on this PC |
+| Use its own browser, where you decide what it is signed in to | Use your browser, or what you are signed in to there |
+| Use up to half the memory, and the processor when nothing else needs it | Change the system, or get administrator rights |
+
+- It still asks before it runs commands, as always. It does not ask for each click on its own screen.
+- What it did there is in `screen.log`, in `~/.local/share/lyfeos/agents/`. Of typed text only the length is kept.
+- **Delete the box** in the same window signs it out and removes its browser and files. Your folder stays.
+- Files it made in your folder are not in a box when **you** open or run them.
+- One Claude Code and one Codex at a time. Its screen has no graphics card and no sound.
+
 ## How it is made
 
 | File | What it does |
@@ -90,13 +136,15 @@ Not included: programs, shortcuts to them, and passwords saved in browsers (use 
 | `os/linux/look/` | The look, the sounds and the sign-in screen |
 | `os/linux/names/` | Takes Bazzite's name and logo out of menus, the terminal, the updater and the app store, and warns when an update of Bazzite brings one back |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
-| `os/linux/real-windows/` | Real Windows: `lyfeos-real-windows` on our side, `helper.ps1` inside that Windows, and a test that installs a real one (`.github/workflows/linux-real-windows.yml`) |
+| `os/linux/real-windows/` | Real Windows: `lyfeos-real-windows` on our side, `helper.ps1` inside that Windows, a fix for FreeRDP (`freerdp.patch`), and a test that installs a real one (`.github/workflows/linux-real-windows.yml`) |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
+| `os/linux/agents/` | AI agents: `lyfeos-agent` makes the box and the windows, `lyfeos-agent-screen` is the agent's hands and eyes in it |
+| `os/linux/performance/` | The performance modes: `lyfeos-mode` does them, `lyfeos-hold` asks the desktop for quiet, power or staying awake, `lyfeos-radeon` sets the card's limit. The window is `os/linux/welcome/Performance.qml` |
 | `os/linux/installer/` | What runs from the stick: the system plus Fedora's installer |
 | `os/linux/installer/webui/` | Our changes to the installer's pages (the look, the desktop choice, the drive steps, simpler words), as a patch on Fedora's source |
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
-| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu |
+| `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu, and lets a stand-in agent work in its box and try to get out |
 | `os/linux/updates/` | What makes a bad update undo itself |
 | `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |
@@ -111,6 +159,9 @@ Decisions, and why:
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
 
 - **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
+- **Agents get X11 on a VNC screen, not a second KDE.** It is the same in KDE and XFCE, needs 7 MB, and watching comes with it. The box is Flatpak's own (bubblewrap) with podman's network (pasta), both already in Bazzite.
+- **Performance modes use what the system already has:** its power profiles, and its own "do not disturb" and "stay awake". KDE and the power service drop these by themselves when our program ends. There is no memory cleaner and no list of kernel tweaks, because nothing shows that they help. The two services that need an administrator can only be started and stopped, only by whoever sits at the PC, and take no settings.
+- **scx_lavd (GPL-2.0) and LACT (MIT) are other people's programs.** The first is in Bazzite, unchanged. The second is not in LyfeOS and is downloaded only when asked.
 
 ## Updates
 
@@ -131,7 +182,9 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
+- Agents: tried with a stand-in agent. The real Claude Code and Codex start in the box and find their screen, but nobody has signed in and given them work there. The box shares the kernel with your PC, so it is a strong wall, not a separate computer.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
+- Performance modes: no speed, noise or power use was measured, and the Radeon limit was only tried on a made-up card. LACT was not tried either. Updates may still download while you play.
 - Move in from Windows has read a made-up Windows and a BitLocker drive from cryptsetup's tests, never a real Windows.
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.

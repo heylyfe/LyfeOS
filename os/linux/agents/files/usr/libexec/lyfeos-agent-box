@@ -1,0 +1,39 @@
+#!/usr/bin/bash
+# The first program inside an agent's box: makes its screen, then becomes the
+# agent. Started by lyfeos-agent; when it ends, the box and all in it are gone.
+set -uo pipefail
+name=$1 shown=$2
+screen=/usr/libexec/lyfeos-agent-screen
+
+# No picture leaves by the network: the person's window comes in through a file.
+Xvnc :1 -geometry 1280x800 -depth 24 -desktop "$shown's screen" -nolisten tcp -ac \
+    -rfbport -1 -rfbunixpath /run/screen/vnc -rfbunixmode 0600 -SecurityTypes None \
+    -AcceptCutText=0 -SendCutText=0 -AcceptSetDesktopSize=0 -AlwaysShared &> /tmp/screen.txt &
+for _ in {1..100}; do [ ! -S /run/screen/vnc ] || break; sleep 0.1; done
+[ -S /run/screen/vnc ] || { cat /tmp/screen.txt; echo "The agent's screen did not start."; exit 1; }
+DBUS_SESSION_BUS_ADDRESS=$(dbus-daemon --session --fork --nosyslog --print-address 2> /tmp/bus.txt)
+export DBUS_SESSION_BUS_ADDRESS
+xfwm4 --compositor=off &> /dev/null &
+magick /usr/share/wallpapers/LyfeOS-Bloom/contents/images/3840x2160.png -resize 1280x800^ \
+    -gravity center -extent 1280x800 /tmp/wall.png && magick display -window root /tmp/wall.png &> /dev/null &
+
+# Links open in the browser the person uses, with a profile of the agent's own.
+mkdir -p ~/.config
+if [ -e "/var/lib/flatpak/exports/share/applications/${LYFEOS_BROWSER:-none}" ]; then
+    printf '%s\n' "[Default Applications]" "x-scheme-handler/"http{,s}"=$LYFEOS_BROWSER" "text/html=$LYFEOS_BROWSER" > ~/.config/mimeapps.list
+else
+    echo "It has no browser to use yet. Get one in Welcome, then start it again."
+fi
+# Programs from the app store may open the files in here, such as a page the agent made.
+mkdir -p ~/.local/share/flatpak/overrides
+printf '[Context]\nfilesystems=home;\n' > ~/.local/share/flatpak/overrides/global
+
+echo "$shown works in a closed box with a screen of its own."
+echo "To watch it or stop it, open AI agents in the menu. Closing this window stops it too."
+echo
+case $name in
+    # Its own box asks nothing for the screen; for the rest it asks as always.
+    claude) exec claude --mcp-config="{\"mcpServers\":{\"screen\":{\"command\":\"$screen\"}}}" --allowedTools=mcp__screen ;;
+    codex) exec codex -c "mcp_servers.screen.command=\"$screen\"" ;;
+    *) exec bash ;;
+esac

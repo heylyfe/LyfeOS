@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=AI agents
+Comment=Claude Code and Codex, each on a screen of its own
+Keywords=claude;codex;ai;agent;screen;
+Icon=video-display
+Exec=lyfeos-agent
+Categories=Development;
+Actions=stop;
+
+[Desktop Action stop]
+Name=Stop all agents now
+Icon=process-stop
+Exec=lyfeos-agent stop
