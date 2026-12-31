@@ -178,6 +178,8 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 | New | What it does |
 |---|---|
 | **Stop Echo at once** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd> freezes its mouse and keyboard in any app. It stays frozen until you press Resume on the pill |
+| **Fewer wrong steps** | "Hello" no longer starts a job for Echo. "Can you open Paint?" works like "open Paint". A yes or no with nothing to answer gets a plain reply |
+| **No stuck Echo** | If Echo closes in the middle of a job, JARVIS drops that job and takes the next one |
 | **A card after a long job** | A task of 30 seconds or more ends with a card that lists what Echo did, with **Undo last action** |
 | **Echo notices it is stuck** | It stops when it repeats the same click, goes back and forth, or nothing changes on screen |
 | **Download the AI in Settings** | JARVIS, "What JARVIS thinks with": pick a model, then download it and its engine. A stopped download goes on later |

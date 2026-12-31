@@ -158,7 +158,7 @@ impl<'context, 'vision, 'object> NamedClickResolver<'context, 'vision, 'object> 
         };
         let Some((x, y)) = point else {
             let mut error = format!(
-                "could not resolve {target:?} through UI Automation or the configured local vision fallback"
+                "I can't see {target:?} on the screen"
             );
             let elements = self.context.elements.as_ref();
             if elements.is_none_or(|table| table.elements.is_empty()) {

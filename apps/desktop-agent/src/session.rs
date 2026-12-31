@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{
     channel, sync_channel, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError,
 };
@@ -54,6 +54,10 @@ const NO_PROGRESS_LIMIT: usize = 3;
 const MAX_SAME: usize = 12;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
+/// How long Echo may take to connect or block a write.
+const SESSION_SOCKET_TIMEOUT: Duration = Duration::from_secs(60);
+const SESSION_TIMEOUT_REASON: &str =
+    "The Echo connection timed out because the other side stopped answering.";
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
 /// Why a task waits during the panic stop.
@@ -118,6 +122,7 @@ struct ControlTask {
     mode: crate::Mode,
     ask: Ask,
     reply: Sender<Result<Value, String>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
@@ -179,17 +184,23 @@ impl SessionHandle {
             .clone()
             .ok_or_else(|| "Echo is not connected to a session".to_string())?;
         let (reply, response) = channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
         sender
             .send(ControlTask {
                 text: text.to_string(),
                 mode,
                 ask,
                 reply,
+                cancelled: Arc::clone(&cancelled),
             })
             .map_err(|_| "Echo session is no longer connected".to_string())?;
-        response
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "Echo did not answer in time".to_string())?
+        match response.recv_timeout(Duration::from_secs(5)) {
+            Ok(result) => result,
+            Err(_) => {
+                cancelled.store(true, Ordering::Release);
+                Err("Echo did not answer in time".to_string())
+            }
+        }
     }
 
     /// A button on the pill or on the card with a message. Only those call
@@ -210,6 +221,7 @@ impl SessionHandle {
                 mode: crate::Mode::Drive,
                 ask,
                 reply: channel().0,
+                cancelled: Arc::new(AtomicBool::new(false)),
             });
         }
     }
@@ -315,6 +327,9 @@ impl SessionHandle {
         if let Ok(mut hub) = self.inner.lock() {
             if let Some(id) = value.get("task_id").and_then(Value::as_u64) {
                 hub.tasks.insert(id, value);
+                while hub.tasks.len() > 20 {
+                    hub.tasks.pop_first();
+                }
             }
         }
     }
@@ -1948,6 +1963,9 @@ impl<T: Transport> Session<T> {
         let Some(command) = command else {
             return Ok(());
         };
+        if command.cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
         let matches = match command.mode {
             crate::Mode::DryRun => self.mode == ClientMode::DryRun,
             crate::Mode::Background => self.mode == ClientMode::Background,
@@ -4004,6 +4022,25 @@ fn is_disconnect(error: &tungstenite::Error) -> bool {
     }
 }
 
+fn is_timeout(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+fn is_socket_timeout(error: &tungstenite::Error) -> bool {
+    matches!(error, tungstenite::Error::Io(error) if is_timeout(error))
+}
+
+fn session_error(error: tungstenite::Error) -> String {
+    if is_socket_timeout(&error) {
+        SESSION_TIMEOUT_REASON.to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 pub struct ServerTransport {
     writer: WebSocket<TcpStream>,
     socket: TcpStream,
@@ -4013,6 +4050,16 @@ pub struct ServerTransport {
 
 impl ServerTransport {
     fn accept(stream: TcpStream) -> Result<Self, String> {
+        Self::accept_with_timeout(stream, SESSION_SOCKET_TIMEOUT)
+    }
+
+    fn accept_with_timeout(stream: TcpStream, timeout: Duration) -> Result<Self, String> {
+        stream
+            .set_read_timeout(Some(timeout))
+            .map_err(|error| format!("Could not set the Echo read timeout: {error}"))?;
+        stream
+            .set_write_timeout(Some(timeout))
+            .map_err(|error| format!("Could not set the Echo write timeout: {error}"))?;
         let config = tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(Some(MAX_FRAME_BYTES + media::HEADER_BYTES))
             .max_frame_size(Some(MAX_FRAME_BYTES + media::HEADER_BYTES));
@@ -4043,7 +4090,20 @@ impl ServerTransport {
             },
             Some(config),
         )
-        .map_err(|error| format!("WebSocket handshake failed: {error}"))?;
+        .map_err(|error| match error {
+            tungstenite::HandshakeError::Failure(tungstenite::Error::Io(ref error))
+                if is_timeout(error) =>
+            {
+                SESSION_TIMEOUT_REASON.to_string()
+            }
+            tungstenite::HandshakeError::Interrupted(_) => SESSION_TIMEOUT_REASON.to_string(),
+            other => format!("WebSocket handshake failed: {other}"),
+        })?;
+        // Echo sends nothing while it waits for the next task.
+        writer
+            .get_mut()
+            .set_read_timeout(None)
+            .map_err(|error| format!("Could not clear the Echo read timeout: {error}"))?;
         let reader_stream = writer
             .get_mut()
             .try_clone()
@@ -4105,13 +4165,13 @@ impl Transport for ServerTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
         self.writer
             .send(Message::Text(text.into()))
-            .map_err(|error| error.to_string())
+            .map_err(session_error)
     }
 
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
         self.writer
             .send(Message::Binary(bytes.into()))
-            .map_err(|error| error.to_string())
+            .map_err(session_error)
     }
 
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
@@ -4138,6 +4198,97 @@ impl Drop for ServerTransport {
 mod tests {
     use super::*;
     use freefall_client_core::transport::mem_pair;
+
+    #[test]
+    fn the_task_map_keeps_only_recent_tasks() {
+        let handle = SessionHandle::new();
+        for id in 1..=100 {
+            handle.update(json!({"task_id": id, "state": "done"}));
+        }
+        assert_eq!(handle.tasks().len(), 20);
+        assert!(handle.task_status(100).is_some());
+        assert!(handle.task_status(1).is_none());
+    }
+
+    #[test]
+    fn timed_out_control_request_does_not_run_later() {
+        let (_client, brain) = mem_pair();
+        let handle = SessionHandle::new();
+        let mut session = Session::with_handle(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+            handle.clone(),
+        );
+        {
+            let control = session.control.as_ref().expect("control channel");
+            control.handle.register(control.sender.clone()).unwrap();
+        }
+        let error = handle.freeze().unwrap_err();
+        assert!(error.contains("did not answer in time"), "{error}");
+        session.poll_control().unwrap();
+        assert!(!session.frozen, "timed-out freeze ran later");
+    }
+
+    #[test]
+    fn an_idle_echo_stays_connected_and_a_blocked_write_times_out() {
+        use std::io::{Read, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "GET /v1/session HTTP/1.1\r\nHost: {address}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+            )
+            .unwrap();
+            let mut reply = [0u8; 256];
+            let n = stream.read(&mut reply).unwrap();
+            assert!(String::from_utf8_lossy(&reply[..n]).starts_with("HTTP/1.1 101"));
+            let mut rest = [0u8; 1];
+            let _ = stream.read(&mut rest);
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let transport = ServerTransport::accept(stream).unwrap();
+        assert_eq!(
+            transport.socket.read_timeout().unwrap(),
+            None,
+            "an Echo that waits for a task would be cut off"
+        );
+        assert_eq!(
+            transport.socket.write_timeout().unwrap(),
+            Some(Duration::from_secs(60)),
+            "the accepted Echo socket has no write timeout"
+        );
+        drop(transport);
+        client.join().unwrap();
+    }
+
+    #[test]
+    fn a_silent_handshake_times_out_with_a_plain_reason() {
+        use std::io::Read;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let client = std::thread::spawn(move || {
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut byte = [0u8; 1];
+            let _ = stream.read(&mut byte);
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let error = ServerTransport::accept_with_timeout(stream, Duration::from_millis(100))
+            .err()
+            .expect("a silent handshake must time out");
+        assert!(error.contains("timed out"), "{error}");
+        assert!(error.contains("stopped answering"), "{error}");
+        client.join().unwrap();
+    }
 
     /// A planner reply can land after a new screenshot but before its size.
     #[test]

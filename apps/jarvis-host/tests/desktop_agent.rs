@@ -1,7 +1,9 @@
+use jarvis_core::model::mock::{ScriptedProvider, ScriptedProviderHandle};
+use jarvis_core::model::{ModelRole, ModelSpec};
 use jarvis_core::{CancelToken, CoreError, Result as CoreResult};
 use jarvis_host::{
-    run_host, DesktopAgentPort, DesktopTask, FixedActivity, HostControl, HostCoreAdapter,
-    HostRenderer, NoopHotkey, VoiceHost,
+    run_host, DesktopAgentPort, DesktopTask, FakeAudioInput, FixedActivity, HostControl,
+    HostCoreAdapter, HostRenderer, NoopHotkey, VoiceHost,
 };
 use jarvis_pill::{PillConfig, PillFrame, PillState};
 use lyfe_voice::asr::MockAsrProvider;
@@ -9,13 +11,14 @@ use lyfe_voice::contract::{Language, Transcription, VoiceInputEvent, VOICE_CONTR
 use lyfe_voice::core::{CoreAdapter, CoreDirective};
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, NullAudioOutput};
 use lyfe_voice::pipeline::{CaptureMode, PipelineConfig};
-use lyfe_voice::tts::MockTtsProvider;
+use lyfe_voice::tts::{MockTtsProvider, TtsCapabilities, TtsProvider};
 use lyfe_voice::wake_word::DisabledWakeWord;
-use lyfe_voice::{AudioData, CancellationToken, VoiceError, VoiceResult};
+use lyfe_voice::{AudioData, CancellationToken, TtsRequest, VoiceError, VoiceResult};
 use notifications_core::{FixedPresence, SystemPresence};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct FakeState {
@@ -28,6 +31,7 @@ struct FakePort {
     state: Mutex<FakeState>,
     cancel_on_run: bool,
     fail_stop: bool,
+    echo_down: AtomicBool,
 }
 
 impl FakePort {
@@ -76,18 +80,24 @@ impl DesktopAgentPort for FakePort {
 
     fn task_status(&self, id: u64, cancel: &CancelToken) -> CoreResult<DesktopTask> {
         cancel.check()?;
+        if self.echo_down.load(Ordering::SeqCst) {
+            return Err(CoreError::ToolFailed("Desktop Agent is not running".into()));
+        }
         let state = self.state.lock().unwrap();
         state
             .status
             .clone()
             .filter(|task| task.id == id)
-            .ok_or_else(|| CoreError::ToolFailed("unknown fake task".into()))
+            .ok_or_else(|| CoreError::ToolFailed("unknown task: not started in this app session".into()))
     }
 
     fn stop(&self, cancel: &CancelToken) -> CoreResult<()> {
         cancel.check()?;
         let mut state = self.state.lock().unwrap();
         state.calls.push("stop".into());
+        if self.echo_down.load(Ordering::SeqCst) {
+            return Err(CoreError::ToolFailed("Desktop Agent is not running".into()));
+        }
         if self.fail_stop {
             return Err(CoreError::ToolFailed("fake stop failed".into()));
         }
@@ -130,6 +140,80 @@ fn handle(adapter: &HostCoreAdapter, id: u64, text: &str) -> String {
     )
 }
 
+fn model_spec() -> ModelSpec {
+    ModelSpec {
+        id: "primary".into(),
+        role: ModelRole::Core,
+        estimated_resident_bytes: 1,
+        estimated_dedicated_vram_bytes: 0,
+        estimated_shared_vram_bytes: 0,
+        context_tokens: 4096,
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < deadline, "waited too long for: {what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn response(text: &str) -> String {
+    serde_json::json!({ "type": "response", "text": text }).to_string()
+}
+
+fn desktop_agent_call(task: &str) -> String {
+    serde_json::json!({
+        "type": "tool_call",
+        "tool": "desktop_agent",
+        "arguments": { "task": task }
+    })
+    .to_string()
+}
+
+fn adapter_with_model(
+    port: Arc<FakePort>,
+    responses: Vec<String>,
+) -> (HostCoreAdapter, ScriptedProviderHandle) {
+    let (provider, model) = ScriptedProvider::new(responses);
+    let mut adapter = HostCoreAdapter::with_desktop_agent(port).unwrap();
+    adapter
+        .attach_model(model_spec(), Box::new(provider), Language::English)
+        .unwrap();
+    adapter.rest_model(false);
+    until("the model warm-up", || model.complete_count() >= 1);
+    (adapter, model)
+}
+
+struct RecordingTts {
+    seen: Arc<Mutex<Vec<String>>>,
+    inner: MockTtsProvider,
+}
+
+impl TtsProvider for RecordingTts {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn capabilities(&self) -> TtsCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn supported_languages(&self) -> Vec<Language> {
+        self.inner.supported_languages()
+    }
+
+    fn synthesize(
+        &self,
+        request: &TtsRequest,
+        cancel: &CancellationToken,
+    ) -> VoiceResult<AudioData> {
+        self.seen.lock().unwrap().push(request.text.clone());
+        self.inner.synthesize(request, cancel)
+    }
+}
+
 fn start_confirmed_task(adapter: &HostCoreAdapter) {
     let prompt = handle(adapter, 1, "Echo, open my inbox");
     assert!(prompt.contains("Confirmation required"), "{prompt}");
@@ -152,6 +236,102 @@ fn voice_command_requires_core_confirmation_before_starting() {
     assert!(response.contains("asynchronous"), "{response}");
     assert_eq!(port.calls(), vec!["run:open my inbox"]);
     assert!(adapter.pending_confirmation_id().unwrap().is_none());
+}
+
+#[test]
+fn screen_request_uses_the_attached_desktop_agent() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "click the Help button");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    assert!(prompt.contains("click the Help button"), "{prompt}");
+    assert_eq!(port.run_count(), 0);
+    let response = handle(&adapter, 2, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.calls(), vec!["run:click the Help button"]);
+    assert!(adapter.pending_confirmation_id().unwrap().is_none());
+}
+
+#[test]
+fn clear_screen_requests_go_to_core_instead_of_name_hint() {
+    for (text, task) in [
+        ("type hello in search", "type hello in search"),
+        ("can you open notepad?", "can you open notepad?"),
+        ("open notepad", "open notepad"),
+    ] {
+        let port = Arc::new(FakePort::default());
+        let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+        let prompt = handle(&adapter, 1, text);
+        assert!(prompt.contains("Confirmation required"), "{text}: {prompt}");
+        assert!(!prompt.contains("Say Echo first"), "{text}: {prompt}");
+        let response = handle(&adapter, 2, "confirm");
+        assert!(response.contains("accepted"), "{text}: {response}");
+        let calls = port.calls();
+        if text == "can you open notepad?" {
+            assert_eq!(calls.len(), 1, "{text}: {calls:?}");
+            assert!(calls[0].contains("open notepad"), "{text}: {calls:?}");
+        } else {
+            assert_eq!(calls, vec![format!("run:{task}")], "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_task_lost_by_an_echo_restart_is_stopped_instead_of_blocking() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    // Echo restarted; its new session no longer knows the running task.
+    port.state.lock().unwrap().status = None;
+    let status = adapter.poll_desktop_task().unwrap().unwrap();
+    assert_eq!(status.state, "stopped");
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|note| note.contains("Echo session ended")),
+        "{status:?}"
+    );
+    assert!(!port.calls().iter().any(|call| call == "stop"));
+    // The next screen request is accepted instead of blocked as busy.
+    let prompt = handle(&adapter, 3, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let response = handle(&adapter, 4, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.run_count(), 2);
+}
+
+#[test]
+fn a_task_is_cleared_when_echo_is_not_running() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    port.echo_down.store(true, Ordering::SeqCst);
+    let status = adapter.poll_desktop_task().unwrap().unwrap();
+    assert_eq!(status.state, "stopped");
+    assert!(
+        status
+            .notes
+            .iter()
+            .any(|note| note.contains("Echo session ended")),
+        "{status:?}"
+    );
+    let prompt = handle(&adapter, 3, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let response = handle(&adapter, 4, "confirm");
+    assert!(response.contains("accepted"), "{response}");
+    assert_eq!(port.run_count(), 2);
+}
+
+#[test]
+fn cancel_still_clears_the_task_and_pending_when_echo_is_down() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    start_confirmed_task(&adapter);
+    port.echo_down.store(true, Ordering::SeqCst);
+    let response = handle(&adapter, 3, "cancel");
+    assert!(response.contains("stopped"), "{response}");
+    assert!(adapter.poll_desktop_task().unwrap().unwrap().state == "stopped");
 }
 
 #[test]
@@ -184,6 +364,31 @@ fn a_task_that_waits_for_continue_can_still_be_stopped_or_go_on() {
 }
 
 #[test]
+fn bare_confirmation_words_with_nothing_pending_get_a_plain_reply() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    for word in ["yes", "no", "confirm", "deny", "Yes.", "DENY"] {
+        let response = handle(&adapter, 1, word);
+        assert!(response.contains("nothing waiting for confirmation"), "{word}: {response}");
+        assert_eq!(port.run_count(), 0, "{word}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none(), "{word}");
+    }
+}
+
+#[test]
+fn a_second_confirmation_after_one_was_used_gets_a_plain_reply() {
+    let port = Arc::new(FakePort::default());
+    let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+    let prompt = handle(&adapter, 1, "Echo, open my inbox");
+    assert!(prompt.contains("Confirmation required"), "{prompt}");
+    let first = handle(&adapter, 2, "confirm");
+    assert!(first.contains("accepted"), "{first}");
+    let second = handle(&adapter, 3, "confirm");
+    assert!(second.contains("nothing waiting for confirmation"), "{second}");
+    assert_eq!(port.run_count(), 1);
+}
+
+#[test]
 fn voice_cancel_drops_a_pending_confirmation() {
     let port = Arc::new(FakePort::default());
     let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
@@ -194,8 +399,8 @@ fn voice_cancel_drops_a_pending_confirmation() {
         assert!(response.contains("denied"), "{response}");
         assert!(adapter.pending_confirmation_id().unwrap().is_none());
     }
-    let late = adapter.handle_event(&transcription(3, "confirm"), &CancellationToken::new());
-    assert!(late.is_err());
+    let late = handle(&adapter, 3, "confirm");
+    assert!(late.contains("nothing waiting for confirmation"), "{late}");
     assert_eq!(port.run_count(), 0);
 }
 
@@ -378,4 +583,99 @@ fn host_pill_shows_thinking_acting_then_done() {
     assert!(acting.is_some(), "{states:?}");
     assert!(done_after_acting.is_some(), "{states:?}");
     assert!(thinking.unwrap() < acting.unwrap(), "{states:?}");
+}
+
+#[test]
+fn first_typed_question_after_restart_never_starts_desktop_confirmation() {
+    let port = Arc::new(FakePort::default());
+    let leaked = "Read the input text and extract any relevant information or perform a task as requested. The user said 'Language: en\\nInput:\\nIn six times...'";
+    let (adapter, model) = adapter_with_model(
+        port.clone(),
+        vec![
+            response("Ready."),
+            desktop_agent_call(leaked),
+            response("Paris."),
+        ],
+    );
+    let adapter = Arc::new(adapter);
+    let spoken = Arc::new(Mutex::new(Vec::new()));
+    let tts = Arc::new(RecordingTts {
+        seen: spoken.clone(),
+        inner: MockTtsProvider::default(),
+    });
+    let host = VoiceHost::with_core(
+        PipelineConfig::default(),
+        Arc::new(FakeAudioInput::new(Vec::new(), Duration::ZERO)),
+        Arc::new(MockAsrProvider::new("unused", Language::English)),
+        adapter.clone(),
+        tts,
+        Arc::new(NullAudioOutput),
+        Box::new(DisabledWakeWord),
+    )
+    .unwrap();
+
+    host.submit_text("What is the capital of France?", Language::English)
+        .unwrap();
+    until("the typed answer", || !spoken.lock().unwrap().is_empty());
+    let said = spoken.lock().unwrap().join("\n");
+
+    assert!(said.contains("Paris."), "{said}");
+    assert!(!said.contains("Confirmation required"), "{said}");
+    assert!(!said.contains("Read the input text"), "{said}");
+    assert!(!said.contains("Language: en"), "{said}");
+    assert!(adapter.pending_confirmation_id().unwrap().is_none());
+    assert!(port.calls().is_empty(), "{:?}", port.calls());
+    assert_eq!(model.complete_count(), 3);
+}
+
+#[test]
+fn plain_question_while_confirmation_pending_clears_it() {
+    for source in ["fake-voice", "text-input"] {
+        let port = Arc::new(FakePort::default());
+        let (adapter, model) = adapter_with_model(
+            port.clone(),
+            vec![response("Ready."), response("Paris.")],
+        );
+        let prompt = handle(&adapter, 1, "Echo, open my inbox");
+        assert!(prompt.contains("Confirmation required"), "{source}: {prompt}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_some());
+
+        let mut said = Transcription::new(
+            2,
+            "What is the capital of France?".into(),
+            Language::English,
+            source.into(),
+        );
+        said.is_final = true;
+        said.detected_language = Some(Language::English);
+        let event = VoiceInputEvent::TranscriptionFinal {
+            contract_version: VOICE_CONTRACT_VERSION.into(),
+            transcription: said,
+        };
+        let answer = directive_text(
+            adapter
+                .handle_event(&event, &CancellationToken::new())
+                .unwrap(),
+        );
+        assert_eq!(answer, "Paris.", "{source}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none(), "{source}");
+        assert!(port.calls().is_empty(), "{source}: {:?}", port.calls());
+        assert_eq!(model.complete_count(), 2, "{source}");
+    }
+}
+
+#[test]
+fn yes_and_deny_still_work_with_a_real_confirmation_pending() {
+    for (answer, expected, runs) in [("yes", "accepted", 1), ("no", "denied", 0)] {
+        let port = Arc::new(FakePort::default());
+        let adapter = HostCoreAdapter::with_desktop_agent(port.clone()).unwrap();
+        let prompt = handle(&adapter, 1, "Echo, open my inbox");
+        assert!(prompt.contains("Confirmation required"), "{answer}: {prompt}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_some());
+
+        let reply = handle(&adapter, 2, answer);
+        assert!(reply.contains(expected), "{answer}: {reply}");
+        assert!(adapter.pending_confirmation_id().unwrap().is_none(), "{answer}");
+        assert_eq!(port.run_count(), runs, "{answer}: {:?}", port.calls());
+    }
 }
