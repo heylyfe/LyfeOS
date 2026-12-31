@@ -33,7 +33,7 @@ public static class Icons {
             // The copy has the transparency, but says that it has none.
             var data = flat.LockBits(new Rectangle(0, 0, flat.Width, flat.Height), ImageLockMode.ReadOnly, flat.PixelFormat);
             using (var icon = new Bitmap(data.Width, data.Height, data.Stride, PixelFormat.Format32bppPArgb, data.Scan0)) {
-                if (data.Stride > 0) icon.Save(file, ImageFormat.Png);
+                icon.Save(file, ImageFormat.Png);
             }
             flat.UnlockBits(data);
         }
