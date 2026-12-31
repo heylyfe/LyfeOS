@@ -173,11 +173,7 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 
 ## What is new, and how to test it
 
-<<<<<<< HEAD
-**JARVIS and Echo, 31 December 2026.** Echo is the part that uses the mouse and keyboard for you. Everything below is new in the code. **None of it has been tried on a real home PC, a real microphone or a real graphics card.**
-=======
 **JARVIS and Echo, 29 to 31 December 2026.** Echo is the part that uses the mouse and keyboard for you. Everything below is new in the code. **None of it has been tried on a real home PC, a real microphone or a real graphics card.**
->>>>>>> 78a2ac6bce0e99b27ee534e9301801f27504ca7e
 
 | New | What it does |
 |---|---|
