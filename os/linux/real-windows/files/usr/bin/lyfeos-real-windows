@@ -167,7 +167,7 @@ connect() {
 }
 
 setup() {
-    local iso='' answer bar text="Downloading Windows from Microsoft" start=$SECONDS
+    local again=0 iso='' answer bar text="Downloading Windows from Microsoft" start=$SECONDS
     if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
         ask --error "<p><b>This PC can't run a second Windows yet.</b></p><p>Its processor needs a setting for that, which is off or missing. Restart, open the BIOS (often Delete or F2) and turn on <b>SVM Mode</b> (AMD) or <b>Virtualization Technology</b> (Intel). Then open Real Windows again.</p>"
         return 1
@@ -206,7 +206,9 @@ setup() {
     power_on "$@" 9>&- || { ask --error "Windows can't start. The reason is in: journalctl --user -u $unit"; return 1; }
     read -ra bar < <(ask --progressbar "$text" 0)
     qdbus-qt6 "${bar[@]}" showCancelButton true > /dev/null 2>&1
-    while systemctl --user -q is-active $unit; do
+    # Microsoft's installer gave up once in a dozen tries, right at its start. So it gets a second one.
+    while systemctl --user -q is-active $unit ||
+        { [ ! -e "$root/disk/windows.boot" ] && ((again++ < 1)) && power_on "$@" 9>&-; }; do
         if [ "$(qdbus-qt6 "${bar[@]}" wasCancelled 2> /dev/null)" = true ]; then
             qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
             forget
