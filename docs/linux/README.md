@@ -57,7 +57,7 @@ Open **Real Windows** in the menu. It installs Windows 11 in a hidden virtual PC
 
 | | |
 |---|---|
-| Drive | 50 GB free to install |
+| Drive | 40 GB free to install. It takes about 20 GB afterwards, plus your programs |
 | Memory | A third of it, 4 to 8 GB (5 GB on a PC with 16), only while it is on. It turns off five minutes after you close the last program |
 | Licence | **You need your own.** Open its desktop from **Real Windows** and enter the key in Settings, System, Activation. A licence that came with a PC often may not move to a virtual one |
 | Files | It sees Desktop, Documents, Downloads, Music, Pictures and Videos, and can change them. Not the rest of your home folder |

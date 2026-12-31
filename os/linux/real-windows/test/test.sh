@@ -34,25 +34,16 @@ code=$?
 echo "== $(date +%T) ended with $code" >> ~/rdp.log
 exit $code
 S
-# The same virtual PC, with a socket to take pictures of its screen.
-cat > "$work/bin/podman" <<'S'
-#!/usr/bin/bash
-[[ $* != *--device* ]] || set -- run -e MONITOR=unix:/storage/monitor,server=on,wait=off "${@:2}"
-exec /usr/bin/podman "$@"
-S
 chmod +x "$work/bin/"*
 podman build -q -t freerdp - <<< $'FROM fedora:44\nRUN dnf5 -y --setopt=install_weak_deps=False install freerdp' || exit
 
 Xvfb $DISPLAY -screen 0 1600x1000x24 > /dev/null 2>&1 &
 sleep 2
-xsetroot -solid '#31456a'
 xfwm4 --compositor=off > /dev/null 2>&1 &
+sleep 3
+xsetroot -solid '#31456a'
 
 picture() { import -window root "$out/$1.png"; }
-machine_picture() {
-    echo "screendump /storage/screen.ppm" | socat - "UNIX-CONNECT:$root/disk/monitor" > /dev/null 2>&1
-    sleep 1; convert "$root/disk/screen.ppm" "$out/$1.png" 2> /dev/null
-}
 windows() { xdotool search --onlyvisible --name "$1" 2> /dev/null; }
 # until_ok SECONDS command...
 until_ok() {
@@ -71,7 +62,7 @@ setup=$!
 for i in {1..80}; do
     kill -0 $setup 2> /dev/null || break
     sleep 60
-    ((i % 2)) || { machine_picture "1-setup-$i"; cat ~/progress; }
+    ((i % 5)) || cat ~/progress
     journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log" 2>&1
 done
 kill $setup 2> /dev/null && picture 1-setup-stuck
@@ -92,6 +83,7 @@ xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Ret
 xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return
 check "it is in the menu" 60 entry Teacup
 cp ~/rdp.log ~/said "$out/"
+cat "$root/shared/menu" "$root/shared/problem"
 entry Teacup > /dev/null || exit 1
 cat "$(entry Teacup)"; ls -l "$root/shared/icons"; cp "$root"/shared/icons/*.png "$out/" 2> /dev/null
 
@@ -139,6 +131,6 @@ du -sh "$root/disk"
 
 echo "== Removing it"
 lyfeos-real-windows remove
-[ ! -e "$root" ] && ! entry Teacup && ! /usr/bin/podman images | grep dockur && echo "ok    nothing is left" || { echo "WRONG something is left"; failed=1; }
+[ ! -e "$root" ] && ! entry Teacup && ! podman images | grep dockur && echo "ok    nothing is left" || { echo "WRONG something is left"; failed=1; }
 cp ~/rdp.log ~/said "$out/"
 exit $failed

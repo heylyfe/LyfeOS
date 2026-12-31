@@ -5,6 +5,7 @@
 #   files\FILE    the installer or program to open
 #   menu          a line with ID, tab, name for each program, then "end"
 #   icons\ID.png
+#   problem       the last thing that went wrong here
 $ErrorActionPreference = 'Stop'
 $mutex = New-Object Threading.Mutex($false, 'LyfeOS')
 if (-not $mutex.WaitOne(0)) { exit }
@@ -24,9 +25,9 @@ public static class Icons {
     [DllImport("shell32", CharSet = CharSet.Unicode, PreserveSig = false)]
     static extern void SHCreateItemFromParsingName(string name, IntPtr context, [MarshalAs(UnmanagedType.LPStruct)] Guid id, out IFactory item);
     [DllImport("gdi32")] static extern bool DeleteObject(IntPtr handle);
-    public static void Save(string app, string file) {
+    public static void Save(string path, string file) {
         IFactory item; IntPtr handle;
-        SHCreateItemFromParsingName("shell:AppsFolder\\" + app, IntPtr.Zero, typeof(IFactory).GUID, out item);
+        SHCreateItemFromParsingName(path, IntPtr.Zero, typeof(IFactory).GUID, out item);
         item.GetImage(128L << 32 | 128L, 4, out handle);
         using (var flat = Image.FromHbitmap(handle)) {
             // The copy has the transparency, but says that it has none.
@@ -43,17 +44,26 @@ public static class Icons {
 
 function Update-Menu {
     $script:apps = @{}
-    $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder')
-    $md5 = [Security.Cryptography.MD5]::Create()
-    foreach ($item in $folder.Items()) {
-        $id = [BitConverter]::ToString($md5.ComputeHash($utf8.GetBytes($item.Path))).Replace('-', '').Substring(0, 12).ToLower()
-        $script:apps[$id] = $item
+    $found = @()
+    foreach ($folder in 'CommonPrograms', 'Programs', 'CommonDesktopDirectory', 'Desktop') {
+        $found += Get-ChildItem ([Environment]::GetFolderPath($folder)) -Recurse -Filter *.lnk |
+            ForEach-Object { @{ Path = $_.FullName; Name = $_.BaseName } }
     }
-    # What came with Windows is in its own Start menu. It still changes Microsoft's
-    # apps after the installation, so those are left out by their maker's number.
+    # Programs from the Store have no shortcut. Microsoft's own are left out by their
+    # maker's number: Windows keeps adding and changing those.
+    $found += (New-Object -ComObject Shell.Application).NameSpace('shell:AppsFolder').Items() |
+        Where-Object { $_.Path -like '*!*' -and $_.Path -notlike '*_8wekyb3d8bbwe!*' } |
+        ForEach-Object { @{ Path = "shell:AppsFolder\$($_.Path)"; Name = $_.Name } }
+    $md5 = [Security.Cryptography.MD5]::Create()
+    # Many programs are in the Start menu and on the desktop. The first one counts.
+    foreach ($app in $found | Group-Object { $_.Name } | ForEach-Object { $_.Group[0] }) {
+        $id = [BitConverter]::ToString($md5.ComputeHash($utf8.GetBytes($app.Path))).Replace('-', '').Substring(0, 12).ToLower()
+        $script:apps[$id] = $app
+    }
+    # What came with Windows stays in its own Start menu.
     if (-not (Test-Path $known)) { [IO.File]::WriteAllLines($known, [string[]]$script:apps.Keys) }
     $old = [IO.File]::ReadAllLines($known)
-    $new = @($script:apps.Keys | Where-Object { $old -notcontains $_ -and $script:apps[$_].Path -notlike '*_8wekyb3d8bbwe!*' } | Sort-Object)
+    $new = @($script:apps.Keys | Where-Object { $old -notcontains $_ } | Sort-Object)
     $text = (@($new | ForEach-Object { "$_`t$($script:apps[$_].Name)" }) + 'end') -join "`n"
     if ($text -ceq $script:last) { return }
     New-Item -ItemType Directory -Force "$share\icons" | Out-Null
@@ -73,7 +83,7 @@ while ($true) {
             try {
                 if ($what -eq 'start') {
                     if (-not $apps.ContainsKey($name)) { Update-Menu }
-                    Start-Process "shell:AppsFolder\$($apps[$name].Path)"
+                    Start-Process $apps[$name].Path
                 } elseif ($what -eq 'open') {
                     # Windows distrusts programs in a network folder, so it gets a copy.
                     $file = "$env:USERPROFILE\Downloads\$name"
@@ -93,6 +103,9 @@ while ($true) {
             Update-Menu
             $next = (Get-Date).AddSeconds(5)
         }
-    } catch { }    # LyfeOS is not connected right now.
+    } catch {
+        # Most often LyfeOS is not connected right now, and then this fails too.
+        try { [IO.File]::WriteAllText("$share\problem", "$(Get-Date) $_ $($_.ScriptStackTrace)") } catch { }
+    }
     Start-Sleep -Milliseconds 300
 }

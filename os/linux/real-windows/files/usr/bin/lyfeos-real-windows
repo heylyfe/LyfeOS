@@ -170,12 +170,12 @@ setup() {
         return 1
     fi
     mkdir -p "$root" && chmod 700 "$root"
-    if (($(df --output=avail -k "$root" | tail -n 1) < 50 * 1024 * 1024)); then
-        ask --error "Real Windows needs 50 GB of free space on this drive."
+    if (($(df --output=avail -k "$root" | tail -n 1) < 40 * 1024 * 1024)); then
+        ask --error "Real Windows needs 40 GB of free space on this drive."
         rmdir "$root" 2> /dev/null
         return 1
     fi
-    ask --warningyesnocancel "<p><b>Add a real Windows 11 to LyfeOS?</b></p><p>It is for programs that don't open any other way. They get normal windows on this desktop. Games with anti-cheat and heavy 3D won't work, because it can't use the graphics card.</p><p><b>It takes</b> about 30 GB of the drive, and a third of the memory while it is open. The first time takes about an hour, and you can keep using the PC.</p><p><b>You need your own Windows licence.</b> LyfeOS brings none. By going on you accept Microsoft's licence terms for Windows.</p><p>Programs in it can read and change your Desktop, Documents, Downloads, Music, Pictures and Videos.</p>" \
+    ask --warningyesnocancel "<p><b>Add a real Windows 11 to LyfeOS?</b></p><p>It is for programs that don't open any other way. They get normal windows on this desktop. Games with anti-cheat and heavy 3D won't work, because it can't use the graphics card.</p><p><b>It takes</b> about 20 GB of the drive, plus your programs, and a third of the memory while it is open. It downloads 8 GB first, and you can keep using the PC.</p><p><b>You need your own Windows licence.</b> LyfeOS brings none. By going on you accept Microsoft's licence terms for Windows.</p><p>Programs in it can read and change your Desktop, Documents, Downloads, Music, Pictures and Videos.</p>" \
         --yes-label "Download from Microsoft" --no-label "Use my own ISO file" --cancel-label "Not now"
     answer=$?
     case $answer in
