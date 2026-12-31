@@ -81,6 +81,7 @@ android_test() {
   if [ $shell != plasmashell ]; then
     echo TEST-ANDROID-CLOSE
     android_until 60 "Closing the window does not stop Android" gone android_up
+    sleep 3; grep waydroid/rootfs /proc/mounts | cut -c1-120; stat /var/lib/waydroid/rootfs/vendor/waydroid.prop; umount /var/lib/waydroid/rootfs/vendor/waydroid.prop; dmesg | tail -n 5 # DIAG
     # Starts again from a menu entry, like any app.
     as_person gio launch $person/.local/share/applications/waydroid.org.fdroid.fdroid.desktop
     android_until 180 "F-Droid did not start from the menu" android_app org.fdroid.fdroid

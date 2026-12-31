@@ -2,16 +2,24 @@
 # The parts of lyfeos-android that need an administrator. See its polkit file for
 # who may do what.
 #   setup                 downloads Android. Stops when its input closes
-#   windows true|false    a window for each app, or one for all, from the next start
+#   windows true|false    a window for each app, or one for all. Before each start, with Android off
 #   remove                deletes Android, and the apps' data of the person asking
 set -euo pipefail
 export PATH=/usr/bin:/usr/sbin PYTHONUNBUFFERED=1 LC_ALL=C.UTF-8
 place=/var/lib/waydroid
 cd /
 
-clear() {
+# Android and its drives, off. Waydroid itself can fail to take off a file it put
+# over another, and then refuses to start until the PC restarts.
+off() {
     systemctl stop waydroid-container
-    lxc-stop -P $place/lxc -n waydroid -k 2> /dev/null || true
+    [ ! -d $place/lxc ] || lxc-stop -P $place/lxc -n waydroid -k 2> /dev/null || true
+    # -l takes off what is inside too.
+    while mountpoint -q $place/rootfs; do umount -l $place/rootfs; done
+}
+
+clear() {
+    off
     # From the inside out. With something still mounted, deleting could reach it.
     findmnt -rno TARGET | grep "^$place/" | sort -r | xargs -r -n 1 umount || true
     if findmnt -rno TARGET | grep -q "^$place"; then return 1; fi
@@ -45,6 +53,7 @@ setup)
     restorecon -R $place ;;
 windows)
     [[ ${2:-} =~ ^(true|false)$ ]]
+    off
     sed -i '/^persist\.waydroid\.multi_windows=/d' $place/waydroid_base.prop
     echo "persist.waydroid.multi_windows=$2" >> $place/waydroid_base.prop ;;
 remove)
