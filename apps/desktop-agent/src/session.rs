@@ -1,12 +1,13 @@
 use crate::guide::{self, Guide, Kind};
 use crate::outgoing::Outgoing;
 use crate::phrases::{correction, CHANGED};
+use crate::planner::DEFAULT_MAX_ACTIONS;
 use crate::risk::LineGate;
 use crate::settings::EchoSettings;
 use crate::speed::{FinishedTask, LocalState, RecordedStep};
 use crate::takeover::{StartWatch, Watch};
 use crate::talk::DONE;
-use crate::uia::{ElementExpectation, ScreenFingerprint, UiaCache};
+use crate::uia::{normalize, ElementExpectation, ScreenFingerprint, UiaCache};
 use crate::vision::{NamedClickResolver, VisionResolver};
 use crate::waits::{self, Waits};
 use crate::{
@@ -23,7 +24,9 @@ use freefall_lines::{parse_line, Command, LineParser, Parsed};
 use jarvis_pill::{EchoButton, EchoEvent, EchoMode, SendCard};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,10 +48,17 @@ const MAX_TASK_TIME: Duration = Duration::from_secs(10 * 60);
 const REST: Duration = Duration::from_secs(1);
 /// The same lines this many times in a row, with nothing changing on screen.
 const MAX_REPEATS: usize = 3;
+/// Looks in a row that show nothing new after an action stop the task.
+const NO_PROGRESS_LIMIT: usize = 3;
+/// The same key or click in a row: a list, a "Next" button, a volume button.
+const MAX_SAME: usize = 12;
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const PLANNER_RECLAIM_TIMEOUT: Duration = Duration::from_millis(100);
+/// Why a task waits during the panic stop.
+const FROZEN_WHY: &str = "actions frozen";
+const STOPPED: &str = "Echo stopped. Actions frozen. Press Resume to go on.";
 /// How long a plan waits for the person to let go of the talk key.
 const EARLY: Duration = Duration::from_secs(10);
 /// How long a task whose first step already ran waits for the rest.
@@ -81,6 +91,12 @@ enum Ask {
     Stop,
     /// The person pressed Continue after taking the mouse.
     GoOn,
+    /// Stop every mouse and keyboard action at once.
+    Freeze,
+    /// Go on again after a freeze.
+    Resume,
+    /// Take back the last action of the job with this id.
+    UndoJob { id: u64 },
     /// They pressed a button on the card that shows a message.
     Send {
         card: u64,
@@ -181,7 +197,11 @@ impl SessionHandle {
     pub fn press(&self, button: EchoButton) {
         let ask = match button {
             EchoButton::GoOn => Ask::GoOn,
+            EchoButton::Freeze => Ask::Freeze,
+            EchoButton::Resume => Ask::Resume,
             EchoButton::Send { card, yes } => Ask::Send { card, yes },
+            EchoButton::UndoJob { id } => Ask::UndoJob { id },
+            EchoButton::Close => return,
         };
         let sender = self.inner.lock().ok().and_then(|hub| hub.sender.clone());
         if let Some(sender) = sender {
@@ -225,6 +245,21 @@ impl SessionHandle {
 
     pub fn stop(&self) -> Result<Value, String> {
         self.ask("", crate::Mode::Guide, Ask::Stop)
+    }
+
+    /// Freezes every mouse and keyboard action Echo is doing.
+    pub fn freeze(&self) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::Freeze)
+    }
+
+    /// Lets Echo go on after a freeze.
+    pub fn resume(&self) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::Resume)
+    }
+
+    /// Takes back the last action of a finished job.
+    pub fn undo_job(&self, id: u64) -> Result<Value, String> {
+        self.ask("", crate::Mode::Guide, Ask::UndoJob { id })
     }
 
     pub fn task_status(&self, id: u64) -> Option<Value> {
@@ -354,6 +389,7 @@ fn serve_connection(
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
 ) -> Result<(), String> {
+    let max_actions = config.max_actions;
     let planner = config.build()?;
     let vision = crate::vision::build(&config)?;
     let recipient = Some(config.recipient());
@@ -364,7 +400,10 @@ fn serve_connection(
         settings,
         owner_token,
         handle,
-        recipient,
+        Setup {
+            max_actions,
+            recipient,
+        },
     )
 }
 
@@ -374,7 +413,15 @@ pub fn serve_one(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
 ) -> Result<(), String> {
-    serve_one_inner(stream, planner, None, settings, owner_token, None, None)
+    serve_one_inner(
+        stream,
+        planner,
+        None,
+        settings,
+        owner_token,
+        None,
+        Setup::default(),
+    )
 }
 
 pub fn serve_one_with_handle(
@@ -391,8 +438,22 @@ pub fn serve_one_with_handle(
         settings,
         owner_token,
         Some(handle),
-        None,
+        Setup::default(),
     )
+}
+
+struct Setup {
+    max_actions: usize,
+    recipient: Option<String>,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            max_actions: DEFAULT_MAX_ACTIONS,
+            recipient: None,
+        }
+    }
 }
 
 fn serve_one_inner(
@@ -402,7 +463,7 @@ fn serve_one_inner(
     settings: EchoSettings,
     owner_token: Option<OwnerToken>,
     handle: Option<SessionHandle>,
-    recipient: Option<String>,
+    setup: Setup,
 ) -> Result<(), String> {
     let transport = ServerTransport::accept(stream)?;
     let mut session = match handle {
@@ -416,8 +477,8 @@ fn serve_one_inner(
         ),
         None => Session::with_vision(transport, planner, vision, settings, owner_token),
     };
-    session.recipient = recipient;
-    session.run()
+    session.recipient = setup.recipient;
+    session.with_max_actions(setup.max_actions).run()
 }
 
 pub struct Session<T: Transport> {
@@ -431,6 +492,8 @@ pub struct Session<T: Transport> {
     planner_stream: Option<PlannerStream>,
     early: Option<Early>,
     settings: EchoSettings,
+    /// Maximum screen actions in one task.
+    max_actions: usize,
     /// How to listen for the person's mouse during a Drive task.
     start_watch: StartWatch,
     owner_token: Option<OwnerToken>,
@@ -453,6 +516,8 @@ pub struct Session<T: Transport> {
     front: Option<String>,
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
+    /// Every mouse and keyboard action is stopped until the person resumes.
+    frozen: bool,
     control: Option<ControlChannel>,
 }
 
@@ -475,6 +540,7 @@ struct Early {
 
 /// A request that ended.
 struct Past {
+    id: u64,
     /// Empty when it cannot be changed: a macro, or from another program.
     text: String,
     done: Vec<Command>,
@@ -685,6 +751,10 @@ struct Task {
     /// What runs now, and what ran, to undo it.
     running: Option<Command>,
     done: Vec<Command>,
+    /// A command cut off by a stop or a takeover still waits for its result:
+    /// a click may already have landed. A late success is kept for undo; it
+    /// never runs more lines.
+    cut_off: Option<(String, Command)>,
     title: String,
     turn: usize,
     queue: VecDeque<PlannedLine>,
@@ -693,6 +763,8 @@ struct Task {
     waiting_frame: bool,
     planning_frame: Option<u32>,
     started: Instant,
+    /// When the whole job began; Continue does not reset it.
+    job_started: Instant,
     /// When to look at the screen even if it did not come to rest.
     look_by: Instant,
     /// The model said `wait`: look as soon as something changes.
@@ -711,9 +783,129 @@ struct Task {
     needs_input: bool,
     records: Vec<RecordedStep>,
     macroable: bool,
+    /// Actions sent in this task, for detecting loops.
+    actions: Vec<SentAction>,
+    /// A blocked action waiting to see whether another candidate runs.
+    guard_stop: Option<GuardStop>,
+    /// Screen or focused window before the pending action(s).
+    progress_before: Option<ProgressMark>,
+    progress_actions: usize,
+    progress_tried: Vec<String>,
+    progress_meta_changed: bool,
+    still_turns: usize,
+    end_reason: Option<&'static str>,
+}
+
+#[derive(Clone)]
+struct SentAction {
+    key: String,
+    label: String,
+}
+
+#[derive(Clone, Debug)]
+enum GuardStop {
+    Repeated { action: String },
+    SlowLoop { action: String, previous: String },
+    MaxActions,
+}
+
+impl GuardStop {
+    fn end_reason(&self) -> &'static str {
+        match self {
+            Self::Repeated { .. } => "repeated_action",
+            Self::SlowLoop { .. } => "slow_loop",
+            Self::MaxActions => "max_actions",
+        }
+    }
+
+    fn message(&self, max_actions: usize) -> String {
+        match self {
+            Self::Repeated { action } => format!(
+                "I could not find a working way to do that. I was about to {action} again, so I stopped."
+            ),
+            Self::SlowLoop { action, previous } => format!(
+                "I could not find a working way to do that. I kept switching between {previous} and {action}, so I stopped."
+            ),
+            Self::MaxActions => {
+                let action = if max_actions == 1 { "action" } else { "actions" };
+                format!(
+                    "I reached the limit of {max_actions} {action} for one task, so I stopped. I could not find a working way to do that."
+                )
+            }
+        }
+    }
+}
+
+/// What the screen and the focused window show, without a frame counter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProgressMark {
+    window: Option<String>,
+    display: Option<u32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    jpeg: Option<u64>,
+    elements: Option<u64>,
+}
+
+impl ProgressMark {
+    fn capture(context: &PlanContext) -> Self {
+        let hash_bytes = |bytes: &[u8]| {
+            let mut hasher = DefaultHasher::new();
+            bytes.len().hash(&mut hasher);
+            bytes.hash(&mut hasher);
+            hasher.finish()
+        };
+        let jpeg = context.frame_jpeg.as_deref().map(hash_bytes);
+        let elements = context.elements.as_ref().map(|table| {
+            let mut hasher = DefaultHasher::new();
+            table.width.hash(&mut hasher);
+            table.height.hash(&mut hasher);
+            table.truncated.hash(&mut hasher);
+            table.elements.len().hash(&mut hasher);
+            for (number, element) in &table.elements {
+                number.hash(&mut hasher);
+                Value::Object(element.clone()).to_string().hash(&mut hasher);
+            }
+            hasher.finish()
+        });
+        Self {
+            window: context.frame_window.clone(),
+            display: context.frame_display,
+            width: context.frame_width,
+            height: context.frame_height,
+            jpeg,
+            elements,
+        }
+    }
 }
 
 impl Task {
+    /// The task stops right away while one command is in flight. Typing may
+    /// stand half done and is kept for undo at once. Any other command waits
+    /// for its result: a click can land after the stop. `cut_off` remembers it
+    /// so a late success is recorded for undo, and the queue is cleared so
+    /// nothing else runs.
+    fn cut_off_in_flight(&mut self, note: &str) {
+        let awaiting = self.awaiting.take();
+        if let Some(cut) = self.running.take() {
+            if cut.verb.ends_with("type") {
+                self.done.push(cut);
+            } else if let Some(id) = &awaiting {
+                self.cut_off = Some((id.clone(), cut));
+            }
+        }
+        if awaiting.is_some() {
+            self.history.push(note.to_string());
+        }
+    }
+
+    /// Half a macro cannot be picked up: its next step may not fit the screen.
+    fn cannot_go_on(&self) -> bool {
+        crate::speed::macro_request(&self.text).is_some()
+            || self.fixed.is_some()
+            || self.ahead.is_some()
+    }
+
     /// A step is on the screen and the person has not done it yet.
     fn points(&self) -> bool {
         self.guide
@@ -829,6 +1021,12 @@ impl<T: Transport> Session<T> {
         self
     }
 
+    /// Cap the screen actions sent for one task (default 40).
+    pub fn with_max_actions(mut self, max_actions: usize) -> Self {
+        self.max_actions = max_actions.max(1);
+        self
+    }
+
     fn with_handle_and_vision(
         transport: T,
         planner: Box<dyn Planner>,
@@ -876,6 +1074,7 @@ impl<T: Transport> Session<T> {
             planner_stream: None,
             early: None,
             settings,
+            max_actions: DEFAULT_MAX_ACTIONS,
             start_watch: Box::new(Watch::start),
             owner_token,
             recipient: None,
@@ -893,6 +1092,7 @@ impl<T: Transport> Session<T> {
             gate: LineGate::default(),
             front: None,
             past: Vec::new(),
+            frozen: false,
             control,
         }
     }
@@ -1119,11 +1319,60 @@ impl<T: Transport> Session<T> {
         })
     }
 
+    /// Takes back only the last action of a finished job. Where that action
+    /// cannot be taken back, it says so and touches nothing.
+    fn undo_job(&mut self, id: u64) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
+        if self.task.is_some() {
+            return Err("cannot undo this one: Echo is still working on a task.".into());
+        }
+        let Some(index) = self.past.iter().rposition(|past| past.id == id) else {
+            return Err("cannot undo this one: the last action is no longer available.".into());
+        };
+        let now_window = self.frame.as_ref().and_then(|frame| frame.window.clone());
+        if let Some(why) = undo_window_error(self.past[index].window.as_ref(), now_window.as_ref()) {
+            return Err(format!("cannot undo this one: {why}"));
+        }
+        let (line, message, position) = match crate::undo::last_action(&self.past[index].done) {
+            crate::undo::LastAction::Undoable { lines, message, position } => {
+                (lines.join("\n"), message, position)
+            }
+            crate::undo::LastAction::Cannot { why } => {
+                return Err(format!("cannot undo this one: {why}."));
+            }
+            crate::undo::LastAction::Nothing => {
+                return Err("cannot undo this one: nothing changed.".into());
+            }
+        };
+        // One action can only be taken back once. Earlier ones stay for another
+        // "undo that" request.
+        if let Some(past) = self.past.get_mut(index) {
+            past.done.remove(position);
+            if past.done.is_empty() {
+                self.past.remove(index);
+            }
+        }
+        let fixed = format!("{line}\ndone {}", freefall_lines::commands::quote("Undone."));
+        self.begin_task_with(
+            "undo that",
+            Extra {
+                fixed: Some(fixed),
+                ..Extra::default()
+            },
+        )
+        .map(|_| json!({ "undo": "sent", "message": message }))
+    }
+
     fn begin_task(&mut self, text: &str) -> Result<Value, String> {
         self.begin_task_with(text, Extra::default())
     }
 
     fn begin_task_with(&mut self, text: &str, extra: Extra) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         let text = text.trim();
         if text.is_empty() || text.len() > 64 * 1024 {
             return Err("task text must be non-empty and at most 64 KiB".into());
@@ -1206,6 +1455,7 @@ impl<T: Transport> Session<T> {
             agent: extra.agent.clone(),
             running: None,
             done: Vec::new(),
+            cut_off: None,
             title,
             turn: 1,
             queue: VecDeque::new(),
@@ -1214,6 +1464,7 @@ impl<T: Transport> Session<T> {
             waiting_frame: false,
             planning_frame: None,
             started: Instant::now(),
+            job_started: Instant::now(),
             look_by: Instant::now(),
             until_change: false,
             rested: false,
@@ -1227,6 +1478,14 @@ impl<T: Transport> Session<T> {
             needs_input: false,
             records: Vec::new(),
             macroable: true,
+            actions: Vec::new(),
+            guard_stop: None,
+            progress_before: None,
+            progress_actions: 0,
+            progress_tried: Vec::new(),
+            progress_meta_changed: false,
+            still_turns: 0,
+            end_reason: None,
         });
         if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
             self.send_task_update("paused", Some("watching the screen".into()))?;
@@ -1272,6 +1531,9 @@ impl<T: Transport> Session<T> {
 
     /// Starts the task once what it waits for shows on the screen.
     fn check_waits(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let context = self.make_context(1, &[]);
         let Some(waits) = self.task.as_mut().and_then(|task| task.waits.as_mut()) else {
             return Ok(());
@@ -1327,17 +1589,16 @@ impl<T: Transport> Session<T> {
             let Some(lines) = crate::undo::lines(&past.done) else {
                 continue;
             };
-            // Ctrl+Z in another window would undo something else, also when
-            // it is unknown which window this is.
-            if past.window.as_deref().map(window_id) != window.as_deref().map(window_id) {
-                let why = match (&past.window, &window) {
-                    (Some(_), Some(_)) => "Another window is in front now.",
-                    _ => "I cannot see which window is in front now.",
-                };
+            // Ctrl+Z in another window would undo something else. When the
+            // window in front is unknown, take no chance with Ctrl+Z.
+            if let Some(why) = undo_window_error(past.window.as_ref(), window.as_ref()) {
                 self.past.push(past);
-                return Some(format!(
-                    "done \"{why} Go back to the one I worked in, then say undo that.\""
-                ));
+                let reason = if why.starts_with("another window") {
+                    "Another window is in front now. Go back to the one I worked in, then say undo that."
+                } else {
+                    "I cannot see which window is in front now. Go back to the one I worked in, then say undo that."
+                };
+                return Some(format!("done {}", freefall_lines::commands::quote(reason)));
             }
             return Some(lines);
         }
@@ -1429,6 +1690,9 @@ impl<T: Transport> Session<T> {
 
     /// Starts planning before the task exists. Null when that is not possible.
     fn prepare(&mut self, text: &str) -> Result<Value, String> {
+        if self.frozen {
+            return Ok(Value::Null);
+        }
         let text = text.trim();
         if let Some(ahead) = self.task.as_mut().and_then(|task| task.ahead.as_mut()) {
             ahead.heard = Instant::now();
@@ -1488,6 +1752,9 @@ impl<T: Transport> Session<T> {
 
     /// Stops for as long as the person talks.
     fn hold(&mut self) -> Result<Value, String> {
+        if self.frozen {
+            return Ok(json!({ "held": true }));
+        }
         // It does nothing yet, so it can go on watching.
         if self
             .task
@@ -1507,6 +1774,9 @@ impl<T: Transport> Session<T> {
 
     /// Puts what the person said behind the request, and goes on with both.
     fn change(&mut self, said: &str) -> Result<Value, String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         let said = said.trim();
         if said.is_empty() {
             if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
@@ -1570,6 +1840,106 @@ impl<T: Transport> Session<T> {
         )
     }
 
+    fn freeze(&mut self) -> Result<Value, String> {
+        if !self.frozen {
+            self.frozen = true;
+            // Resume would do its first steps again.
+            if self.task.as_ref().is_some_and(|task| {
+                task.waits.is_none() && task.guide.is_none() && task.cannot_go_on()
+            }) {
+                self.finish_task("stopped", Some(FROZEN_WHY.into()))?;
+                return Ok(json!({ "frozen": true }));
+            }
+            if let Some(task) = self.task.as_mut() {
+                let already_waiting =
+                    task.paused.is_some() || task.waits.is_some() || task.guide.is_some();
+                if already_waiting {
+                    task.guard_stop = None;
+                    task.progress_before = None;
+                    task.progress_actions = 0;
+                    task.progress_tried.clear();
+                    task.progress_meta_changed = false;
+                    task.still_turns = 0;
+                }
+                if !already_waiting {
+                    // Stop the queue and the plan right where it is. A half
+                    // typed text may stand in the app already, so it can be
+                    // undone; everything after it does not run.
+                    task.cut_off_in_flight(
+                        "The last command was cut off because Echo was stopped.",
+                    );
+                    if !task.queue.is_empty() || task.confirm.is_some() {
+                        task.history.push("The lines after it did not run.".into());
+                    }
+                    task.queue.clear();
+                    task.confirm = None;
+                    task.waiting_frame = false;
+                    task.watch = None;
+                    task.guard_stop = None;
+                    task.progress_before = None;
+                    task.progress_actions = 0;
+                    task.progress_tried.clear();
+                    task.progress_meta_changed = false;
+                    task.still_turns = 0;
+                    task.paused = Some(Pause {
+                        why: FROZEN_WHY,
+                        offer: None,
+                        until: Instant::now() + Duration::from_secs(365 * 24 * 60 * 60),
+                        go_on: false,
+                    });
+                }
+            }
+            if let Some(cancel) = self.planner_cancel.take() {
+                cancel.cancel();
+            }
+            self.planner_stream = None;
+            if self.is_frozen_pause() {
+                self.send_task_update("paused", Some("actions frozen".into()))?;
+            }
+            self.set_label("Paused", Some(STOPPED))?;
+        }
+        self.publish(EchoEvent::Frozen);
+        Ok(json!({ "frozen": true }))
+    }
+
+    fn resume(&mut self) -> Result<Value, String> {
+        if !self.frozen {
+            self.publish(EchoEvent::Resumed);
+            return Ok(json!({ "frozen": false }));
+        }
+        self.frozen = false;
+        self.publish(EchoEvent::Resumed);
+        if self.is_frozen_pause() {
+            if let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) {
+                pause.go_on = true;
+            }
+            self.poll_pause()?;
+            return Ok(self.describe_task());
+        }
+        let waiting = self.task.as_ref().is_some_and(|task| task.waits.is_some());
+        let guiding = self.task.as_ref().is_some_and(|task| task.guide.is_some());
+        if self.task.as_ref().is_some_and(|task| task.paused.is_some()) {
+            self.set_label("Paused", Some("Press Continue to go on"))?;
+            self.publish(EchoEvent::Paused);
+        } else if waiting {
+            self.set_label("Watching the screen", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Watching);
+        } else if guiding {
+            self.set_label("Looking", Some("Esc twice to stop"))?;
+            self.publish(EchoEvent::Pointing);
+        } else if self.session_id.is_some() {
+            self.set_label("Listening", Some("Esc twice to stop"))?;
+        }
+        Ok(self.describe_task())
+    }
+
+    fn is_frozen_pause(&self) -> bool {
+        self.task
+            .as_ref()
+            .and_then(|task| task.paused.as_ref())
+            .is_some_and(|pause| pause.why == FROZEN_WHY)
+    }
+
     fn poll_control(&mut self) -> Result<(), String> {
         let command = match self.control.as_ref() {
             Some(control) => control.receiver.try_recv().ok(),
@@ -1588,13 +1958,38 @@ impl<T: Transport> Session<T> {
                     && self.settings.voice_drive
             }
         };
-        let result = if matches!(command.ask, Ask::GoOn) {
-            self.change("")
+        let result = if matches!(command.ask, Ask::Freeze) {
+            self.freeze()
+        } else if matches!(command.ask, Ask::Resume) {
+            self.resume()
+        } else if matches!(command.ask, Ask::GoOn) {
+            if self.frozen {
+                Err("Echo is stopped: actions are frozen. Resume first.".into())
+            } else {
+                self.change("")
+            }
         } else if let Ask::Send { card, yes } = command.ask {
-            self.answer_send(card, yes).map(|_| Value::Null)
+            if self.frozen {
+                Err("Echo is stopped: actions are frozen. Resume first.".into())
+            } else {
+                self.answer_send(card, yes).map(|_| Value::Null)
+            }
         } else if matches!(command.ask, Ask::Stop) {
+            if std::mem::take(&mut self.frozen) && self.task.is_none() {
+                self.publish(EchoEvent::Resumed);
+                self.set_label("Listening", Some("Esc twice to stop"))?;
+            }
             self.finish_task("stopped", Some("stopped from the control port".into()))
                 .map(|_| json!({ "stopped": true }))
+        } else if let Ask::UndoJob { id } = command.ask {
+            // Nobody reads the reply to a button, so it is said.
+            let undone = self.undo_job(id);
+            if let Err(why) = &undone {
+                self.say(why)?;
+            }
+            undone
+        } else if self.frozen {
+            Err("Echo is stopped: actions are frozen. Resume first.".into())
         } else if let Ask::Agent { name, lines } = command.ask {
             if self.task.is_some() {
                 Err("the person is using Echo now; try again later".into())
@@ -1628,6 +2023,9 @@ impl<T: Transport> Session<T> {
 
     /// Taking the mouse stops the task, also while the model thinks.
     fn poll_mouse(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(task) = &self.task else {
             return Ok(());
         };
@@ -1648,23 +2046,15 @@ impl<T: Transport> Session<T> {
         if task.paused.is_some() || task.waits.is_some() || task.guide.is_some() {
             return Ok(());
         }
-        // Half a macro cannot be picked up: its next step may not fit the screen.
         if !matches!(self.mode, ClientMode::Drive | ClientMode::Background)
-            || crate::speed::macro_request(&task.text).is_some()
-            || task.fixed.is_some()
-            || task.ahead.is_some()
+            || task.cannot_go_on()
         {
             return self.finish_task("stopped", Some(why.into()));
         }
         // Half a text may stand there already.
-        if let Some(cut) = task.running.take().filter(|c| c.verb.ends_with("type")) {
-            task.done.push(cut);
-        }
-        if task.awaiting.take().is_some() {
-            task.history.push(
-                "The last command was cut off, because the person used the PC or talked.".into(),
-            );
-        }
+        task.cut_off_in_flight(
+            "The last command was cut off, because the person used the PC or talked.",
+        );
         if !task.queue.is_empty() || task.confirm.is_some() {
             task.history.push("The lines after it did not run.".into());
         }
@@ -1672,6 +2062,12 @@ impl<T: Transport> Session<T> {
         task.confirm = None;
         task.waiting_frame = false;
         task.watch = None;
+        task.guard_stop = None;
+        task.progress_before = None;
+        task.progress_actions = 0;
+        task.progress_tried.clear();
+        task.progress_meta_changed = false;
+        task.still_turns = 0;
         task.paused = Some(Pause {
             why,
             offer: Some(match why {
@@ -1695,6 +2091,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn poll_pause(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(pause) = self.task.as_mut().and_then(|task| task.paused.as_mut()) else {
             return Ok(());
         };
@@ -1737,6 +2136,12 @@ impl<T: Transport> Session<T> {
         task.watch = watch;
         task.started = Instant::now();
         task.lines.clear();
+        task.guard_stop = None;
+        task.progress_before = None;
+        task.progress_actions = 0;
+        task.progress_tried.clear();
+        task.progress_meta_changed = false;
+        task.still_turns = 0;
         // The hand is still on the mouse after pressing the button.
         task.watch_from = Instant::now() + AFTER_ANSWER;
         task.turn = 1;
@@ -1756,22 +2161,29 @@ impl<T: Transport> Session<T> {
     }
 
     fn begin_planning(&mut self) -> Result<(), String> {
+        let guards = self.guards_actions();
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
         let same = !task.changed && !task.lines.is_empty() && task.lines == task.last_lines;
         task.repeats = if same { task.repeats + 1 } else { 1 };
         task.last_lines = std::mem::take(&mut task.lines);
-        let stuck = if task.repeats >= MAX_REPEATS {
-            Some("I tried the same thing several times and nothing changed.")
-        } else if task.turn > MAX_TURNS || task.started.elapsed() > MAX_TASK_TIME {
-            Some("This takes too long. Tell me the next step and I go on from there.")
+        // Guarded tasks use the action and progress checks; the old repeated-
+        // line stop still covers Guide walkthroughs and fixed macros.
+        let stuck = if !guards && task.repeats >= MAX_REPEATS {
+            Some(("no_change", "I tried the same thing several times and nothing changed."))
+        } else if task.turn > MAX_TURNS {
+            Some(("max_turns", "This takes too long. Tell me the next step and I go on from there."))
+        } else if task.started.elapsed() > MAX_TASK_TIME {
+            Some(("time_limit", "This takes too long. Tell me the next step and I go on from there."))
         } else {
             None
         };
-        if let Some(stuck) = stuck {
-            self.say(stuck)?;
-            return self.finish_needs_input(stuck.into());
+        if let Some((reason, stuck)) = stuck {
+            task.end_reason = Some(reason);
+            let stuck = stuck.to_string();
+            self.say(&stuck)?;
+            return self.finish_needs_input(stuck);
         }
         let (id, text, turn, history, fixed) = {
             let task = self.task.as_ref().unwrap();
@@ -2047,6 +2459,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn drive_queue(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         loop {
             let Some(task) = self.task.as_ref() else {
                 return Ok(());
@@ -2063,6 +2478,9 @@ impl<T: Transport> Session<T> {
             let Some(mut line) = next else {
                 if self.planner_stream.is_some() {
                     return Ok(());
+                }
+                if let Some(stop) = self.task.as_mut().and_then(|task| task.guard_stop.take()) {
+                    return self.finish_guard_stop(stop);
                 }
                 let saw_command = self.task.as_ref().is_some_and(|task| task.saw_command);
                 if saw_command {
@@ -2116,6 +2534,28 @@ impl<T: Transport> Session<T> {
                 let message = format!("Blocked: {} ({})", line.checked.line, line.checked.reason);
                 self.say(&message)?;
                 return self.finish_needs_input(message);
+            }
+            if let Some(command) = line
+                .command
+                .as_ref()
+                .filter(|command| self.guards_actions() && guardable_command(command))
+            {
+                if let Some(stop) = self.guard_stop(command) {
+                    // A limit or a loop ends the task now, even when the model
+                    // sent a whole plan and more lines sit behind this one.
+                    if matches!(stop, GuardStop::MaxActions | GuardStop::SlowLoop { .. }) {
+                        return self.finish_guard_stop(stop);
+                    }
+                    let line_text = line.checked.line.clone();
+                    if let Some(task) = self.task.as_mut() {
+                        task.guard_stop = Some(stop);
+                        task.history
+                            .push(format!("Skipped a repeated action: {line_text}"));
+                        task.notes
+                            .push(format!("skipped repeated action: {line_text}"));
+                    }
+                    continue;
+                }
             }
             if !line.approved && posts_input {
                 if let Some(what) = self.sends(&line, table.as_ref()) {
@@ -2255,7 +2695,21 @@ impl<T: Transport> Session<T> {
                 frame_seq: wire.frame_seq,
             },
         )?;
+        let guarded = self.guards_actions() && guardable_command(&command);
+        let progress = guarded.then(|| ProgressMark::capture(&context));
+        let key = progress.as_ref().map(|_| action_key(&command));
+        let label = progress.as_ref().map(|_| describe_action(&command));
         if let Some(task) = self.task.as_mut() {
+            if let (Some(key), Some(label), Some(progress)) = (key, label, progress) {
+                task.actions.push(SentAction {
+                    key,
+                    label: label.clone(),
+                });
+                task.progress_before.get_or_insert(progress);
+                task.progress_actions += 1;
+                task.progress_tried.push(label);
+                task.guard_stop = None;
+            }
             task.awaiting = Some(wire.cmd_id);
             task.running = Some(ran);
             task.rested = false;
@@ -2305,6 +2759,7 @@ impl<T: Transport> Session<T> {
             rows: what.rows.clone(),
             text: what.text.clone(),
             notes: what.notes.clone(),
+            ..SendCard::default()
         })));
         if !shown {
             return self.not_sent(
@@ -2364,6 +2819,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn answer_send(&mut self, card: u64, yes: bool) -> Result<(), String> {
+        if self.frozen {
+            return Err("Echo is stopped: actions are frozen. Resume first.".into());
+        }
         if self.message().map(|message| message.card) != Some(card) {
             return Ok(());
         }
@@ -2459,6 +2917,24 @@ impl<T: Transport> Session<T> {
     fn handle_results(&mut self, results: Vec<brain::CommandResult>) -> Result<(), String> {
         let mut matched = false;
         for result in results {
+            // A command that was in flight when the task was stopped may still
+            // finish. It must run nothing more, but a success is kept for undo
+            // so "undo that" does not claim nothing happened.
+            let late = self.task.as_mut().and_then(|task| {
+                let is_late = task
+                    .cut_off
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &result.cmd_id);
+                is_late.then(|| task.cut_off.take()).flatten()
+            });
+            if let Some((_, command)) = late {
+                if result.ok {
+                    if let Some(task) = self.task.as_mut() {
+                        task.done.push(command);
+                    }
+                }
+                continue;
+            }
             let current = self.task.as_ref().and_then(|task| task.awaiting.as_deref());
             if current != Some(result.cmd_id.as_str()) {
                 continue;
@@ -2503,6 +2979,8 @@ impl<T: Transport> Session<T> {
             return Ok(());
         };
         let moved = moved(&meta);
+        let reported = reported_change(&meta);
+        let settled = meta.settled == Some(true);
         let frame = self.frame.get_or_insert_with(|| Frame {
             seq,
             ..Frame::default()
@@ -2522,7 +3000,14 @@ impl<T: Transport> Session<T> {
         frame.window = meta.window;
         if let Some(task) = self.task.as_mut() {
             task.changed |= moved;
-            task.rested |= meta.settled == Some(true) && task.awaiting.is_none();
+            task.rested |= settled && task.awaiting.is_none();
+            if reported
+                && task.progress_before.is_some()
+                && task.awaiting.is_none()
+                && task.planning_frame.is_none_or(|previous| seq > previous)
+            {
+                task.progress_meta_changed = true;
+            }
         }
         self.look_again()
     }
@@ -2547,8 +3032,44 @@ impl<T: Transport> Session<T> {
         {
             return Ok(());
         }
-        task.until_change = false;
-        task.turn += 1;
+        let after = ProgressMark::capture(&self.make_context(0, &[]));
+        let stop = {
+            let Some(task) = self.task.as_mut() else {
+                return Ok(());
+            };
+            let mut stop = None;
+            if let Some(before) = task.progress_before.take() {
+                let actions = std::mem::take(&mut task.progress_actions);
+                let reported = std::mem::take(&mut task.progress_meta_changed);
+                if actions > 0 {
+                    if after == before && !reported {
+                        task.still_turns += 1;
+                        if task.still_turns >= NO_PROGRESS_LIMIT {
+                            stop = Some(task.progress_tried.clone());
+                        }
+                    } else {
+                        task.still_turns = 0;
+                        task.progress_tried.clear();
+                    }
+                }
+            } else {
+                task.progress_meta_changed = false;
+            }
+            if stop.is_none() {
+                task.until_change = false;
+                task.turn += 1;
+            }
+            stop
+        };
+        if let Some(tried) = stop {
+            let message = no_progress_message(&tried);
+            if let Some(task) = self.task.as_mut() {
+                task.end_reason = Some("no_progress");
+                task.guard_stop = None;
+            }
+            self.say(&message)?;
+            return self.finish_needs_input(message);
+        }
         self.begin_planning()
     }
 
@@ -2701,6 +3222,9 @@ impl<T: Transport> Session<T> {
                     _ => Value::Null,
                 },
             );
+            if let Some(reason) = task.end_reason {
+                object.insert("end_reason".into(), json!(reason));
+            }
         }
         // The program that asked may see what it did, after a yes to it.
         if task.agent.is_some() && state == "done" && !task.needs_input {
@@ -2711,6 +3235,59 @@ impl<T: Transport> Session<T> {
             control.handle.update(value);
         }
         self.send(ev::TASK_UPDATED, &update)
+    }
+
+    /// Whether the model chooses the steps. A macro or a plain command such as
+    /// "press down 20 times" is what the person asked for.
+    fn guards_actions(&self) -> bool {
+        self.mode != ClientMode::Guide
+            && self.task.as_ref().is_some_and(|task| {
+                task.guide.is_none()
+                    && task.fixed.is_none()
+                    && crate::speed::macro_request(&task.text).is_none()
+            })
+    }
+
+    /// A stop reason for this action, or None when it may run.
+    fn guard_stop(&self, command: &Command) -> Option<GuardStop> {
+        let task = self.task.as_ref()?;
+        if task.actions.len() >= self.max_actions {
+            return Some(GuardStop::MaxActions);
+        }
+        let key = action_key(command);
+        let label = describe_action(command);
+        if let Some(last) = task.actions.last() {
+            if last.key == key {
+                let repeats = task
+                    .actions
+                    .iter()
+                    .rev()
+                    .take_while(|action| action.key == key)
+                    .count();
+                // The same text twice is never on purpose.
+                if command.verb.ends_with("type") || repeats >= MAX_SAME {
+                    return Some(GuardStop::Repeated { action: label });
+                }
+            } else if let [.., a, b, c, d, e] = &task.actions[..] {
+                // The third round of the same two actions.
+                if b.key == key && d.key == key && a.key == c.key && c.key == e.key {
+                    return Some(GuardStop::SlowLoop {
+                        action: label,
+                        previous: e.label.clone(),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    fn finish_guard_stop(&mut self, stop: GuardStop) -> Result<(), String> {
+        let message = stop.message(self.max_actions);
+        if let Some(task) = self.task.as_mut() {
+            task.end_reason = Some(stop.end_reason());
+        }
+        self.say(&message)?;
+        self.finish_needs_input(message)
     }
 
     fn finish_needs_input(&mut self, note: String) -> Result<(), String> {
@@ -2755,6 +3332,9 @@ impl<T: Transport> Session<T> {
             _ => None,
         };
         self.send_task_update(state, note)?;
+        let card = self.task.as_ref().and_then(|task| {
+            crate::job_card::card(task.id, task.job_started.elapsed(), &task.done)
+        });
         if let Some(mut task) = self.task.take() {
             // Undoing again goes one request further back.
             if !task.done.is_empty() && !crate::undo::is_undo(&task.text) {
@@ -2763,6 +3343,7 @@ impl<T: Transport> Session<T> {
                 }
                 let own = task.agent.is_none() && crate::speed::macro_request(&task.text).is_none();
                 self.past.push(Past {
+                    id: task.id,
                     text: if own {
                         task.text.clone()
                     } else {
@@ -2791,9 +3372,18 @@ impl<T: Transport> Session<T> {
             }
         }
         self.planner_finished();
+        if self.frozen {
+            // Only the person ends a stop, not a task that ran out.
+            self.set_label("Paused", Some(STOPPED))?;
+            self.publish(EchoEvent::Frozen);
+            return Ok(());
+        }
         self.set_label("Listening", Some("Esc twice to stop"))?;
         if let Some(event) = event {
             self.publish(event);
+        }
+        if let Some(card) = card {
+            self.publish(EchoEvent::Finished(Arc::new(card)));
         }
         Ok(())
     }
@@ -2931,6 +3521,9 @@ impl<T: Transport> Session<T> {
 
     /// The person did the step, or pressed Next.
     fn next_step(&mut self, settles: Duration) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(task) = self.task.as_mut() else {
             return Ok(());
         };
@@ -3003,6 +3596,9 @@ impl<T: Transport> Session<T> {
     }
 
     fn poll_guide(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
         let Some(guide) = self.task.as_ref().and_then(|task| task.guide.as_ref()) else {
             return Ok(());
         };
@@ -3165,6 +3761,21 @@ fn window_id(stamp: &str) -> Vec<&str> {
     stamp.split(':').take(2).collect()
 }
 
+/// Refuses an undo unless the window in front is the one the job left. Two
+/// missing stamps mean the platform reports none at all (old tests and some
+/// clients); one missing stamp means the window in front cannot be checked,
+/// so an undo could land in another window.
+fn undo_window_error(then: Option<&String>, now: Option<&String>) -> Option<&'static str> {
+    match (then, now) {
+        (Some(then), Some(now)) if window_id(then) == window_id(now) => None,
+        (None, None) => None,
+        (Some(_), Some(_)) => {
+            Some("another window is in front now. Go back to the app window first.")
+        }
+        _ => Some("I cannot see which window is in front now. Go back to the app window first."),
+    }
+}
+
 /// True if a plan made for the one screen still fits the other.
 fn same_screen(before: &PlanContext, now: &PlanContext) -> bool {
     let window = |context: &PlanContext| {
@@ -3189,6 +3800,139 @@ fn moved(meta: &brain::FrameMeta) -> bool {
     match rect[..] {
         [_, _, w, h] => w * h * 1000 > i64::from(width) * i64::from(height),
         _ => false,
+    }
+}
+
+/// A screen rectangle the client explicitly reported as changed.
+fn reported_change(meta: &brain::FrameMeta) -> bool {
+    let (Some(rect), Some(width), Some(height)) = (&meta.changed_rect, meta.width, meta.height)
+    else {
+        return false;
+    };
+    match rect[..] {
+        [_, _, w, h] => w * h * 1000 > i64::from(width) * i64::from(height),
+        _ => false,
+    }
+}
+
+/// Commands that change the screen, not words or overlay drawings.
+fn guardable_command(command: &Command) -> bool {
+    let verb = command.verb.as_str();
+    !matches!(
+        verb,
+        "say" | "done" | "note" | "task" | "wait" | "answer" | "point_at" | "el_point"
+    ) && !freefall_lines::draw::is_draw_verb(verb)
+}
+
+/// The same verb on the same target, without frame or table numbers.
+fn action_key(command: &Command) -> String {
+    let mut key = command.verb.clone();
+    if let Some(element) = command.args.get("element").and_then(Value::as_object) {
+        if let Some(expected) = ElementExpectation::from_element(element) {
+            key.push_str(&format!(
+                " target={}:{}",
+                normalize(&expected.role),
+                normalize(&expected.title)
+            ));
+        } else {
+            let rect = ["x", "y", "w", "h"]
+                .iter()
+                .map(|name| element.get(*name).and_then(Value::as_i64))
+                .collect::<Vec<_>>();
+            key.push_str(&format!(" target={rect:?}"));
+        }
+    }
+    let mut rest = command
+        .args
+        .iter()
+        .filter(|(name, _)| {
+            !matches!(
+                name.as_str(),
+                "el" | "table" | "element" | "frame" | "label"
+            )
+        })
+        .collect::<Vec<_>>();
+    rest.sort_by_key(|(name, _)| *name);
+    for (name, value) in rest {
+        key.push_str(&format!(" {name}={value}"));
+    }
+    key
+}
+
+fn describe_action(command: &Command) -> String {
+    if let Some(element) = command.args.get("element").and_then(Value::as_object) {
+        if let Some(expected) = ElementExpectation::from_element(element) {
+            let verb = match command.verb.as_str() {
+                "press" | "el_press" | "click" | "el_click" | "el_focus" => "click",
+                "double_click" | "el_double" => "double-click",
+                "right_click" => "right-click",
+                "type" | "el_type" => "type",
+                "scroll" | "el_scroll" => "scroll",
+                other => other,
+            };
+            return format!("{verb} \"{}\"", expected.title);
+        }
+    }
+    match command.verb.as_str() {
+        "press" => {
+            let keys = command
+                .args
+                .get("keys")
+                .and_then(Value::as_array)
+                .map(|keys| {
+                    keys.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join("+")
+                })
+                .filter(|keys| !keys.is_empty());
+            if let Some(keys) = keys {
+                return format!("press {keys}");
+            }
+            let raw = command.raw.trim();
+            if raw.starts_with("press ") {
+                return raw.to_string();
+            }
+            if let Some(key) = command.args.get("key").and_then(Value::as_str) {
+                return format!("press {key}");
+            }
+        }
+        "type" => {
+            if let Some(text) = command.args.get("text").and_then(Value::as_str) {
+                let text: String = text.chars().take(40).collect();
+                return format!("type \"{text}\"");
+            }
+        }
+        _ => {}
+    }
+    let raw = command.raw.trim();
+    if raw.is_empty() {
+        command.verb.clone()
+    } else {
+        raw.to_string()
+    }
+}
+
+fn no_progress_message(tried: &[String]) -> String {
+    let mut unique: Vec<&str> = Vec::new();
+    for label in tried {
+        if !unique.contains(&label.as_str()) {
+            unique.push(label.as_str());
+        }
+        if unique.len() == 4 {
+            break;
+        }
+    }
+    let list = match unique.as_slice() {
+        [] => String::new(),
+        [one] => format!("I tried {one},"),
+        [first @ .., last] => format!("I tried {} and {last},", first.join(", ")),
+    };
+    if list.is_empty() {
+        "I tried the same step but nothing changed on the screen. I could not find a working way to do that."
+            .to_string()
+    } else {
+        format!("{list} but nothing changed on the screen. I could not find a working way to do that.")
     }
 }
 
@@ -3453,6 +4197,122 @@ mod tests {
         assert_eq!(state.ax_focus.unwrap().role, "textfield");
     }
 
+    /// Mid-click panic stop: the click was already sent when stop arrived. Its
+    /// late result must run nothing more, yet stay recorded for undo.
+    #[test]
+    fn panic_stop_mid_click_keeps_the_click_for_undo_and_runs_nothing_more() {
+        let (_client, brain) = mem_pair();
+        let mut session = Session::new(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+        );
+        session.mode = ClientMode::Background;
+        session
+            .begin_task_with(
+                "click the button",
+                Extra {
+                    fixed: Some("click 5 5\ndone \"after\"".into()),
+                    ..Extra::default()
+                },
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while session.task.as_ref().is_some_and(|task| task.awaiting.is_none()) {
+            assert!(Instant::now() < deadline, "the click was never sent");
+            session.poll_planner().unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let click_id = session.task.as_ref().unwrap().awaiting.clone().unwrap();
+        let click = session.task.as_ref().unwrap().running.clone().unwrap();
+        // As if the model had chosen it. A fixed plan ends at a stop.
+        session.task.as_mut().unwrap().fixed = None;
+        assert_eq!(click.verb, "click");
+
+        session.freeze().unwrap();
+        {
+            let task = session.task.as_ref().unwrap();
+            assert!(task.awaiting.is_none());
+            assert!(task.queue.is_empty(), "the rest of the plan is dropped");
+            assert!(task.paused.is_some());
+            assert_eq!(
+                task.cut_off.as_ref().map(|(id, _)| id.as_str()),
+                Some(click_id.as_str())
+            );
+        }
+        // The click was already on its way: its result arrives after the stop.
+        session
+            .handle_results(vec![brain::CommandResult {
+                cmd_id: click_id,
+                ok: true,
+                at: 0.0,
+                error: None,
+                observed: None,
+            }])
+            .unwrap();
+        let task = session.task.as_ref().unwrap();
+        assert!(
+            task.done.iter().any(|command| command.verb == "click"),
+            "the click that landed is kept for undo"
+        );
+        assert_eq!(task.done.len(), 1);
+        assert!(task.cut_off.is_none());
+        assert!(task.awaiting.is_none());
+        assert!(task
+            .history
+            .iter()
+            .any(|line| line.contains("cut off")));
+    }
+
+    #[test]
+    fn undo_job_refuses_when_another_window_is_in_front_or_the_front_window_is_unknown() {
+        let (_client, brain) = mem_pair();
+        let mut session = Session::new(
+            brain,
+            Box::new(crate::LinesPlanner),
+            EchoSettings::default(),
+            None,
+        );
+        let then = "100:42:5:[0, 0, 800, 600]".to_string();
+        session.past.push(Past {
+            id: 1,
+            text: "type hello".into(),
+            done: Vec::new(),
+            window: Some(then.clone()),
+            at: Instant::now(),
+        });
+        session.frame = Some(Frame {
+            window: Some("200:42:5:[0, 0, 800, 600]".into()),
+            ..Frame::default()
+        });
+        let error = session.undo_job(1).unwrap_err();
+        assert!(
+            error.contains("another window is in front now"),
+            "{error}"
+        );
+        assert_eq!(session.past.len(), 1, "a refused undo keeps the job action");
+
+        session.frame = Some(Frame::default());
+        let error = session.undo_job(1).unwrap_err();
+        assert!(
+            error.contains("cannot see which window is in front now"),
+            "{error}"
+        );
+        assert_eq!(session.past.len(), 1);
+
+        assert_eq!(undo_window_error(Some(&then), Some(&then)), None);
+        assert_eq!(
+            undo_window_error(Some(&then), Some(&"background".into())),
+            Some("another window is in front now. Go back to the app window first.")
+        );
+        assert_eq!(
+            undo_window_error(None, Some(&then)),
+            Some("I cannot see which window is in front now. Go back to the app window first.")
+        );
+        assert_eq!(undo_window_error(None, None), None);
+    }
+
     #[test]
     fn undo_stays_away_from_another_or_an_unknown_window() {
         let (_client, brain) = mem_pair();
@@ -3465,6 +4325,7 @@ mod tests {
         };
         let own = Some("100:42:5:[0, 0, 800, 600]".to_string());
         session.past.push(Past {
+            id: 1,
             text: "type hi".into(),
             done: vec![typed],
             window: own.clone(),

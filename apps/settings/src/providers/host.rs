@@ -4,6 +4,11 @@ use crate::{SettingRule, SettingSchema, SettingValue, SettingsProvider};
 pub const JARVIS_HOST_PUSH_TO_TALK_HOTKEY: &str = "jarvis.host.push_to_talk_hotkey";
 /// Lets a small second model guess ahead for LFM 3 on the graphics card.
 pub const JARVIS_HOST_DFLASH2: &str = "jarvis.host.dflash2";
+/// The downloaded model JARVIS runs when it was started without one.
+pub const JARVIS_HOST_MODEL: &str = "jarvis.host.model";
+/// `ai_downloads::MODELS`, whose test compares them. The first is the usual one.
+pub const JARVIS_HOST_MODELS: [&str; 4] =
+    ["lfm3-1.7b", "qwen3-1.7b", "granite-4.0-1b", "qwen3-0.6b"];
 /// Looks for newer engines when JARVIS starts, and only tells.
 pub const JARVIS_HOST_ENGINE_UPDATES: &str = "jarvis.host.engine_updates";
 pub const DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY: &str = "Ctrl+Alt+J";
@@ -112,6 +117,13 @@ impl SettingsProvider for JarvisHostSettingsProvider {
                 DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY.into(),
                 SettingRule::String {
                     max_length: Some(64),
+                },
+            ),
+            (
+                JARVIS_HOST_MODEL,
+                JARVIS_HOST_MODELS[0].into(),
+                SettingRule::Choice {
+                    options: JARVIS_HOST_MODELS.map(String::from).to_vec(),
                 },
             ),
             (JARVIS_HOST_DFLASH2, false.into(), SettingRule::Boolean),

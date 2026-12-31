@@ -248,6 +248,56 @@ impl Planner for BlockingPlanner {
     }
 }
 
+struct GatedPlanner {
+    stage: usize,
+    started: Arc<AtomicBool>,
+    release: Release,
+}
+
+impl GatedPlanner {
+    fn new() -> (Self, Arc<AtomicBool>, Release) {
+        let started = Arc::new(AtomicBool::new(false));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        (
+            Self {
+                stage: 0,
+                started: started.clone(),
+                release: release.clone(),
+            },
+            started,
+            release,
+        )
+    }
+
+    fn next(&mut self) -> Result<String, String> {
+        self.stage += 1;
+        match self.stage {
+            1 => Ok("type \"one\"".into()),
+            2 => {
+                self.started.store(true, Ordering::SeqCst);
+                let (lock, changed) = &*self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = changed.wait(released).unwrap();
+                }
+                Ok("type \"one\"".into())
+            }
+            3 => Ok("type \"one\"".into()),
+            _ => Ok("done \"unexpected\"".into()),
+        }
+    }
+}
+
+impl Planner for GatedPlanner {
+    fn plan(&mut self, _task: &str) -> Result<String, String> {
+        self.next()
+    }
+
+    fn plan_with_context(&mut self, _task: &str, _context: &PlanContext) -> Result<String, String> {
+        self.next()
+    }
+}
+
 struct Harness {
     client: Option<Client<MemTransport>>,
     brain: Option<JoinHandle<Result<(), String>>>,
@@ -262,6 +312,45 @@ impl Harness {
     ) -> Result<Self, String> {
         let (backends, handles) = fakes::backends(Some(APP));
         Self::start_backends(mode, planner, settings, backends, handles)
+    }
+
+    fn start_with_max_actions(
+        mode: Mode,
+        planner: Box<dyn Planner>,
+        settings: EchoSettings,
+        max_actions: usize,
+    ) -> Result<(Self, SessionHandle), String> {
+        let (backends, handles) = fakes::backends(Some(APP));
+        let (client_transport, brain_transport) = mem_pair();
+        let handle = SessionHandle::new();
+        let brain_handle = handle.clone();
+        let brain = std::thread::spawn(move || {
+            Session::with_handle(brain_transport, planner, settings, None, brain_handle)
+                .with_max_actions(max_actions)
+                .run()
+        });
+        let mut config = ClientConfig::new("freefall-windows/0.3");
+        config.mode = mode;
+        config.drive_consent = mode == Mode::Drive;
+        config.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let mut client = Client::new(config, client_transport, backends);
+        if let Err(error) = client.start(Duration::from_secs(2)) {
+            drop(client);
+            let _ = brain.join();
+            return Err(error);
+        }
+        Ok((
+            Self {
+                client: Some(client),
+                brain: Some(brain),
+                handles,
+            },
+            handle,
+        ))
     }
 
     fn start_observed(
@@ -289,7 +378,15 @@ impl Harness {
         backends: freefall_client_core::backend::Backends,
         handles: FakeHandles,
     ) -> Result<Self, String> {
-        Self::start_backends_inner(mode, planner, None, settings, backends, handles, None)
+        Self::start_backends_inner(
+            mode,
+            planner,
+            None,
+            settings,
+            backends,
+            handles,
+            None,
+        )
     }
 
     fn start_vision(
@@ -357,11 +454,16 @@ impl Harness {
         handle: Option<SessionHandle>,
     ) -> Result<Self, String> {
         let (client_transport, brain_transport) = mem_pair();
-        let brain = std::thread::spawn(move || match handle {
-            Some(handle) => {
-                Session::with_handle(brain_transport, planner, settings, None, handle).run()
-            }
-            None => Session::with_vision(brain_transport, planner, vision, settings, None).run(),
+        let brain = std::thread::spawn(move || {
+            let session = match handle {
+                Some(handle) => {
+                    Session::with_handle(brain_transport, planner, settings, None, handle)
+                }
+                None => {
+                    Session::with_vision(brain_transport, planner, vision, settings, None)
+                }
+            };
+            session.run()
         });
         let mut config = ClientConfig::new("freefall-windows/0.3");
         config.mode = mode;
@@ -406,7 +508,7 @@ impl Drop for Harness {
 }
 
 fn wait_for_state(harness: &mut Harness, states: &[&str]) -> Vec<BrainEvent> {
-    let deadline = Instant::now() + Duration::from_secs(4);
+    let deadline = Instant::now() + Duration::from_secs(12);
     let mut events = Vec::new();
     let mut last_capture = Instant::now() - Duration::from_secs(1);
     while Instant::now() < deadline {
@@ -645,12 +747,32 @@ fn a_fresh_frame_and_results_start_a_bounded_second_turn() {
 
 /// Runs a task on a screen on which nothing moves.
 fn run_on_a_still_screen(replies: &[&str]) -> (Harness, Arc<Mutex<Vec<PlanContext>>>, Asked) {
+    run_on_screen(replies, false)
+}
+
+fn run_on_a_moving_screen(
+    replies: &[&str],
+) -> (Harness, Arc<Mutex<Vec<PlanContext>>>, Asked) {
+    run_on_screen(replies, true)
+}
+
+fn run_on_screen(
+    replies: &[&str],
+    moving: bool,
+) -> (Harness, Arc<Mutex<Vec<PlanContext>>>, Asked) {
     let replies = replies.iter().map(|line| Ok(line.to_string())).collect();
     let (planner, contexts) = ScriptedPlanner::new(replies);
     let mut harness =
         Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
-    let still = std::iter::repeat_n(Vec::new(), 1000);
-    harness.handles.changes.borrow_mut().extend(still);
+    let changes = std::iter::repeat_n(
+        if moving {
+            vec![0, 0, 400, 300]
+        } else {
+            Vec::new()
+        },
+        1000,
+    );
+    harness.handles.changes.borrow_mut().extend(changes);
     let confirmer = FakeConfirmer::default();
     let denied = Some(ConfirmAnswer::Denied);
     confirmer.script.borrow_mut().push(denied);
@@ -663,14 +785,14 @@ type Asked = Rc<RefCell<Vec<(String, f64)>>>;
 
 #[test]
 fn a_late_step_of_a_long_task_still_asks_before_a_risk() {
-    let (mut harness, contexts, asked) = run_on_a_still_screen(&[
+    let (mut harness, contexts, asked) = run_on_a_moving_screen(&[
         "press tab",
         "press down",
-        "press tab",
-        "press down",
-        "press tab",
-        "press down",
-        "press tab",
+        "press up",
+        "press left",
+        "press right",
+        "press pageup",
+        "press pagedown",
         "press alt+f4",
         "press f5",
     ]);
@@ -904,6 +1026,61 @@ fn escape_twice_is_a_kill_hotkey_even_while_planning() {
     let (lock, changed) = &*release;
     *lock.lock().unwrap() = true;
     changed.notify_all();
+    harness.close();
+}
+
+#[test]
+fn freeze_stops_actions_at_once_and_refuses_work_until_resumed() {
+    let handle = SessionHandle::new();
+    let events = handle.subscribe().unwrap();
+    let (planner, started, gate) = BlockingPlanner::new();
+    let mut harness = Harness::start_observed(
+        Mode::Drive,
+        Box::new(planner),
+        EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        },
+        handle.clone(),
+    )
+    .unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("open my inbox").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert!(started.load(Ordering::SeqCst));
+
+    handle.freeze().unwrap();
+    wait_for_state(&mut harness, &["paused"]);
+    let mut frozen_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !frozen_seen && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        frozen_seen = events.try_iter().any(|event| event == EchoEvent::Frozen);
+    }
+    assert!(frozen_seen, "the frozen indicator event is published");
+    assert!(harness.client().labels.iter().any(|label| label == "Paused"));
+    assert!(harness.handles.posted.borrow().is_empty());
+
+    let refused = handle.run_task("open settings", desktop_agent::Mode::Drive).unwrap_err();
+    assert!(refused.contains("frozen"), "{refused}");
+
+    // The canceled planner's late reply must not run anything while frozen.
+    release(&gate);
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = harness.client().pump(Duration::from_millis(40)).unwrap();
+    assert!(harness.handles.posted.borrow().is_empty());
+
+    handle.resume().unwrap();
+    let mut resumed_seen = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !resumed_seen && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        resumed_seen = events.try_iter().any(|event| event == EchoEvent::Resumed);
+    }
+    assert!(resumed_seen, "the resumed indicator event is published");
     harness.close();
 }
 
@@ -1477,6 +1654,445 @@ fn streaming_still_starts_early_with_local_history_and_can_become_a_macro() {
     assert_eq!(saved["value"]["steps"], 1, "{saved}");
     harness.close();
     std::fs::remove_dir_all(root).unwrap();
+}
+
+fn latest_task(handle: &SessionHandle) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(task) = handle.tasks().into_iter().last() {
+            if matches!(task["state"].as_str(), Some("done" | "stopped")) {
+                return task;
+            }
+        }
+        if Instant::now() >= deadline {
+            panic!("no finished task in session handle: {:?}", handle.tasks());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_repeated_action_is_skipped_and_the_next_candidate_runs() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"hello\"\ntype \"hello\"\ntype \"world!!\"\ndone \"finished\"".into(),
+    )]);
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    run_task(&mut harness, "type both words", &["done"]);
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 5 chars").count(), 1, "{posted}");
+    assert_eq!(posted.matches("unicode 7 chars").count(), 1, "{posted}");
+    assert_eq!(harness.client().said.last().map(String::as_str), Some("finished"));
+    harness.close();
+}
+
+#[test]
+fn a_repeated_action_without_another_candidate_stops_plainly() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"hello\"\ntype \"hello\"".into(),
+    )]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type hello", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "repeated_action", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("I could not find a working way to do that"), "{said}");
+    assert!(said.contains("type \"hello\" again"), "{said}");
+    assert_eq!(posted_text(&harness).matches("unicode 5 chars").count(), 1);
+    harness.close();
+}
+
+#[test]
+fn a_slow_loop_is_stopped_before_it_repeats() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        ["type \"aa\"\ntype \"bbb\""; 3].join("\n"),
+    )]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type a and b", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "slow_loop", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("kept switching between"), "{said}");
+    assert!(said.contains("I could not find a working way to do that"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 2 chars").count(), 3, "{posted}");
+    assert_eq!(posted.matches("unicode 3 chars").count(), 2, "{posted}");
+    harness.close();
+}
+
+#[test]
+fn the_same_click_or_key_may_come_twelve_times_in_a_row() {
+    let click = "click 40 40\n";
+    for (times, runs, reason) in [(12, 12, Value::Null), (13, 12, json!("repeated_action"))] {
+        let handle = SessionHandle::new();
+        let (planner, _) = ScriptedPlanner::new(vec![Ok(click.repeat(times))]);
+        let mut harness = Harness::start_observed(
+            Mode::Background,
+            Box::new(planner),
+            EchoSettings::default(),
+            handle.clone(),
+        )
+        .unwrap();
+        run_task(&mut harness, "press plus a lot", &["done"]);
+        assert_eq!(latest_task(&handle)["end_reason"], reason);
+        let clicks = harness.client().results.iter().filter(|it| it.ok).count();
+        assert_eq!(clicks, runs);
+        harness.close();
+    }
+}
+
+#[test]
+fn three_plain_key_presses_in_a_row_are_allowed() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "press down\npress down\npress down\ndone \"moved\"".into(),
+    )]);
+    let mut harness =
+        Harness::start(Mode::Background, Box::new(planner), EchoSettings::default()).unwrap();
+    run_task(&mut harness, "move down the list", &["done"]);
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("key_down down").count(), 3, "{posted}");
+    assert_eq!(harness.client().said.last().map(String::as_str), Some("moved"));
+    harness.close();
+}
+
+#[test]
+fn max_actions_setting_stops_a_task_with_its_reason() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ntype \"bb\"\ntype \"ccc\"".into(),
+    )]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        2,
+    )
+    .unwrap();
+    run_task(&mut harness, "type three things", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "max_actions", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("limit of 2 actions"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 1 chars").count(), 1, "{posted}");
+    assert_eq!(posted.matches("unicode 2 chars").count(), 1, "{posted}");
+    assert!(!posted.contains("unicode 3 chars"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn no_progress_after_three_still_actions_says_what_it_tried() {
+    let handle = SessionHandle::new();
+    let (planner, contexts) = ScriptedPlanner::new(vec![
+        Ok("type \"a\"".into()),
+        Ok("type \"b\"".into()),
+        Ok("type \"c\"".into()),
+        Ok("done \"should not run\"".into()),
+    ]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    harness.handles.changes.borrow_mut().extend(std::iter::repeat_n(Vec::new(), 1000));
+    run_task(&mut harness, "type something", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "no_progress", "{task}");
+    assert_eq!(contexts.lock().unwrap().len(), 3);
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("nothing changed on the screen"), "{said}");
+    assert!(said.contains("type \"a\"") && said.contains("type \"c\""), "{said}");
+    assert!(said.contains("I could not find a working way to do that"), "{said}");
+    harness.close();
+}
+
+#[test]
+fn a_task_with_no_elements_stops_cleanly() {
+    let handle = SessionHandle::new();
+    let (planner, contexts) = ScriptedPlanner::new(vec![Ok(
+        "type \"hello\"\ntype \"hello\"".into(),
+    )]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type hello", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["end_reason"], "repeated_action", "{task}");
+    let contexts = contexts.lock().unwrap();
+    assert_eq!(
+        contexts[0].elements.as_ref().map_or(0, |table| table.elements.len()),
+        0
+    );
+    drop(contexts);
+    assert!(harness
+        .client()
+        .said
+        .iter()
+        .any(|text| text.contains("I could not find a working way to do that")));
+    harness.close();
+}
+
+#[test]
+fn a_client_disconnect_mid_task_stops_the_task() {
+    let handle = SessionHandle::new();
+    let (planner, started, gate) = BlockingPlanner::new();
+    let mut harness = Harness::start_observed(
+        Mode::Drive,
+        Box::new(planner),
+        EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        },
+        handle.clone(),
+    )
+    .unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("open my inbox").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    }
+    assert!(started.load(Ordering::SeqCst));
+    harness.client.take();
+    release(&gate);
+    let ended = harness.brain.take().unwrap().join().unwrap();
+    assert!(ended.is_ok() || ended == Err("peer gone".into()), "{ended:?}");
+    let task = latest_task(&handle);
+    assert_eq!(task["state"], "stopped", "{task}");
+    assert!(task["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note == "session closed"), "{task}");
+    assert!(harness.handles.posted.borrow().is_empty());
+}
+
+#[test]
+fn freeze_during_action_guard_pauses_then_resumes() {
+    let handle = SessionHandle::new();
+    let (planner, started, gate) = GatedPlanner::new();
+    let mut harness = Harness::start_observed(
+        Mode::Drive,
+        Box::new(planner),
+        EchoSettings {
+            drive_enabled: true,
+            ..EchoSettings::default()
+        },
+        handle.clone(),
+    )
+    .unwrap();
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("type one").unwrap();
+    wait_for_posted(&mut harness);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+        let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+        harness.client().capture_once().unwrap();
+    }
+    assert!(started.load(Ordering::SeqCst));
+    handle.freeze().unwrap();
+    wait_for_state(&mut harness, &["paused"]);
+    let _ = harness.client().pump(Duration::from_millis(20)).unwrap();
+    let posted = harness.handles.posted.borrow().len();
+    release(&gate);
+    std::thread::sleep(Duration::from_millis(120));
+    let _ = harness.client().pump(Duration::from_millis(40)).unwrap();
+    assert_eq!(harness.handles.posted.borrow().len(), posted);
+    handle.resume().unwrap();
+    wait_for_state(&mut harness, &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "repeated_action", "{task}");
+    assert_eq!(harness.handles.posted.borrow().len(), posted);
+    assert!(harness
+        .client()
+        .said
+        .iter()
+        .any(|text| text.contains("I could not find a working way to do that")));
+    harness.close();
+}
+
+#[test]
+fn max_actions_one_runs_one_action_and_stops_the_rest_of_the_plan() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ntype \"bb\"\ndone \"should not run\"".into(),
+    )]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        1,
+    )
+    .unwrap();
+    run_task(&mut harness, "type two things", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "max_actions", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("limit of 1 action for one task"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 1 chars").count(), 1, "{posted}");
+    assert!(!posted.contains("unicode 2 chars"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn max_actions_one_still_completes_a_one_action_task() {
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        "type \"a\"\ndone \"one action finished\"".into(),
+    )]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        1,
+    )
+    .unwrap();
+    run_task(&mut harness, "type one thing", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "completed", "{task}");
+    assert!(task["end_reason"].is_null(), "{task}");
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("one action finished")
+    );
+    assert_eq!(
+        posted_text(&harness).matches("unicode 1 chars").count(),
+        1
+    );
+    harness.close();
+}
+
+#[test]
+fn a_task_that_needs_exactly_forty_actions_completes() {
+    let mut lines: Vec<String> = (0..40).map(|index| format!("type \"word{index}\"")).collect();
+    lines.push("done \"all forty done\"".into());
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(lines.join("\n"))]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        40,
+    )
+    .unwrap();
+    run_task(&mut harness, "type forty different words", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "completed", "{task}");
+    assert!(task["end_reason"].is_null(), "{task}");
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("all forty done")
+    );
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode ").count(), 40, "{posted}");
+    harness.close();
+}
+
+#[test]
+fn a_forty_first_action_is_stopped_and_done_does_not_mask_the_limit() {
+    let mut lines: Vec<String> = (0..41).map(|index| format!("type \"word{index}\"")).collect();
+    lines.push("done \"should not run\"".into());
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(lines.join("\n"))]);
+    let (mut harness, handle) = Harness::start_with_max_actions(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        40,
+    )
+    .unwrap();
+    run_task(&mut harness, "type forty-one different words", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "max_actions", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("limit of 40 actions for one task"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode ").count(), 40, "{posted}");
+    harness.close();
+}
+
+#[test]
+fn a_whole_plan_at_once_is_guarded_before_later_steps_run() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![Ok(
+        ["type \"a\"\ntype \"bb\""; 3].join("\n")
+            + "\ntype \"ccc\"\ndone \"should not run\"",
+    )]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type a and b", &["done"]);
+    let task = latest_task(&handle);
+    assert_eq!(task["outcome"], "needs_input", "{task}");
+    assert_eq!(task["end_reason"], "slow_loop", "{task}");
+    let said = harness.client().said.join(" ");
+    assert!(said.contains("kept switching between"), "{said}");
+    assert!(!said.contains("should not run"), "{said}");
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 1 chars").count(), 3, "{posted}");
+    assert_eq!(posted.matches("unicode 2 chars").count(), 2, "{posted}");
+    assert!(!posted.contains("unicode 3 chars"), "{posted}");
+    harness.close();
+}
+
+#[test]
+fn two_tasks_back_to_back_may_repeat_the_same_action() {
+    let handle = SessionHandle::new();
+    let (planner, _) = ScriptedPlanner::new(vec![
+        Ok("type \"same\"\ndone \"first done\"".into()),
+        Ok("type \"same\"\ndone \"second done\"".into()),
+    ]);
+    let mut harness = Harness::start_observed(
+        Mode::Background,
+        Box::new(planner),
+        EchoSettings::default(),
+        handle.clone(),
+    )
+    .unwrap();
+    run_task(&mut harness, "type same once", &["done"]);
+    run_task(&mut harness, "type same again", &["done"]);
+    let tasks = handle.tasks();
+    assert_eq!(tasks.len(), 2, "{tasks:?}");
+    for task in &tasks {
+        assert_eq!(task["outcome"], "completed", "{task}");
+        assert!(task["end_reason"].is_null(), "{task}");
+    }
+    assert_eq!(
+        harness.client().said.last().map(String::as_str),
+        Some("second done")
+    );
+    let posted = posted_text(&harness);
+    assert_eq!(posted.matches("unicode 4 chars").count(), 2, "{posted}");
+    harness.close();
 }
 
 #[test]

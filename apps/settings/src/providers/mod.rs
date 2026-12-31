@@ -28,7 +28,7 @@ pub use helper::{HelperSettingsProvider, HELPER_RECORD_CLIPBOARD};
 pub use host::{
     normalize_push_to_talk_hotkey, JarvisHostSettingsProvider, PushToTalkHotkey,
     DEFAULT_JARVIS_HOST_PUSH_TO_TALK_HOTKEY, JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES,
-    JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+    JARVIS_HOST_MODEL, JARVIS_HOST_MODELS, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 pub use hotkeys::HotkeysSettingsProvider;
 pub use performance::{PerformanceSettingsProvider, PERFORMANCE_MODE, PERFORMANCE_MODES};

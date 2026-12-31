@@ -166,6 +166,7 @@ dependencies = [
  "freefall-gate",
  "freefall-lines",
  "getrandom 0.3.4",
+ "hotkeys",
  "jarvis-pill",
  "notifications-core",
  "resource-engine",

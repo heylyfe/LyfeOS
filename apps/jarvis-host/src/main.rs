@@ -1,14 +1,16 @@
+use ai_downloads::Shelf;
 use desktop_agent::control::ControlClient;
 use desktop_agent::EchoSettings;
 use jarvis_core::llama_server::{LlamaDevice, LlamaServerConfig, LlamaServerProvider};
 use jarvis_core::model::{ModelRole, ModelSpec};
+use jarvis_host::{
+    best_gpu, find_downloaded, load_host_settings, look_for_engine_updates, platform_hotkey,
+    run_host, ActivityPoll, FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter,
+    HostRenderer, HotkeyBackend, NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable,
+    VoiceHost,
+};
 #[cfg(windows)]
 use jarvis_host::{engines_memory, OwnEngines, ResourceEngineActivity, WithSession};
-use jarvis_host::{
-    load_host_settings, look_for_engine_updates, platform_hotkey, run_host, ActivityPoll,
-    FakeAudioInput, FixedActivity, HostControl, HostCoreAdapter, HostRenderer, HotkeyBackend,
-    NoopHotkey, NoteVault, RestartingTtsProvider, VoiceAppTable, VoiceHost,
-};
 use jarvis_pill::{PillConfig, PillFrame};
 use lyfe_voice::asr::{MockAsrProvider, ServedAsrProvider};
 use lyfe_voice::contract::Language;
@@ -81,6 +83,31 @@ struct LlamaOptions {
     port: Option<u16>,
     gpu: Option<String>,
     threads: Option<usize>,
+}
+
+impl LlamaOptions {
+    /// Started without a language model, it takes the one from Settings.
+    fn use_downloaded(&mut self, model: &str) -> Result<(), String> {
+        if self.server.is_some() || self.model.is_some() || self.key.is_some() {
+            return Ok(());
+        }
+        let Some(shelf) = Shelf::open() else {
+            return Ok(());
+        };
+        let Some(found) = find_downloaded(&shelf, model)? else {
+            eprintln!("Settings can download a language model: open JARVIS there.");
+            return Ok(());
+        };
+        if self.gpu.is_none() {
+            self.gpu = best_gpu(&found.server);
+        }
+        let device = self.gpu.as_deref().unwrap_or("the processor");
+        eprintln!("Language model: {} on {device}.", found.name);
+        self.server = Some(found.server);
+        self.model = Some(found.model);
+        self.key = Some(found.key);
+        Ok(())
+    }
 }
 
 impl Default for LiveOptions {
@@ -268,7 +295,7 @@ fn run_mic_test(options: SettingsOptions) -> Result<(), String> {
     Ok(())
 }
 
-fn run_live(options: LiveOptions) -> Result<(), String> {
+fn run_live(mut options: LiveOptions) -> Result<(), String> {
     if !options.enabled {
         println!("jarvis-host is off; pass --enabled to start Voice explicitly.");
         return Ok(());
@@ -276,6 +303,7 @@ fn run_live(options: LiveOptions) -> Result<(), String> {
     let (tinyasr_worker, tinyasr_model, tinyasr_vad, espeak_worker) = required_workers(&options)?;
     let echo = EchoSettings::load(options.settings.path.as_deref())?;
     let settings = load_host_settings(options.settings.path.clone())?;
+    options.llama.use_downloaded(&settings.model)?;
     let model = llama_model(&options.llama, settings.dflash2)?;
     if settings.engine_updates {
         look_for_engine_updates(options.llama.server.clone());

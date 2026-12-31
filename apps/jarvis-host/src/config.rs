@@ -2,13 +2,16 @@ use hotkeys::{Keys, Saved, Shortcut};
 use jarvis_pill::PillConfig;
 use settings::{
     schema_for_key, PerUserConfigBackend, PushToTalkHotkey, SettingValue, SettingsBackend,
-    JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES, JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
+    JARVIS_HOST_DFLASH2, JARVIS_HOST_ENGINE_UPDATES, JARVIS_HOST_MODEL,
+    JARVIS_HOST_PUSH_TO_TALK_HOTKEY,
 };
 use std::path::PathBuf;
 
 pub struct HostSettings {
     pub pill: PillConfig,
     pub push_to_talk_hotkey: PushToTalkHotkey,
+    /// Which downloaded model it runs when it is started without one.
+    pub model: String,
     pub dflash2: bool,
     pub engine_updates: bool,
 }
@@ -36,6 +39,7 @@ pub fn load_host_settings(path: Option<PathBuf>) -> Result<HostSettings, String>
     Ok(HostSettings {
         pill,
         push_to_talk_hotkey: hotkey,
+        model: read_string(&mut backend, JARVIS_HOST_MODEL)?,
         dflash2: read_bool(&mut backend, JARVIS_HOST_DFLASH2)?,
         engine_updates: read_bool(&mut backend, JARVIS_HOST_ENGINE_UPDATES)?,
     })

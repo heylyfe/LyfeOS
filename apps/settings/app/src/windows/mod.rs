@@ -11,6 +11,7 @@ mod pictures;
 
 use crate::system::{self, ThisPc};
 use ai_cli::{Cli, Model};
+use ai_downloads::{Failed, Item, Progress, Shelf};
 use audio_core::{MainDevice, Volume, WindowsAudioBackend};
 use backgrounds_core::{ready, wallpaper};
 use design_tokens::ui::motion;
@@ -21,7 +22,7 @@ use design_tokens::ui::win32::{self, wide, AppClass, Brushes, IconKind};
 use design_tokens::ui::{Metrics, UiTheme};
 use hotkeys::{Keys, Saved, Shortcut, WINDOWS_KEY, WINDOWS_KEY_OPENS};
 use paint::{chevron, rect, Font, Painter};
-use parts::{slider_words, words_for, Act, Builder, Face, Page, PRESS_KEYS};
+use parts::{slider_words, words_for, Act, Builder, Download, Face, Page, PRESS_KEYS};
 use pictures::{post, Pictures};
 use settings::night::{DARK_FROM, DARK_UNTIL, DARK_WHEN};
 use settings::{
@@ -42,6 +43,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi as gdi;
@@ -67,6 +70,8 @@ const WM_PICKER: u32 = ui::WM_APP + 4;
 const WM_MODELS: u32 = ui::WM_APP + 5;
 /// A key came while a shortcut waits for its new ones.
 const WM_KEYS: u32 = ui::WM_APP + 6;
+/// A download ended: `lparam` is a boxed `Came`.
+const WM_CAME: u32 = ui::WM_APP + 7;
 /// To the scrolling part: `lparam` is a control that has the keyboard now.
 const WM_SHOW_ME: u32 = ui::WM_APP + 3;
 
@@ -80,6 +85,9 @@ const PLACE: i32 = 200;
 const SLIDE: usize = 1;
 /// The timer that makes the page again once no button is held.
 const LATER: usize = 2;
+
+/// The timer that shows how far the downloads are.
+const COMING: usize = 3;
 
 /// This file beside the settings says that the list is folded.
 const FOLDED_FILE: &str = "list-folded";
@@ -126,6 +134,9 @@ struct Told {
     /// It is new, and joins the list only if it answers.
     adding: bool,
 }
+
+/// A download, and how it ended.
+type Came = (&'static Item, Result<PathBuf, Failed>);
 
 /// A program may have to update or sign in before it answers.
 const ASK_FOR: Duration = Duration::from_secs(30);
@@ -182,6 +193,7 @@ struct State {
     picker: HWND,
     picker_slot: Slot,
     picker_closed: Option<Instant>,
+    downloads: Vec<Download>,
 }
 
 impl Drop for State {
@@ -296,6 +308,7 @@ impl State {
             picker: null_mut(),
             picker_slot: Slot::Quick,
             picker_closed: None,
+            downloads: Vec::new(),
             config,
             schemas: schemas(),
             view: View::Place(usize::from(after_flower)),
@@ -537,6 +550,7 @@ impl State {
                 store: &mut store,
                 lists: &self.lists,
                 shortcuts: Saved::load(),
+                downloads: &self.downloads,
                 volume,
                 measure,
                 page: Page {
@@ -1037,6 +1051,25 @@ impl State {
                     self.say(format!("The page did not open: {error}"), Vec::new());
                 }
             }
+            Act::Download(item) => self.download(item),
+            Act::StopDownload(item) => {
+                for now in self.downloads.iter().filter(|now| now.item == item) {
+                    now.progress.stop.store(true, Ordering::Relaxed);
+                }
+            }
+            Act::DeleteDownload(item) => {
+                let title = format!("Remove {}?", item.name);
+                let words = "JARVIS needs it to answer in its own words. You can download it again.";
+                if !self.ask_to_remove(&title, words) {
+                    return;
+                }
+                let words = match Shelf::open().map(|shelf| shelf.remove(item)) {
+                    Some(Err(why)) => why,
+                    _ => format!("{} is gone.", item.name),
+                };
+                self.say(words, Vec::new());
+                self.remake();
+            }
             Act::Remove(number) => self.remove_extras(vec![&EXTRAS[number]]),
             Act::RemoveAll => self.remove_extras(system::extras_here()),
             Act::GetBack(number) => {
@@ -1047,6 +1080,59 @@ impl State {
             }
             Act::Slide(_) | Act::Volume | Act::Edit(_) | Act::Adopt => {}
         }
+    }
+
+    fn download(&mut self, item: &'static Item) {
+        let Some(shelf) = Shelf::open() else {
+            return;
+        };
+        if self.downloads.iter().any(|now| now.item == item) {
+            return;
+        }
+        let progress = Arc::new(Progress::default());
+        progress.done.store(shelf.begun(item), Ordering::Relaxed);
+        self.downloads.push(Download {
+            item,
+            progress: Arc::clone(&progress),
+        });
+        let window = self.hwnd as isize;
+        std::thread::spawn(move || {
+            let came: Came = (item, shelf.download(item, &progress));
+            post(window, WM_CAME, 0, came);
+        });
+        unsafe { ui::SetTimer(self.hwnd, COMING, 500, None) };
+        self.remake();
+    }
+
+    /// Only the words on their buttons: a new page would take what is typed.
+    fn show_downloads(&mut self) {
+        for now in &self.downloads {
+            let act = Act::StopDownload(now.item);
+            let label = now.label();
+            let mut parts = self.page.parts.iter_mut();
+            if let Some(part) = parts.find(|part| part.act == act && part.label != label) {
+                part.label = label;
+                part.name();
+                unsafe { gdi::InvalidateRect(part.hwnd, null(), 0) };
+            }
+        }
+    }
+
+    fn came(&mut self, (item, result): Came) {
+        self.downloads.retain(|now| now.item != item);
+        if self.downloads.is_empty() {
+            unsafe { ui::KillTimer(self.hwnd, COMING) };
+        }
+        let name = item.name;
+        self.say(
+            match result {
+                Ok(_) => format!("{name} is here. With both here, start JARVIS again to use them."),
+                Err(Failed::Stopped) => format!("{name} waits. What came is kept."),
+                Err(Failed::Because(why)) => format!("{name}: {why}"),
+            },
+            Vec::new(),
+        );
+        self.remake();
     }
 
     fn ask_to_remove(&self, title: &str, words: &str) -> bool {
@@ -2032,6 +2118,14 @@ unsafe extern "system" fn window_proc(
         }
         WM_KEYS => {
             state.hear_keys();
+            0
+        }
+        WM_CAME => {
+            state.came(*Box::from_raw(lparam as *mut Came));
+            0
+        }
+        ui::WM_TIMER if wparam == COMING => {
+            state.show_downloads();
             0
         }
         ui::WM_TIMER if wparam == LATER => {

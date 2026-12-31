@@ -217,6 +217,12 @@ const NAMES: &[(&str, &str, &str, Unit)] = &[
         Unit::None,
     ),
     (
+        "jarvis.host.model",
+        "JARVIS: AI model",
+        "llm local download lfm qwen granite modèle ia",
+        Unit::None,
+    ),
+    (
         "jarvis.host.dflash2",
         "JARVIS: DFlash2 for LFM 3",
         "ai model llm quicker faster speed vram draft speculative",
@@ -428,6 +434,7 @@ const HINTS: &[(&str, &str)] = &[
     ("echo.words", "Put ; between words"),
     ("gaming.mode", "LyfeOS goes quiet while a game runs"),
     ("performance.mode", "Control Centre says what each one does"),
+    ("jarvis.host.model", "Runs on this PC, without the internet"),
     (
         "jarvis.host.dflash2",
         "Guesses ahead. Adds about 0.5 GB of graphics memory",

@@ -25,6 +25,8 @@ pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-small-latest";
 pub const DEFAULT_VISION_MODEL: &str = "Echo Vision 1";
 pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// A generous but finite cap on screen actions in one task.
+pub const DEFAULT_MAX_ACTIONS: usize = 40;
 /// The big model may have to be loaded first and writes slower.
 const MIN_BIG_TIMEOUT: Duration = Duration::from_secs(120);
 pub(crate) const MISTRAL_URL: &str = "https://api.mistral.ai/v1/chat/completions";
@@ -79,6 +81,8 @@ pub struct PlannerConfig {
     pub vision_url: Option<String>,
     pub vision_model: String,
     pub timeout_ms: u64,
+    /// Screen actions in one task before Echo stops and asks.
+    pub max_actions: usize,
     pub send_screenshots: bool,
     pub primary_send_screenshots: Option<bool>,
     /// Let the Mistral planner see the names and text of on-screen items.
@@ -109,6 +113,7 @@ impl Default for PlannerConfig {
             vision_url: None,
             vision_model: DEFAULT_VISION_MODEL.into(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_actions: DEFAULT_MAX_ACTIONS,
             send_screenshots: false,
             primary_send_screenshots: None,
             mistral_send_screen_text: false,
@@ -375,6 +380,9 @@ impl PlannerConfig {
     fn validate(&self) -> Result<(), String> {
         if self.timeout_ms == 0 {
             return Err("timeout_ms must be greater than zero".into());
+        }
+        if self.max_actions == 0 {
+            return Err("max_actions must be greater than zero".into());
         }
         match self.planner {
             PlannerKind::Lines => {}
@@ -1261,5 +1269,14 @@ mod recipient_tests {
         assert_eq!(config.recipient(), "mistral");
         config.planner = PlannerKind::Lines;
         assert_eq!(config.recipient(), "none");
+    }
+
+    #[test]
+    fn max_actions_has_a_finite_default_and_rejects_zero() {
+        let read = |text| serde_json::from_str::<PlannerConfig>(text).unwrap();
+        assert_eq!(read("{}").max_actions, DEFAULT_MAX_ACTIONS);
+        assert_eq!(read(r#"{"max_actions": 7}"#).max_actions, 7);
+        let error = read(r#"{"max_actions": 0}"#).validate().unwrap_err();
+        assert!(error.contains("max_actions"), "{error}");
     }
 }

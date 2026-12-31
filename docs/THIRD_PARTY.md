@@ -387,3 +387,17 @@ No code, art or text was copied, so there is no notice to carry. Whoever copies 
 | [png](https://github.com/image-rs/image-png) | 0.18.1 | MIT OR Apache-2.0 | Keep notice | Writes the pictures. Build tool only. |
 
 Icons, pointers and theme frames are drawn here, and the sounds are calculated here, without recordings. Icons that we did not draw come from KDE's Breeze, already in the base. Logos of other makers (Steam, Lutris, Bazaar, Waydroid) are left alone.
+
+## crates/ai-downloads (first-party crate, 2026-12-29)
+
+First-party downloader. The idea of a pinned list with checksums comes from the owner's own repository, https://github.com/heylyfe/jarvis at `c2eb54e`; the code is new. Dependencies: `ureq` 2.12.1, `sha2` 0.10.9, `fs2` 0.4.3 and `flate2` 1.1.11 (MIT OR Apache-2.0) and `zip` 9.10.0 (MIT), all unmodified; `Cargo.lock` is the exact list.
+
+These files are downloaded to the person's PC after a press on Download. None is in Git, in the pack or linked in; each runs as or in a separate `llama-server` process. Integrated, not forked: used as published. LyfeOS does not pass them on, so the notices stay with their publishers; shipping one later would need its licence text beside it.
+
+| File | Version | Licence | From |
+|---|---|---|---|
+| `llama-b13708-bin-win-vulkan-x64.zip` | llama.cpp b13708 | MIT | https://github.com/ggml-org/llama.cpp |
+| `LFM3-1.7B-Q4_K_M.gguf` | `cd0c74c5` | LFM Open License 1.0 (free under its revenue limit) | https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF |
+| `Qwen3-1.7B-Q4_K_M.gguf` | `d7f544ee` | Apache-2.0 | https://huggingface.co/unsloth/Qwen3-1.7B-GGUF |
+| `granite-4.0-1b-Q4_K_M.gguf` | `638f3dd9` | Apache-2.0 | https://huggingface.co/ibm-granite/granite-4.0-1b-GGUF |
+| `Qwen3-0.6B-Q4_K_M.gguf` | `50968a44` | Apache-2.0 | https://huggingface.co/unsloth/Qwen3-0.6B-GGUF |
