@@ -7,7 +7,8 @@ while IFS= read -r -d '' part; do
   case $part in DISPLAY=* | XAUTHORITY=* | WAYLAND_DISPLAY=* | XDG_CURRENT_DESKTOP=* | XDG_DATA_DIRS=* | XDG_SESSION_TYPE=*) person_env+=(-E "$part") ;; esac
 done < "/proc/$(pgrep -u test -x $shell | head -n 1)/environ"
 # Through the person's own systemd, so that the PC knows who is sitting at it.
-as_person() { systemd-run --user -M test@ --quiet "${person_env[@]}" "$@" < /dev/null > /dev/null 2>&1; }
+# It counts as running until all it started has ended.
+as_person() { systemd-run --user -M test@ --quiet -p ExitType=cgroup "${person_env[@]}" "$@" < /dev/null > /dev/null 2>&1; }
 android_failed() {
   echo "$1"
   ps -u test -o args | grep -E "kdialog|lyfeos|waydroid|cage"

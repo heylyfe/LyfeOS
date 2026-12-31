@@ -73,7 +73,10 @@ start() {
     for _ in {1..150}; do
         sleep 2
         running || break
-        [ -z "$(apps)" ] || return 0
+        [ -n "$(apps)" ] || continue
+        # It is still opening its home screen, and loses what comes now.
+        own_windows || sleep 4
+        return 0
     done
     stop
     ask --error "<p><b>Android did not start.</b></p><p>Restart the PC and try once more. If it still fails, <b>waydroid log</b> in a terminal says why.</p>"
@@ -89,7 +92,7 @@ run() {
     waydroid "$@"
     own_windows && return
     # Keeps Android's own buttons on the screen, to get back from an app.
-    waydroid show-full-ui
+    waydroid prop set waydroid.active_apps Waydroid
     xdotool search --class '^Waydroid$' windowactivate 2> /dev/null
 }
 
@@ -147,6 +150,7 @@ setup() {
     fi
     rm -rf "$work"
     bar_do close > /dev/null
+    return 0
 }
 
 # install_app FILE [NAME]: until Android has the app NAME, or a new one. Prints the new one.
@@ -206,7 +210,7 @@ remove() {
 
 menu() {
     local choices=(open "Open Android" store "Get apps (F-Droid)")
-    ready_made || { setup && run app launch $store; return; }
+    ready_made || { setup && apps | grep -qx $store && run app launch $store; return; }
     ! running || choices+=(stop "Stop Android, to free its memory")
     choices+=(remove "Remove Android and all its apps…")
     case $(ask --default open --menu "Android apps are in your menu. To install an .apk file, double-click it." "${choices[@]}") in
