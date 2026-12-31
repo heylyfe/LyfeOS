@@ -45,7 +45,7 @@ podman build -q -t freerdp - <<< $'FROM fedora:44\nRUN dnf5 -y --setopt=install_
 
 Xvfb $DISPLAY -screen 0 1600x1000x24 > /dev/null 2>&1 &
 sleep 2
-xfwm4 --compositor=off > /dev/null 2>&1 &
+xfwm4 --compositor=on > /dev/null 2>&1 &
 sleep 3
 xsetroot -solid '#31456a'
 
@@ -65,6 +65,8 @@ check() { # check NAME SECONDS command...
     local name=$1 from=$SECONDS; shift
     if until_ok "$@"; then echo "ok    $name ($((SECONDS - from)) s)"; else echo "WRONG $name"; failed=1; fi
 }
+# The X of this one is grey: it closes with its button.
+close_teacup() { for id in $(windows "Teacup is open"); do xdotool windowactivate "$id"; sleep 1; xdotool key Return; done; }
 entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
 
 echo "== Setup"
@@ -113,13 +115,15 @@ sleep 10; picture 3-two-programs; cat ~/Documents/check.txt
 xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null; xprop -root _NET_CLIENT_LIST
 
 echo "== Closing them ends the connection, and later that PC"
-for name in "Teacup is open" "Notepad"; do for id in $(windows "$name"); do xdotool windowactivate "$id" key alt+F4; sleep 1; done; done
+close_teacup; sleep 2
+for id in $(windows "Notepad"); do xdotool windowactivate "$id"; sleep 1; xdotool key alt+F4; sleep 1; done
+sleep 5; picture 3-all-closed; xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null
 check "FreeRDP ends" 240 bash -c '! pgrep -x xfreerdp'
 sleep 5
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "a program opens again while Windows still runs" 60 windows "Teacup is open"
 picture 4-again
-for id in $(windows "Teacup is open"); do xdotool windowactivate "$id" key alt+F4; done
+close_teacup
 check "FreeRDP ends again" 240 bash -c '! pgrep -x xfreerdp'
 
 echo "== The whole desktop"
@@ -134,7 +138,7 @@ echo "== A program after the desktop, from a PC that is off"
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "the program opens" 240 windows "Teacup is open"
 picture 6-after-desktop
-for id in $(windows "Teacup is open"); do xdotool windowactivate "$id" key alt+F4; done
+close_teacup
 check "that PC turns off by itself" 700 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
 journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log"
 tail -n 5 "$out/machine.log"

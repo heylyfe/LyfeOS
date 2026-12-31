@@ -47,7 +47,7 @@ power_on() {
         --device /dev/kvm -p 127.0.0.1:$port:3389/tcp \
         -v "$root/disk:/storage:Z" \
         -e RAM_SIZE=${gb}G -e CPU_CORES=$cores -e DISK_SIZE=128G -e BOOT_MODE=windows_secure \
-        -e USERNAME=lyfeos -e PASSWORD -e NETWORK=user -e SAMBA=N -e DISPLAY=none \
+        -e USERNAME=lyfeos -e PASSWORD -e NETWORK=user -e SAMBA=N -e DISPLAY=disabled \
         --add-host={dl.bobpony.com,files.dog,download.testip.xyz,computernewb.com,archive.org,worproject.com}:127.0.0.1 \
         "$@" $image
 }

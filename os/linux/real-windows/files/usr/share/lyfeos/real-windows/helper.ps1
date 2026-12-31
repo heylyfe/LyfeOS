@@ -42,6 +42,11 @@ public static class Icons {
 }
 '@
 
+function Write-Problem($what) {
+    # Most often LyfeOS is not connected right now, and then this fails too.
+    try { [IO.File]::WriteAllText("$share\problem", "$(Get-Date) $what $($what.Exception.InnerException) $($what.ScriptStackTrace)") } catch { }
+}
+
 function Update-Menu {
     $script:apps = @{}
     $found = @()
@@ -69,7 +74,11 @@ function Update-Menu {
     New-Item -ItemType Directory -Force "$share\icons" | Out-Null
     foreach ($id in $new) {
         if (-not (Test-Path "$share\icons\$id.png")) {
-            try { [Icons]::Save($script:apps[$id].Path, "$share\icons\$id.png") } catch { }
+            # A program without a picture is still one to show.
+            try {
+                [Icons]::Save($script:apps[$id].Path, "$env:TEMP\LyfeOS.png")
+                Copy-Item "$env:TEMP\LyfeOS.png" "$share\icons\$id.png"
+            } catch { Write-Problem $_ }
         }
     }
     [IO.File]::WriteAllText("$share\menu", "$text`n", $utf8)
@@ -104,8 +113,7 @@ while ($true) {
             $next = (Get-Date).AddSeconds(5)
         }
     } catch {
-        # Most often LyfeOS is not connected right now, and then this fails too.
-        try { [IO.File]::WriteAllText("$share\problem", "$(Get-Date) $_ $($_.ScriptStackTrace)") } catch { }
+        Write-Problem $_
     }
     Start-Sleep -Milliseconds 300
 }
