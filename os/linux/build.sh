@@ -47,6 +47,9 @@ for folder in files made; do
 done
 if [ -f /ctx/look/build.sh ]; then bash /ctx/look/build.sh; fi
 
+# JARVIS. After the look, which brings XFCE.
+bash /ctx/jarvis/build.sh
+
 # Files, wallpaper and Wi-Fi from Windows. After the look, which brings XFCE.
 bash /ctx/move-in/build.sh
 

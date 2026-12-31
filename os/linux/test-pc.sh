@@ -33,6 +33,7 @@ UNIT
     -smbios type=11,path="$work/test.sh" \
     -smbios type=11,path="$work/systemd.extra-unit.lyfeos-test.service" \
     -smbios type=11,path="$work/systemd.unit-dropin.graphical.target~test" \
+    -audiodev none,id=sound -device intel-hda -device hda-duplex,audiodev=sound \
     -device virtio-vga -display none -device qemu-xhci -device usb-tablet -nic user,model=virtio-net-pci \
     -serial file:"$log" -monitor unix:"$work/monitor",server,nowait \
     -qmp unix:"$work/qmp",server,nowait "$@" &

@@ -1,5 +1,7 @@
 # LyfeOS for Linux: Bazzite with our name on it. See docs/linux/README.md.
-FROM ghcr.io/ublue-os/bazzite:stable
+FROM ghcr.io/ublue-os/bazzite:stable AS jarvis
+RUN --mount=type=bind,source=jarvis,target=/ctx bash /ctx/make.sh
 
-RUN --mount=type=bind,source=.,target=/ctx bash /ctx/build.sh
+FROM ghcr.io/ublue-os/bazzite:stable
+RUN --mount=type=bind,source=.,target=/ctx --mount=type=bind,from=jarvis,source=/out,target=/jarvis bash /ctx/build.sh
 RUN bootc container lint
