@@ -22,8 +22,8 @@ welcome_failed() {
 for _ in {1..300}; do picked 2> /dev/null && break; sleep 3; done
 picked || welcome_failed
 echo TEST-WELCOME-WORKED
-# The window writes the file just before it is gone, so wait for both.
-closed() { [ -e /var/home/test/.config/lyfeos/welcome-seen ] && ! pgrep -u test -x lyfeos-welcome > /dev/null; }
+# It writes welcome-seen just before it ends.
+closed() { [ -e /var/home/test/.config/lyfeos/welcome-seen ] && ! pgrep -u test -x lyfeos-welcome; }
 for _ in {1..30}; do closed && break; sleep 2; done
 closed || welcome_failed
 echo TEST-WELCOME-CLOSED
