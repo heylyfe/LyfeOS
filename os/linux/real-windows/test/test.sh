@@ -68,12 +68,11 @@ check() { # check NAME SECONDS command...
 # The X of this one is grey: it closes with its button.
 close_teacup() {
     local id
-    id=$(windows "Teacup is open" | head -n 1)
-    xdotool mousemove --window "$id" 200 12 click 1; sleep 2; xdotool key Return; sleep 3
-    windows "Teacup is open" > /dev/null || { echo "ok    Enter closed it"; return; }
-    echo "note  Enter did not close it, focus is on: $(xdotool getwindowfocus getwindowname)"
-    xdotool mousemove --window "$id" 371 267 click 1; sleep 3
-    windows "Teacup is open" > /dev/null && { echo "WRONG its button does not close it"; failed=1; }
+    for id in $(windows "Teacup is open"); do
+        xdotool windowactivate "$id"; sleep 2
+        xdotool mousemove --window "$id" 371 267 click 1; sleep 3
+    done
+    check "Teacup closes with its button" 5 bash -c '! xdotool search --onlyvisible --name "Teacup is open"'
 }
 entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
 
