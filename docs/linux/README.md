@@ -65,6 +65,7 @@ Try "Set a timer for ten minutes" or "What's the capital of France?".
 2. Press **Ctrl+Alt+J** and say "Echo, open downloads" or "Echo, close this window".
 
 - **It asks first** before a risky step, with **Yes** and **No** on the pill. No answer in 30 seconds is a no.
+- **To stop it,** move the mouse for about a second.
 - **Long jobs need the bigger brain.** Pick Gemma 4 12B as the bigger brain and download it, about 7 GB. It loads only when it is needed.
 - **Say "Summon Gemma"** to talk to Gemma yourself. The pill turns gold and says Gemma. "Back to LFM three" ends it.
 - Some programs, many made with web technology, do not say what is on their window. Echo cannot click in those.
