@@ -178,6 +178,7 @@ while ($true) {
         }
     } catch {
         Write-Problem $_
+        Start-Sleep 2 # Nobody is connected, most likely. Windows notes each error.
     }
     Start-Sleep -Milliseconds 300
 }
