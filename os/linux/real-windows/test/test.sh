@@ -132,7 +132,7 @@ xdotool search --onlyvisible --name "Teacup Setup" windowactivate key Return; sl
 xdotool search --onlyvisible --name "Teacup Setup" windowactivate key Return
 check "it is in the menu" 60 entry Teacup
 cp ~/rdp.log ~/said "$out/"
-cat "$root/shared/menu" "$root/shared/problem"
+cat "$root/shared/menu" "$root/shared/log"
 entry Teacup > /dev/null || exit 1
 cat "$(entry Teacup)"; ls -l "$root/shared/icons"; cp "$root"/shared/icons/*.png "$out/" 2> /dev/null
 
@@ -189,7 +189,7 @@ tail -n 5 ~/said
 echo "== A program after the desktop, from a PC that is off"
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "the program opens" 300 windows "Teacup is open"
-picture 6-after-desktop; cat "$root/shared/problem" 2> /dev/null; grep "ended with" ~/rdp.log | tail -n 4
+picture 6-after-desktop; sleep 3; cat "$root/shared/log"; grep "ended with" ~/rdp.log | tail -n 4
 if [ $failed = 1 ]; then # What does that Windows show?
     pkill -x lyfeos-xfreerdp; pkill -f "lyfeos-real-windows start"; sleep 3
     lyfeos-real-windows desktop & sleep 40; picture 7-why; cp ~/rdp.log ~/said "$out/"; exit 1

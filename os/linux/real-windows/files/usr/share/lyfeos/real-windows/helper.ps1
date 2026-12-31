@@ -6,11 +6,12 @@
 #   menu          a line with ID, tab, name for each program, then "end"
 #   icons\ID.png
 #   shown         there when what was asked for has a window, with whose windows there are
-#   problem       the last thing that went wrong here
+#   log           what went wrong here
 $ErrorActionPreference = 'Stop'
 $share = '\\tsclient\LyfeOS'
 $known = "$env:LOCALAPPDATA\LyfeOS-known.txt"
 $alive = "$env:LOCALAPPDATA\LyfeOS-alive.txt" # who runs this, written again on each round
+$log = "$env:LOCALAPPDATA\LyfeOS-log.txt"
 $utf8 = New-Object Text.UTF8Encoding($false)
 $apps = @{}
 $last = ''
@@ -63,9 +64,15 @@ public static class OpenWindows {
 }
 '@
 
+function Write-Log($text) {
+    if ($text -eq $script:said) { return }
+    $script:said = $text
+    [IO.File]::AppendAllText($log, "$(Get-Date -Format 'HH:mm:ss') $PID $text`n")
+    $script:sent = $false
+}
+
 function Write-Problem($what) {
-    # Most often LyfeOS is not connected right now, and then this fails too.
-    try { [IO.File]::WriteAllText("$share\problem", "$(Get-Date) $what $($what.Exception.InnerException) $($what.ScriptStackTrace)") } catch { }
+    Write-Log "$what $($what.Exception.InnerException) $($what.ScriptStackTrace)"
 }
 
 function Update-Menu {
@@ -106,6 +113,9 @@ function Update-Menu {
     $script:last = $text
 }
 
+if ((Test-Path $log) -and (Get-Item $log).Length -gt 50000) { Remove-Item $log }
+Write-Log 'started'
+
 # Each connection starts this again. One is enough, unless that one hangs.
 if (Test-Path $alive) {
     $other = Get-Process -Id ([int][IO.File]::ReadAllText($alive)) -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'powershell' -and $_.Id -ne $PID }
@@ -119,7 +129,10 @@ if (Test-Path $alive) {
 while ($true) {
     try {
         [IO.File]::WriteAllText($alive, $PID)
-        foreach ($request in Get-ChildItem "$share\do" -File) {
+        $asked = Get-Date
+        $requests = Get-ChildItem "$share\do" -File
+        if (((Get-Date) - $asked).TotalSeconds -gt 2) { Write-Log "LyfeOS took $(((Get-Date) - $asked).TotalSeconds) seconds" }
+        foreach ($request in $requests) {
             $what, $name = [IO.File]::ReadAllText($request.FullName).TrimEnd("`n") -split ' ', 2
             $failed = $null
             # Taken: what happens now may take long, and is done once.
@@ -147,6 +160,10 @@ while ($true) {
                 Add-Type -AssemblyName System.Windows.Forms
                 [Windows.Forms.MessageBox]::Show($failed, 'Real Windows') | Out-Null
             }
+        }
+        if (-not $sent) {
+            Copy-Item $log "$share\log"
+            $sent = $true
         }
         # The menu waits: it takes seconds, and by then that window may be closed again.
         if ($waiting -gt (Get-Date)) {
