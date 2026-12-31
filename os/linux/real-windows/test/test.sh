@@ -24,12 +24,13 @@ S
 printf '#!/usr/bin/bash\necho "TELL $*" >> ~/said\n' > "$work/bin/notify-send"
 printf '#!/usr/bin/bash\ncase $* in *setLabelText*) echo "$4" > ~/progress ;; *) echo false ;; esac\n' > "$work/bin/qdbus-qt6"
 # LyfeOS has Fedora's FreeRDP.
-cat > "$work/bin/xfreerdp" <<'S'
+cat > "$work/bin/lyfeos-xfreerdp" <<'S'
 #!/usr/bin/bash
 cat <&3 > /tmp/rdp.args
 sed '/^\/p:/d' /tmp/rdp.args >> ~/rdp.log
-sed -i '/^\/sound$/d; /^\/microphone$/d' /tmp/rdp.args
-podman run --rm --init --network host --userns keep-id -e DISPLAY -e HOME -v /tmp:/tmp -v "$HOME:$HOME" freerdp xfreerdp /args-from:file:/tmp/rdp.args >> ~/rdp.log 2>&1
+sed -i '/^\/sound$/d; /^\/microphone$/d; s/^\/log-level:.*/\/log-level:WARN/' /tmp/rdp.args
+echo /log-filters:com.freerdp.client.x11:TRACE >> /tmp/rdp.args
+podman run --rm --init --network host --userns keep-id -e DISPLAY -e HOME -v /tmp:/tmp -v "$HOME:$HOME" freerdp lyfeos-xfreerdp /args-from:file:/tmp/rdp.args >> ~/rdp.log 2>&1
 code=$?
 echo "== $(date +%T) ended with $code" >> ~/rdp.log
 exit $code
@@ -41,7 +42,13 @@ cat > "$work/bin/podman" <<'S'
 exec /usr/bin/podman "$@"
 S
 chmod +x "$work/bin/"*
-podman build -q -t freerdp - <<< $'FROM fedora:44\nRUN dnf5 -y --setopt=install_weak_deps=False install freerdp' || exit
+podman build -t freerdp -f - "$here/.." > "$out/freerdp.log" 2>&1 <<'S' &
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf5 -y --setopt=install_weak_deps=False install freerdp
+COPY freerdp.sh freerdp.patch /src/
+RUN bash /src/freerdp.sh /usr/bin/lyfeos-xfreerdp
+S
+freerdp=$!
 
 Xvfb $DISPLAY -screen 0 1600x1000x24 > /dev/null 2>&1 &
 sleep 2
@@ -69,10 +76,12 @@ check() { # check NAME SECONDS command...
 close_teacup() {
     local id
     for id in $(windows "Teacup is open"); do
-        xdotool windowactivate "$id"; sleep 2
-        xdotool mousemove --window "$id" 371 267 click 1; sleep 3
+        # At once, as a person does: the click must not go to what was in front before.
+        xdotool windowactivate --sync "$id" mousemove --window "$id" 371 267 click 1; sleep 3
     done
     check "Teacup closes with its button" 5 bash -c '! xdotool search --onlyvisible --name "Teacup is open"'
+    [ -z "$(windows "Teacup is open")" ] && return
+    picture stuck; cp ~/rdp.log ~/said "$out/"; exit 1
 }
 entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
 
@@ -86,6 +95,7 @@ for i in {1..35}; do
     journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log" 2>&1
 done
 kill $setup 2> /dev/null && picture 1-setup-stuck
+wait $freerdp || { echo "WRONG FreeRDP was not built"; tail -n 20 "$out/freerdp.log"; exit 1; }
 cat ~/said
 [ -e "$root/ready" ] || { echo "WRONG Windows is not ready"; tail -n 40 "$out/machine.log"; tail -n 60 ~/rdp.log; exit 1; }
 echo "ok    Windows is ready after $((SECONDS / 60)) minutes"
@@ -121,23 +131,31 @@ check "it can write in Documents" 60 test -s ~/Documents/check.txt
 sleep 10; picture 3-two-programs; cat ~/Documents/check.txt
 xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null; xprop -root _NET_CLIENT_LIST
 
+echo "== Switching between them"
+teacup=$(windows "Teacup is open" | head -n 1) notepad=$(windows "Notepad" | head -n 1)
+xdotool windowactivate --sync "$teacup"; sleep 1
+xdotool windowactivate --sync "$notepad" key h i; sleep 2; picture 3-typed
+check "typing goes to the window in front" 5 windows "hi - Notepad"
+xdotool mousemove --window "$notepad" 24 58 click 1; sleep 3; picture 3-menu
+xdotool key Escape; sleep 1
+
 echo "== Closing them ends the connection, and later that PC"
 close_teacup; sleep 2
 for id in $(windows "Notepad"); do xdotool windowactivate "$id"; sleep 1; xdotool key alt+F4; sleep 1; done
 sleep 5; picture 3-all-closed; xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null
-check "FreeRDP ends" 240 bash -c '! pgrep -x xfreerdp'
+check "FreeRDP ends" 240 bash -c '! pgrep -x lyfeos-xfreerdp'
 sleep 5
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "a program opens again while Windows still runs" 60 windows "Teacup is open"
 picture 4-again
 close_teacup
-check "FreeRDP ends again" 240 bash -c '! pgrep -x xfreerdp'
+check "FreeRDP ends again" 240 bash -c '! pgrep -x lyfeos-xfreerdp'
 
 echo "== The whole desktop"
 lyfeos-real-windows desktop &
 check "the desktop opens" 200 windows "Real Windows"
 sleep 40; picture 5-desktop
-pkill -x xfreerdp
+pkill -x lyfeos-xfreerdp
 check "that PC is off after it" 130 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
 tail -n 5 ~/said
 

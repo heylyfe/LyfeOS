@@ -64,7 +64,7 @@ rdp() {
             share+=("/drive:$(plain "${path##*/}"),$path")
     done
     # The other end is this PC, so its certificate has nothing to prove.
-    xfreerdp /args-from:fd:3 3< <(printf '%s\n' "/v:127.0.0.1:$port" /u:lyfeos "/p:$(< "$root/password")" \
+    lyfeos-xfreerdp /args-from:fd:3 3< <(printf '%s\n' "/v:127.0.0.1:$port" /u:lyfeos "/p:$(< "$root/password")" \
         /cert:ignore /sound /microphone /log-level:ERROR "/drive:LyfeOS,$root/shared" "${share[@]}" "$@")
 }
 

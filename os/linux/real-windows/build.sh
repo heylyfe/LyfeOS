@@ -8,6 +8,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 dnf5 -y install --setopt=install_weak_deps=False freerdp
 rm -rf /var/cache/libdnf5
 cp -r --no-preserve=ownership "$here/files/." /
+# Our FreeRDP needs the libraries of the same version. From ../Containerfile.
+install -m 755 /freerdp/lyfeos-xfreerdp /usr/bin/
+[ "$(lyfeos-xfreerdp --version)" = "$(xfreerdp --version)" ]
 
 # An .exe keeps opening with Wine. This one is under "Open with".
 defaults=/etc/xdg/mimeapps.list
@@ -19,4 +22,4 @@ done
 update-desktop-database /usr/share/applications
 
 # Stop the build if something this counts on is gone.
-command -v podman xfreerdp kdialog qdbus-qt6 flock notify-send xdg-user-dir systemd-run > /dev/null
+command -v podman lyfeos-xfreerdp kdialog qdbus-qt6 flock notify-send xdg-user-dir systemd-run > /dev/null
