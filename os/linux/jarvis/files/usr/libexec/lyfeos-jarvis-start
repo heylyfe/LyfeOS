@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+# What "Start Jarvis with the desktop" in its settings puts in the autostart.
+exec lyfeos-jarvis start

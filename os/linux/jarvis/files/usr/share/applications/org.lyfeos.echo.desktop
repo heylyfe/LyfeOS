@@ -1,0 +1,10 @@
+[Desktop Entry]
+# Not for the menu: KWin gives the screen and the mouse only to a program whose desktop file asks for them.
+Type=Application
+Name=Echo
+Comment=The hands of JARVIS
+Icon=org.lyfeos.jarvis
+Exec=/usr/lib/lyfeos-jarvis/desktop-agent echo
+NoDisplay=true
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
