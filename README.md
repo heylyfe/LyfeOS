@@ -173,7 +173,11 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 
 ## What is new, and how to test it
 
+<<<<<<< HEAD
 **JARVIS and Echo, 31 December 2026.** Echo is the part that uses the mouse and keyboard for you. Everything below is new in the code. **None of it has been tried on a real home PC, a real microphone or a real graphics card.**
+=======
+**JARVIS and Echo, 29 to 31 December 2026.** Echo is the part that uses the mouse and keyboard for you. Everything below is new in the code. **None of it has been tried on a real home PC, a real microphone or a real graphics card.**
+>>>>>>> 78a2ac6bce0e99b27ee534e9301801f27504ca7e
 
 | New | What it does |
 |---|---|
@@ -183,12 +187,14 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 | **A card after a long job** | A task of 30 seconds or more ends with a card that lists what Echo did, with **Undo last action** |
 | **Echo notices it is stuck** | It stops when it repeats the same click, goes back and forth, or nothing changes on screen |
 | **Download the AI in Settings** | JARVIS, "What JARVIS thinks with": pick a model, then download it and its engine. A stopped download goes on later |
+| **Choose what JARVIS hears with** | JARVIS, "What JARVIS hears with": Cohere Transcribe 2 Nano is the usual one, and there are three others and TinyASR. In a test with 320 real commands Nano got 189 fully right, TinyASR 141 |
 | **JARVIS hears better** | The first words are no longer cut off, a question no longer answers an old "are you sure?", and an unplugged microphone comes back by itself |
 
 **1. Run the automatic tests.** Needs no microphone, model or AI. For an AI agent, this is the place to start:
 
 ```powershell
 foreach ($crate in 'crates/ai-downloads', 'crates/hotkeys', 'services/voice', 'services/voice-tinyasr',
+    'services/voice-transcribe',
     'apps/jarvis', 'apps/jarvis-pill', 'apps/jarvis-host', 'apps/desktop-agent', 'apps/settings', 'apps/settings/app') {
   cargo test --locked --manifest-path "$crate/Cargo.toml"
   if ($LASTEXITCODE) { Write-Host "FAILED: $crate" -ForegroundColor Red }
@@ -207,6 +213,7 @@ cargo run --locked --release --manifest-path apps/settings/app/Cargo.toml
 2. Pick Qwen3 0.6B, the smallest (397 MB), and press **Download**.
 3. Press **Stop** halfway, close Settings and open it again. You should see **Go on**, and it continues from there.
 4. Download the engine too (31 MB). Both rows should say "On this PC".
+5. Under "What JARVIS hears with", press **Download** at Cohere Transcribe 2 Nano (528 MB). The voice detector comes with it.
 
 The files are in `%LOCALAPPDATA%\LyfeOS\AI`. **Remove** deletes them.
 

@@ -9,6 +9,7 @@ mod gemma;
 mod gpu_answer;
 mod host;
 mod hotkey;
+mod listening;
 mod media_control;
 mod model_keeper;
 mod notes;
@@ -31,6 +32,7 @@ pub use host::{run_host, FakeAudioInput, HostControl, HostRenderer, VoiceHost};
 #[cfg(windows)]
 pub use hotkey::WindowsHotkey;
 pub use hotkey::{platform_hotkey, HotkeyBackend, NoopHotkey};
+pub use listening::{find_speech, Listening, SpeechModel};
 pub use notes::{NoteReading, NoteVault, MAX_NOTE_CHARS};
 #[cfg(windows)]
 pub use own_memory::engines_memory;

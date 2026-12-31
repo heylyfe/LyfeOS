@@ -28,6 +28,7 @@ version_check v0.9.5
 crypto-common v0.1.7
 generic-array v0.14.7 (*)
 typenum v1.20.1
+serde_json v1.0.157 (*)
 transcribe-cpp v0.6.0
 log v0.4.35
 thiserror v2.0.21

@@ -13,7 +13,7 @@ use hotkeys::{Group, Saved, Shortcut};
 use settings::night::DARK_WHEN;
 use settings::{
     SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
-    JARVIS_HOST_MODEL, JARVIS_PILL_COMPANION,
+    JARVIS_HOST_MODEL, JARVIS_HOST_SPEECH, JARVIS_PILL_COMPANION,
 };
 use settings_app::checkup;
 use settings_app::extras::EXTRAS;
@@ -387,7 +387,8 @@ impl Builder<'_> {
                 Row::Block(Block::Shortcuts(group)) => self.shortcuts(*group),
                 Row::Block(Block::ShortcutsBack) => self.shortcuts_back(),
                 Row::Block(Block::Crashes) => self.crashes(),
-                Row::Block(Block::Downloads) => self.downloads(),
+                Row::Block(Block::Downloads) => self.thinking(),
+                Row::Block(Block::SpeechDownloads) => self.hearing(),
                 Row::Block(Block::Measure) => self.measure(),
                 Row::Block(Block::WholePc) => self.whole_pc(),
                 Row::Block(Block::MoveWifi) => {
@@ -1263,15 +1264,30 @@ impl Builder<'_> {
         }
     }
 
-    fn downloads(&mut self) {
-        let Some(shelf) = Shelf::open() else {
-            return;
-        };
+    fn thinking(&mut self) {
         let chosen = match self.store.get(JARVIS_HOST_MODEL) {
             Ok(SettingValue::String(id)) => ai_downloads::model(&id),
             _ => &ai_downloads::MODELS[0],
         };
-        for item in [chosen, &ai_downloads::ENGINE] {
+        self.downloads([chosen, &ai_downloads::ENGINE]);
+    }
+
+    fn hearing(&mut self) {
+        let chosen = match self.store.get(JARVIS_HOST_SPEECH) {
+            Ok(SettingValue::String(id)) => ai_downloads::speech(&id),
+            _ => Some(&ai_downloads::SPEECH[0]),
+        };
+        // TinyASR has nothing to download.
+        if let Some(chosen) = chosen {
+            self.downloads([chosen, &ai_downloads::VOICE_DETECTOR]);
+        }
+    }
+
+    fn downloads(&mut self, items: [&'static Item; 2]) {
+        let Some(shelf) = Shelf::open() else {
+            return;
+        };
+        for item in items {
             let from = format!("{} licence, from {}", item.licence, item.source);
             let remove = self.words(Act::DeleteDownload(item), "Remove");
             let (hint, ends) = if let Some(now) = self.downloads.iter().find(|it| it.item == item) {

@@ -1,4 +1,4 @@
-//! The AI engine and the models JARVIS can run: downloads one file, checks it
+//! The AI engine and the models JARVIS can run and listen with: downloads one file, checks it
 //! against a fixed SHA-256, and finds it again. It starts nothing by itself.
 //!
 //! Every file is pinned to one version. A new one is a change here, with its
@@ -18,7 +18,8 @@ const UNPACKED: u64 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Item {
-    /// What the setting `jarvis.host.model` says. The engine's is not saved.
+    /// What the setting `jarvis.host.model` or `jarvis.host.speech` says. The
+    /// engine's and the voice detector's are not saved.
     pub id: &'static str,
     pub name: &'static str,
     pub about: &'static str,
@@ -103,6 +104,73 @@ pub const MODELS: [Item; 4] = [
 /// The model with this id, or the usual one.
 pub fn model(id: &str) -> &'static Item {
     MODELS.iter().find(|it| it.id == id).unwrap_or(&MODELS[0])
+}
+
+/// What JARVIS can hear with, all run by `services/voice-transcribe`. The first
+/// one is the usual one.
+pub const SPEECH: [Item; 4] = [
+Item {
+    id: "cohere-nano",
+    name: "Cohere Transcribe 2 Nano",
+    about: "Good and quick",
+    licence: "Apache 2.0",
+    source: "handy-computer",
+    file: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf",
+    bytes: 527_797_280,
+    sha256: "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+},
+Item {
+    id: "cohere-transcribe-2",
+    name: "Cohere Transcribe 2",
+    about: "Most accurate. Takes 2.4 GB of memory",
+    licence: "Apache 2.0",
+    source: "handy-computer",
+    file: "cohere-transcribe-2.0-Q8_0.gguf",
+    url: "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/cohere-transcribe-2.0-Q8_0.gguf",
+    bytes: 2_352_361_856,
+    sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
+},
+Item {
+    id: "qwen3-asr-1.7b",
+    name: "Qwen3-ASR 1.7B",
+    about: "As accurate, slower, 2.5 GB of memory",
+    licence: "Apache 2.0",
+    source: "handy-computer",
+    file: "Qwen3-ASR-1.7B-Q8_0.gguf",
+    url: "https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f/Qwen3-ASR-1.7B-Q8_0.gguf",
+    bytes: 2_185_030_624,
+    sha256: "9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7",
+},
+Item {
+    id: "parakeet-ultra",
+    name: "Parakeet Ultra",
+    about: "Quick. For English, not for French",
+    licence: "CC BY 4.0",
+    source: "handy-computer",
+    file: "parakeet-ultra-Q8_0.gguf",
+    url: "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf",
+    bytes: 740_363_168,
+    sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
+},
+];
+
+/// The models in [`SPEECH`] invent sentences on silence without it.
+pub const VOICE_DETECTOR: Item = Item {
+    id: "silero-vad-v6.2",
+    name: "Silero voice detector",
+    about: "Tells speech from silence",
+    licence: "MIT",
+    source: "handy-computer",
+    file: "silero-vad-v6.2-F32.gguf",
+    url: "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+    bytes: 1_241_056,
+    sha256: "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+};
+
+/// None for TinyASR, which has no download.
+pub fn speech(id: &str) -> Option<&'static Item> {
+    SPEECH.iter().find(|it| it.id == id)
 }
 
 /// How far a download is, and the wish to stop it. Shared with its thread.

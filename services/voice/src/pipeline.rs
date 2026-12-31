@@ -139,6 +139,9 @@ pub struct VoicePipeline {
     newest_draft: Arc<AtomicU64>,
     /// Milliseconds between drafts while the person talks. 0 waits for a pause.
     draft_every: Arc<AtomicU64>,
+    /// What the last reading allows, for when the next talk starts. A slow
+    /// model must not begin to read a short request just before it ends.
+    draft_pace: Arc<AtomicU64>,
     next_text_segment_id: AtomicU64,
 }
 
@@ -178,6 +181,7 @@ impl VoicePipeline {
             push_to_talk: AtomicBool::new(false),
             newest_draft: Arc::default(),
             draft_every: Arc::default(),
+            draft_pace: Arc::new(AtomicU64::new(DRAFT_EVERY_MS)),
             next_text_segment_id: AtomicU64::new(1_000_000_000),
         })
     }
@@ -472,7 +476,8 @@ impl VoicePipeline {
                 } => {
                     self.metrics.segment_started();
                     if self.core.wants_drafts() {
-                        self.draft_every.store(DRAFT_EVERY_MS, Ordering::Release);
+                        let pace = self.draft_pace.load(Ordering::Acquire);
+                        self.draft_every.store(pace, Ordering::Release);
                     }
                     if self.config.barge_in {
                         self.interrupt_speech(Some(segment_id));
@@ -507,6 +512,7 @@ impl VoicePipeline {
         let language = self.config.language;
         let newest_draft = Arc::clone(&self.newest_draft);
         let draft_every = Arc::clone(&self.draft_every);
+        let draft_pace = Arc::clone(&self.draft_pace);
         thread::Builder::new()
             .name("voice-processing".to_string())
             .spawn(move || {
@@ -529,10 +535,9 @@ impl VoicePipeline {
                                 .map(|said| (segment.end_sample, said));
                             let took = started.elapsed().as_millis() as u64;
                             let more = drafted.as_ref().is_some_and(|(_, said)| core.draft(said));
-                            let every = match more {
-                                true => DRAFT_EVERY_MS.max(took * DRAFT_SHARE),
-                                false => 0,
-                            };
+                            let pace = DRAFT_EVERY_MS.max(took * DRAFT_SHARE);
+                            draft_pace.store(pace, Ordering::Release);
+                            let every = if more { pace } else { 0 };
                             draft_every.store(every, Ordering::Release);
                         }
                         WorkerCommand::Stop(segment) => {
@@ -1119,6 +1124,7 @@ mod tests {
         drafts: AtomicU64,
         /// Drafts it wants while the person talks.
         wants: u64,
+        takes: Duration,
         next: MockCoreAdapter,
     }
 
@@ -1143,6 +1149,7 @@ mod tests {
             on_partial: &mut dyn FnMut(Transcription),
         ) -> VoiceResult<Transcription> {
             self.reads.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(self.takes);
             self.inner.transcribe(segment, language, cancel, on_partial)
         }
     }
@@ -1182,6 +1189,7 @@ mod tests {
                 reads: AtomicU64::new(0),
                 drafts: AtomicU64::new(0),
                 wants,
+                takes: Duration::ZERO,
                 next: MockCoreAdapter::new(),
             });
             let (events, _receiver) = mpsc::channel();
@@ -1202,6 +1210,47 @@ mod tests {
             pipeline.run().unwrap();
             assert_eq!(counts.drafts.load(Ordering::SeqCst), drafts);
         }
+    }
+
+    #[test]
+    fn a_slow_model_does_not_read_a_short_request_before_it_ends() {
+        let mut script = Vec::new();
+        for _ in 0..2 {
+            script.extend((0..20).map(|_| (true, vec![0.4; 30 * 16])));
+            script.extend((0..150).map(|_| (false, vec![0.0; 30 * 16])));
+        }
+        let input = Arc::new(ScriptedPushToTalkInput {
+            pipeline: Mutex::new(Weak::new()),
+            script,
+            pace: Duration::from_millis(3),
+        });
+        let counts = Arc::new(Counts {
+            inner: MockAsrProvider::new("test", Language::English),
+            reads: AtomicU64::new(0),
+            drafts: AtomicU64::new(0),
+            wants: 0,
+            takes: Duration::from_millis(160),
+            next: MockCoreAdapter::new(),
+        });
+        let (events, _receiver) = mpsc::channel();
+        let pipeline = Arc::new(
+            VoicePipeline::new(
+                PipelineConfig::default(),
+                input.clone(),
+                counts.clone(),
+                counts.clone(),
+                Arc::new(MockTtsProvider::default()),
+                Arc::new(MockAudioOutput::default()),
+                Box::new(DisabledWakeWord),
+                events,
+            )
+            .unwrap(),
+        );
+        *input.pipeline.lock().unwrap() = Arc::downgrade(&pipeline);
+        pipeline.run().unwrap();
+        // The first shows how slow it is. The second is read once, whole.
+        assert_eq!(counts.drafts.load(Ordering::SeqCst), 1);
+        assert_eq!(counts.reads.load(Ordering::SeqCst), 3);
     }
 
     #[derive(Default)]
@@ -1293,6 +1342,7 @@ mod tests {
                 reads: AtomicU64::new(0),
                 drafts: AtomicU64::new(0),
                 wants: 0,
+                takes: Duration::ZERO,
                 next: MockCoreAdapter::new(),
             });
             let (events, receiver) = mpsc::channel();

@@ -1051,7 +1051,13 @@ impl State {
                     self.say(format!("The page did not open: {error}"), Vec::new());
                 }
             }
-            Act::Download(item) => self.download(item),
+            Act::Download(item) => {
+                self.download(item);
+                // Too small to ask for on its own.
+                if ai_downloads::SPEECH.contains(item) {
+                    self.download(&ai_downloads::VOICE_DETECTOR);
+                }
+            }
             Act::StopDownload(item) => {
                 for now in self.downloads.iter().filter(|now| now.item == item) {
                     now.progress.stop.store(true, Ordering::Relaxed);
@@ -1059,7 +1065,12 @@ impl State {
             }
             Act::DeleteDownload(item) => {
                 let title = format!("Remove {}?", item.name);
-                let words = "JARVIS needs it to answer in its own words. You can download it again.";
+                let hears = ai_downloads::SPEECH.contains(item) || *item == ai_downloads::VOICE_DETECTOR;
+                let words = if hears {
+                    "JARVIS then listens with TinyASR. You can download it again."
+                } else {
+                    "JARVIS needs it to answer in its own words. You can download it again."
+                };
                 if !self.ask_to_remove(&title, words) {
                     return;
                 }
