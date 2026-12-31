@@ -34,6 +34,12 @@ code=$?
 echo "== $(date +%T) ended with $code" >> ~/rdp.log
 exit $code
 S
+# The same virtual PC, with a socket to take pictures of its screen.
+cat > "$work/bin/podman" <<'S'
+#!/usr/bin/bash
+[[ $* != *--device* ]] || set -- run -e MONITOR=/storage/monitor.sock "${@:2}"
+exec /usr/bin/podman "$@"
+S
 chmod +x "$work/bin/"*
 podman build -q -t freerdp - <<< $'FROM fedora:44\nRUN dnf5 -y --setopt=install_weak_deps=False install freerdp' || exit
 
@@ -44,6 +50,11 @@ sleep 3
 xsetroot -solid '#31456a'
 
 picture() { import -window root "$out/$1.png"; }
+machine_picture() {
+    echo "screendump /storage/screen.ppm" | podman exec -i lyfeos-real-windows socat - UNIX-CONNECT:/storage/monitor.sock > /dev/null ||
+        { ls -l "$root/disk"; echo "screendump /storage/screen.ppm" | socat - "UNIX-CONNECT:$root/disk/monitor.sock"; }
+    sleep 2; convert "$root/disk/screen.ppm" "$out/$1.png"
+}
 windows() { xdotool search --onlyvisible --name "$1" 2> /dev/null; }
 # until_ok SECONDS command...
 until_ok() {
@@ -59,10 +70,10 @@ entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop;
 echo "== Setup"
 lyfeos-real-windows > "$out/setup.log" 2>&1 &
 setup=$!
-for i in {1..80}; do
+for i in {1..35}; do
     kill -0 $setup 2> /dev/null || break
     sleep 60
-    ((i % 5)) || cat ~/progress
+    ((i % 3)) || { machine_picture 1-setup-$i 2>&1 | tail -n 5; cat ~/progress; }
     journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log" 2>&1
 done
 kill $setup 2> /dev/null && picture 1-setup-stuck
@@ -79,8 +90,8 @@ lyfeos-real-windows open "$HOME/Downloads/Teacup Setup.exe" &
 check "the installer opens" 240 windows "Teacup Setup"
 sleep 3; picture 2-installer
 free -m
-xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return; sleep 6; picture 2-installed
-xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return
+xdotool search --onlyvisible --name "Teacup Setup" windowactivate key Return; sleep 6; picture 2-installed
+xdotool search --onlyvisible --name "Teacup Setup" windowactivate key Return
 check "it is in the menu" 60 entry Teacup
 cp ~/rdp.log ~/said "$out/"
 cat "$root/shared/menu" "$root/shared/problem"
@@ -102,13 +113,13 @@ sleep 10; picture 3-two-programs; cat ~/Documents/check.txt
 xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null; xprop -root _NET_CLIENT_LIST
 
 echo "== Closing them ends the connection, and later that PC"
-for name in "Teacup is open" "Notepad"; do for id in $(windows "$name"); do xdotool windowactivate --sync "$id" key alt+F4; sleep 1; done; done
+for name in "Teacup is open" "Notepad"; do for id in $(windows "$name"); do xdotool windowactivate "$id" key alt+F4; sleep 1; done; done
 check "FreeRDP ends" 240 bash -c '! pgrep -x xfreerdp'
 sleep 5
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "a program opens again while Windows still runs" 60 windows "Teacup is open"
 picture 4-again
-for id in $(windows "Teacup is open"); do xdotool windowactivate --sync "$id" key alt+F4; done
+for id in $(windows "Teacup is open"); do xdotool windowactivate "$id" key alt+F4; done
 check "FreeRDP ends again" 240 bash -c '! pgrep -x xfreerdp'
 
 echo "== The whole desktop"
@@ -123,7 +134,7 @@ echo "== A program after the desktop, from a PC that is off"
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
 check "the program opens" 240 windows "Teacup is open"
 picture 6-after-desktop
-for id in $(windows "Teacup is open"); do xdotool windowactivate --sync "$id" key alt+F4; done
+for id in $(windows "Teacup is open"); do xdotool windowactivate "$id" key alt+F4; done
 check "that PC turns off by itself" 700 bash -c '! systemctl --user -q is-active lyfeos-real-windows'
 journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log"
 tail -n 5 "$out/machine.log"
