@@ -83,6 +83,14 @@ close_teacup() {
     [ -z "$(windows "Teacup is open")" ] && return
     picture stuck; cp ~/rdp.log ~/said "$out/"; exit 1
 }
+large() { # large NAME WIDTH HEIGHT: a window of at least that size
+    local id WIDTH=0 HEIGHT=0
+    for id in $(windows "$1"); do
+        eval "$(xdotool getwindowgeometry --shell "$id")"
+        ((WIDTH < $2 || HEIGHT < $3)) || return 0
+    done
+    return 1
+}
 entry() { grep -l "^Name=$1$" ~/.local/share/applications/lyfeos-real-*.desktop; }
 
 echo "== Setup"
@@ -137,12 +145,20 @@ xdotool windowactivate --sync "$teacup"; sleep 1
 xdotool windowactivate --sync "$notepad" key h i; sleep 2; picture 3-typed
 check "typing goes to the window in front" 5 windows "hi - Notepad"
 xdotool mousemove --window "$notepad" 24 58 click 1; sleep 3; picture 3-menu
+check "its menu opens" 1 large PopupHost 200 300
 xdotool key Escape; sleep 1
+cat > ~/Downloads/grow.cmd <<'S'
+@powershell -NoProfile -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object Windows.Forms.Form; $f.Text = 'Growing'; $f.BackColor = 'Red'; $f.Width = 300; $f.Height = 200; $t = New-Object Windows.Forms.Timer; $t.Interval = 300; $t.add_Tick({ $f.Width = 700; $f.Height = 500; $t.Stop() }); $f.add_Shown({ $t.Start() }); $f.ShowDialog()"
+S
+lyfeos-real-windows open ~/Downloads/grow.cmd &
+check "a window opens that grows at once" 60 windows "Growing"
+check "all of it is there" 4 large Growing 650 450
+picture 3-growing; xdotool search --onlyvisible --name "Growing" windowactivate --sync key alt+F4; sleep 2
 
 echo "== Closing them ends the connection, and later that PC"
 close_teacup; sleep 2
 for id in $(windows "Notepad"); do xdotool windowactivate "$id"; sleep 1; xdotool key alt+F4; sleep 1; done
-sleep 5; picture 3-all-closed; xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null
+sleep 5; cat "$root/shared/shown"; picture 3-all-closed; xdotool search --onlyvisible --name "." getwindowname %@ 2> /dev/null
 check "FreeRDP ends" 240 bash -c '! pgrep -x lyfeos-xfreerdp'
 sleep 5
 eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"

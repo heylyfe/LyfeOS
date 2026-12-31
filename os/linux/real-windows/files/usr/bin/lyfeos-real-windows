@@ -104,6 +104,7 @@ send() {
     mkdir -p "$root"/shared/{do,files}
     request=$(date +%s%N)
     printf '%s\n' "$1" > "$root/shared/$request"
+    rm -f "$root/shared/shown"
     mv "$root/shared/$request" "$root/shared/do/"
     request=$root/shared/do/$request
 }
@@ -151,7 +152,9 @@ connect() {
     asked=$SECONDS
     # Windows disconnects 20 seconds after the last window closed, but also when a
     # program takes longer than that to show its first one.
-    while show || return; do ((SECONDS - asked < 90 && tries++ < 3)) || break; done
+    while show || return; do
+        [ ! -e "$root/shared/shown" ] && ((SECONDS - asked < 90 && tries++ < 3)) || break
+    done
     # Ready for the next program for five minutes, then the memory is free again.
     touch "$root/used"
     flock -u 9
@@ -205,7 +208,7 @@ setup() {
             forget
             return 1
         fi
-        ! podman logs $unit 2>&1 | grep -q "Booting" || text="Installing Windows"
+        ! podman logs $unit 2>&1 | grep "Booting" > /dev/null || text="Installing Windows"
         qdbus-qt6 "${bar[@]}" setLabelText "$text, $(((SECONDS - start) / 60)) minutes so far. You can keep using the PC." > /dev/null 2>&1
         sleep 3
     done

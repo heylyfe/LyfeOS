@@ -1,5 +1,5 @@
 diff --git a/client/X11/xf_client.c b/client/X11/xf_client.c
-index d55b8f6..94daf56 100644
+index d55b8f6..1dd4d14 100644
 --- a/client/X11/xf_client.c
 +++ b/client/X11/xf_client.c
 @@ -542,6 +542,15 @@ static BOOL xf_process_x_events(freerdp* instance)
@@ -18,15 +18,25 @@ index d55b8f6..94daf56 100644
  		xf_lock_x11(xfc);
  		pending_status = XPending(xfc->display);
  
-@@ -1532,6 +1541,8 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
+@@ -1532,6 +1541,10 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
  			xf_floatbar_hide_and_show(xfc->window->floatbar);
  			timeout = xf_floatbar_get_wait_timeout(xfc->window->floatbar);
  		}
 +		if (xfc->activated)
 +			timeout = MIN(timeout, 20);
++		if (xfc->lateSizes)
++			timeout = MIN(timeout, 100);
  
  		waitStatus = WaitForMultipleObjects(nCount, handles, FALSE, timeout);
  
+@@ -1566,6 +1579,7 @@ static DWORD WINAPI xf_client_thread(LPVOID param)
+ 
+ 		if (!handle_window_events(instance))
+ 			break;
++		xf_rail_late_sizes(xfc);
+ 	}
+ 
+ 	if (!exit_code)
 diff --git a/client/X11/xf_event.c b/client/X11/xf_event.c
 index 5ee5c7e..9c9803b 100644
 --- a/client/X11/xf_event.c
@@ -64,14 +74,108 @@ index 5ee5c7e..9c9803b 100644
  	}
  
  	xf_pointer_update_scale(xfc);
+diff --git a/client/X11/xf_rail.c b/client/X11/xf_rail.c
+index 26a5ef8..6b1ce00 100644
+--- a/client/X11/xf_rail.c
++++ b/client/X11/xf_rail.c
+@@ -642,8 +642,14 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO*
+ 		const BOOL degenerate = (newW < 32) || (newH < 32);
+ 		const BOOL hadSane = (appWindow->windowWidth >= 32) && (appWindow->windowHeight >= 32);
+ 
+-		if ((degenerate && hadSane) || burst)
++		/* LyfeOS: this showed a menu of 1x1, and part of a window that grew right after
++		 * it opened. Menus are never reported back, so they need no brake, and what is
++		 * larger than the size before the burst is shown when the burst is over. */
++		if (!appWindow->override_redirect && hadSane && (degenerate || burst))
+ 		{
++			appWindow->lateWidth = newW;
++			appWindow->lateHeight = newH;
++			xfc->lateSizes = now + 1000;
+ 			WLog_Print(xfc->log, WLOG_DEBUG,
+ 			           "coalescing RAIL window size %" PRIu32 "x%" PRIu32
+ 			           " (burst=%d degenerate=%d)",
+@@ -654,6 +660,7 @@ static BOOL xf_rail_window_common(rdpContext* context, const WINDOW_ORDER_INFO*
+ 			appWindow->windowWidth = newW;
+ 			appWindow->windowHeight = newH;
+ 			appWindow->lastWndSizeUpdate = now;
++			appWindow->lateWidth = 0;
+ 		}
+ 	}
+ 
+@@ -857,6 +864,42 @@ fail:
+ 	return rc;
+ }
+ 
++/* LyfeOS: shows the sizes that xf_rail_window_common() left out. Only if larger: the
++ * feedback loop makes windows smaller. */
++void xf_rail_late_sizes(xfContext* xfc)
++{
++	ULONG_PTR* ids = nullptr;
++
++	WINPR_ASSERT(xfc);
++	if (!xfc->lateSizes || (winpr_GetTickCount64NS() / 1000000ULL < xfc->lateSizes))
++		return;
++	xfc->lateSizes = 0;
++	if (!xfc->railWindows)
++		return;
++
++	const size_t count = HashTable_GetKeys(xfc->railWindows, &ids);
++	for (size_t i = 0; i < count; i++)
++	{
++		const UINT64 id = *(const UINT64*)ids[i];
++		xfAppWindow* appWindow = xf_rail_get_window(xfc, id, FALSE, FALSE);
++		if (!appWindow)
++			continue;
++
++		const WINDOW_ORDER_INFO order = { .windowId = (UINT32)id,
++			                              .fieldFlags = WINDOW_ORDER_FIELD_WND_SIZE };
++		const WINDOW_STATE_ORDER state = { .windowWidth = appWindow->lateWidth,
++			                               .windowHeight = appWindow->lateHeight };
++		const BOOL larger = appWindow->lateWidth && (state.windowWidth >= appWindow->windowWidth) &&
++		                    (state.windowHeight >= appWindow->windowHeight);
++		appWindow->lateWidth = 0;
++		appWindow->lastWndSizeUpdate = 0;
++		xf_rail_return_window(appWindow, FALSE, FALSE);
++		if (larger && !xf_rail_window_common(&xfc->common.context, &order, &state))
++			WLog_Print(xfc->log, WLOG_WARN, "failed to resize window 0x%08" PRIx64, id);
++	}
++	free(ids);
++}
++
+ WINPR_ATTR_NODISCARD
+ static BOOL xf_rail_window_delete(rdpContext* context, const WINDOW_ORDER_INFO* orderInfo)
+ {
+diff --git a/client/X11/xf_rail.h b/client/X11/xf_rail.h
+index 6e03fc6..911370c 100644
+--- a/client/X11/xf_rail.h
++++ b/client/X11/xf_rail.h
+@@ -112,6 +112,8 @@ struct xf_app_window
+ 	BOOL surfaceStale;
+ 	/* Timestamp of the last accepted WINDOW_ORDER_FIELD_WND_SIZE update. */
+ 	UINT64 lastWndSizeUpdate;
++	UINT32 lateWidth; /* the last size left out of a burst, or 0 */
++	UINT32 lateHeight;
+ 
+ 	Pixmap pixmap;
+ 	UINT32 pixmapWidth;
+@@ -138,6 +140,8 @@ BOOL xf_rail_send_activate(xfContext* xfc, Window xwindow, BOOL enabled);
+ 
+ BOOL xf_rail_adjust_position(xfContext* xfc, xfAppWindow* appWindow);
+ 
++void xf_rail_late_sizes(xfContext* xfc);
++
+ BOOL xf_rail_end_local_move(xfContext* xfc, xfAppWindow* appWindow);
+ 
+ WINPR_ATTR_NODISCARD
 diff --git a/client/X11/xfreerdp.h b/client/X11/xfreerdp.h
-index 021b8af..a24c735 100644
+index 021b8af..d9393e9 100644
 --- a/client/X11/xfreerdp.h
 +++ b/client/X11/xfreerdp.h
-@@ -204,6 +204,7 @@ struct xf_context
+@@ -204,6 +204,8 @@ struct xf_context
  #endif
  
  	BOOL focused;
++	UINT64 lateSizes; /* when to look for windows with a lateWidth, or 0 */
 +	UINT64 activated; /* when Windows was told about the focus, or 0 */
  	BOOL mouse_active;
  	BOOL fullscreen_toggle;
