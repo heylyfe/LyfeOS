@@ -75,7 +75,7 @@ start() {
         running || break
         [ -n "$(apps)" ] && [ "$(timeout 10 waydroid prop get sys.boot_completed 2> /dev/null)" = 1 ] || continue
         # Its home screen still comes, over what opens now.
-        own_windows || sleep 6
+        sleep 6
         return 0
     done
     stop
@@ -89,7 +89,12 @@ run() {
         tell "Starting Android" "It takes about half a minute."
         start || return
     fi
-    waydroid "$@"
+    for _ in 1 2 3; do
+        waydroid "$@"
+        [ "${*:1:2}" = "app launch" ] || break
+        # Android can lose this while it is busy. Its programs are in this PC's list too.
+        for _ in {1..10}; do ! pgrep -f "^${3:-}" > /dev/null || break 2; sleep 0.5; done
+    done
     own_windows && return
     xdotool search --class '^Waydroid$' windowactivate 2> /dev/null
 }
@@ -208,7 +213,7 @@ remove() {
 
 menu() {
     local choices=(open "Open Android" store "Get apps (F-Droid)")
-    ready_made || { setup && apps | grep -qx $store && run app launch $store; return; }
+    ready_made || { setup && run app launch $store; return; }
     ! running || choices+=(stop "Stop Android, to free its memory")
     choices+=(remove "Remove Android and all its apps…")
     case $(ask --default open --menu "Android apps are in your menu. To install an .apk file, double-click it." "${choices[@]}") in
