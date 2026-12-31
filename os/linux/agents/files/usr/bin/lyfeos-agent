@@ -1,0 +1,152 @@
+#!/usr/bin/bash
+# Runs an AI agent in a closed box with a screen, mouse and keyboard of its own.
+#
+#   lyfeos-agent                      asks what to do, with windows
+#   lyfeos-agent run NAME [FOLDER]    in this terminal: claude, codex or shell.
+#                                     FOLDER is the only thing of yours it can reach
+#   lyfeos-agent watch NAME           shows its screen, without touching it
+#   lyfeos-agent control NAME         the same, with your mouse and keyboard
+#   lyfeos-agent stop [NAME]          ends it and all it started; without NAME, every one
+#   lyfeos-agent forget NAME          deletes its own folder, so it is signed out
+#
+# Each agent keeps a home folder of its own in $root, and runs once at a time.
+set -uo pipefail
+
+title="AI agents"
+root=${XDG_DATA_HOME:-$HOME/.local/share}/lyfeos/agents
+# NAME/screen is the only part the box can write in, so a link it leaves there never
+# decides where this script writes.
+live=${XDG_RUNTIME_DIR:?}/lyfeos-agents
+brew=/home/linuxbrew/.linuxbrew
+declare -A names=([claude]="Claude Code" [codex]=Codex [shell]="Terminal")
+
+ask() { kdialog --title "$title" "$@" 2> /dev/null; }
+fail() { if [ -t 2 ]; then echo "$1" >&2; else ask --error "$1"; fi; exit 1; }
+running() { systemctl --user --quiet is-active "lyfeos-agent-$1.scope"; }
+
+run() {
+    local folder=${2:-}
+    [ "$1" = shell ] || [ -x "$brew/bin/$1" ] || fail "${names[$1]} is not installed. Get it in Welcome, on the Coding page."
+    ! running "$1" || fail "${names[$1]} is already working. Stop it first."
+    if [ -n "$folder" ]; then
+        folder=$(realpath -e -- "$folder" 2> /dev/null) && [ -d "$folder" ] || fail "This folder is gone."
+        # Never the whole home folder, a hidden one, or anything outside it but a drive.
+        case $folder/ in
+            "$(realpath "$HOME")"/.*) fail "Programs keep passwords and settings in hidden folders. Pick another one." ;;
+            "$(realpath "$HOME")"/?* | /run/media/*/*/* | /var/mnt/*/*) ;;
+            *) fail "Pick a folder inside your home folder, not all of it." ;;
+        esac
+    fi
+    mkdir -p "$root/$1"
+    chmod 700 "$root" "$root/$1"
+    # Half the memory, and the desktop and games go first.
+    exec systemd-run --user --scope --quiet --collect --unit="lyfeos-agent-$1" \
+        -p MemoryMax=50% -p TasksMax=4000 -p CPUWeight=20 -p IOWeight=20 -p TimeoutStopSec=3 \
+        "$0" box "$1" "$folder"
+}
+
+# box NAME FOLDER: called by run. What is not listed here does not exist in the box:
+# your files, your desktop, its messages and passwords, your programs, the graphics card.
+box() {
+    local home browser share=() part
+    home=$(realpath "$HOME")
+    mkdir -p "$live/$1"/{screen,person}
+    chmod 700 "$live" "$live/$1"
+    rm -f "${live:?}/${1:?}/screen/vnc" "${live:?}/${1:?}/person/held"
+    for part in /var/lib/flatpak "$(realpath -m $brew/..)"; do
+        [ ! -d "$part" ] || share+=(--ro-bind "$part" "$part")
+    done
+    [ -z "$2" ] || share+=(--bind "$2" "$2")
+    echo "nameserver 169.254.1.1" > "$live/$1/dns"
+    browser=$(xdg-mime query default x-scheme-handler/https 2> /dev/null)
+    # Its own network, so that this PC's own services and its X server are out of
+    # reach. 169.254.1.1 stands for whatever name server this PC uses.
+    exec pasta --quiet --config-net --no-map-gw --dns-forward 169.254.1.1 -t none -u none -T none -U none -- \
+        bwrap --unshare-user --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try \
+        --uid "$(id -u)" --gid "$(id -g)" --hostname agent --die-with-parent \
+        --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/sbin /sbin \
+        --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+        --ro-bind /etc /etc --ro-bind "$live/$1/dns" "$(realpath -m /etc/resolv.conf)" \
+        --proc /proc --dev /dev --tmpfs /tmp --tmpfs /var/tmp --symlink var/home /home \
+        --perms 0700 --dir "/run/user/$(id -u)" \
+        --bind "$root/$1" "$home" "${share[@]}" --bind "$live/$1/screen" /run/screen --ro-bind "$live/$1/person" /run/person \
+        --chdir "${2:-$home}" --clearenv \
+        --setenv HOME "$home" --setenv USER "$USER" --setenv LANG "${LANG:-C.UTF-8}" \
+        --setenv TERM "${TERM:-xterm-256color}" --setenv COLORTERM "${COLORTERM:-}" --setenv SHELL /usr/bin/bash \
+        --setenv PATH "$home/.local/bin:$brew/bin:/usr/bin" \
+        --setenv XDG_RUNTIME_DIR "/run/user/$(id -u)" \
+        --setenv XDG_DATA_DIRS "$home/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share" \
+        --setenv DISPLAY :1 --setenv LIBGL_ALWAYS_SOFTWARE 1 --setenv LYFEOS_BROWSER "$browser" \
+        /usr/libexec/lyfeos-agent-box "$1" "${names[$1]}"
+}
+
+# view NAME option...: its screen in a window here. Nothing is copied between the
+# two sides' clipboards.
+view() {
+    local name=$1
+    shift
+    running "$name" && [ -S "$live/$name/screen/vnc" ] || fail "${names[$name]} is not working right now."
+    vncviewer -SecurityTypes=None -AcceptClipboard=0 -SendClipboard=0 -SetPrimary=0 -SendPrimary=0 \
+        -RemoteResize=0 -ReconnectOnError=0 -AlertOnFatalError=0 "$@" "$live/$name/screen/vnc"
+}
+
+control() {
+    # The agent's hands stay off while this file is there.
+    held=$live/$1/person/held
+    trap 'rm -f "$held"' EXIT
+    touch "$held"
+    view "$1"
+}
+
+stop() { systemctl --user stop "lyfeos-agent-${1:-*}.scope"; }
+
+forget() {
+    ask --warningcontinuecancel "<p><b>Delete everything ${names[$1]} keeps in its box?</b></p><p>It is signed out, and its browser and its own files are gone for good. The folders you shared stay as they are.</p>" --continue-label "Delete" || return 0
+    stop "$1"
+    rm -rf "${root:?}/${1:?}"
+}
+
+menu() {
+    local name list=() boxes=() folder= terminal
+    for name in claude codex; do
+        [ -x "$brew/bin/$name" ] || continue
+        if running "$name"; then list+=("$name" "${names[$name]}, working now"); else list+=("$name" "${names[$name]}"); fi
+        [ ! -d "$root/$name" ] || boxes+=("forget $name" "Delete the box of ${names[$name]}")
+    done
+    [ ${#list[@]} -gt 0 ] || { ask --msgbox "<p><b>There is no AI agent on this PC yet.</b></p><p>Get Claude Code or Codex in Welcome, on the Coding page.</p>"; return; }
+    name=$(ask --menu "Each agent works on a screen of its own and leaves your mouse alone." "${list[@]}" "${boxes[@]}") || return
+    if [[ $name == "forget "* ]]; then
+        forget "${name#* }"
+    elif running "$name"; then
+        # A list, because closing a window with three buttons counts as the third one.
+        case $(ask --menu "${names[$name]} is working on its own screen." watch "Watch" \
+            control "Take over its mouse and keyboard" stop "Stop it now") in
+            watch) view "$name" -ViewOnly ;;
+            control) control "$name" ;;
+            stop) stop "$name" ;;
+        esac
+    else
+        ask --yesnocancel "<p><b>What may ${names[$name]} use?</b></p><p>It can change everything in the folder you pick. It never sees your other files or your screen. It can use the internet.</p>" \
+            --yes-label "One folder..." --no-label "Nothing of mine" --cancel-label "Cancel"
+        case $? in
+            0) folder=$(ask --getexistingdirectory "$HOME") || return ;;
+            1) ;;
+            *) return ;;
+        esac
+        terminal=(konsole -e)
+        [[ ${XDG_CURRENT_DESKTOP:-} != *XFCE* ]] || terminal=(xfce4-terminal -x)
+        # Stays open when something went wrong, so that it can be read.
+        exec "${terminal[@]}" bash -c '"$0" run "$@" || read -rp "It has stopped. Press Enter to close this window. "' "$0" "$name" "$folder"
+    fi
+}
+
+case ${1:-menu} in
+    run | box | watch | control | forget) [ -n "${names[${2:-none}]:-}" ] || fail "Which agent? claude, codex or shell." ;;
+esac
+case ${1:-menu} in
+    menu) menu ;;
+    run | box | control | forget) "$@" ;;
+    watch) view "$2" -ViewOnly ;;
+    stop) stop "${2:-}" ;;
+    *) sed -n '2,/^set /{/^#/p}' "$0"; exit 2 ;;
+esac

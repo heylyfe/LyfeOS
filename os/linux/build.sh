@@ -47,6 +47,9 @@ bash /ctx/jarvis/build.sh
 # Files, wallpaper and Wi-Fi from Windows. After the look, which brings XFCE.
 bash /ctx/move-in/build.sh
 
+# AI agents on a screen of their own. After the look too.
+bash /ctx/agents/build.sh
+
 sed -i 's|^LogoPath=.*|LogoPath=/usr/share/pixmaps/lyfeos.svg|' /etc/xdg/kcm-about-distrorc
 
 # Bazzite's name and logo, everywhere else a person sees them.
