@@ -189,7 +189,7 @@ setup() {
     mkdir -p "$root"/{disk,shared/do,shared/files,oem}
     chattr +C "$root/disk" 2> /dev/null # A drive in a file is slow on btrfs without this.
     cp "$guest"/* "$root/oem/"
-    [ -s "$root/password" ] || (umask 077; tr -dc A-Za-z0-9 < /dev/urandom | head -c 24 > "$root/password")
+    [ -s "$root/password" ] || (umask 077; head -c 2000 /dev/urandom | tr -dc A-Za-z0-9 | cut -c-24 | tr -d '\n' > "$root/password")
     set -- -v "$root/oem:/oem:Z" -e "LANGUAGE=$(language)"
     if [ -n "$iso" ]; then
         text="Copying Windows"
@@ -210,12 +210,18 @@ setup() {
         sleep 3
     done
     rm -f "$root/windows.iso"
+    if [ ! -e "$root/disk/windows.boot" ]; then
+        qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
+        ask --error "Windows could not be installed. Check the internet, then open Real Windows again to go on. The reason is in: journalctl --user -u $unit"
+        return 1
+    fi
     # Now it is a PC that is off. It counts when our part in it answers.
     send hello
     power_on 9>&-
     show &
     while requests && kill -0 $! 2> /dev/null; do sleep 1; done
-    requests || touch "$root/ready"
+    # The helper writes this list before it takes the request.
+    [ ! -s "$root/shared/menu" ] || touch "$root/ready"
     power_off
     qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
     wait $!

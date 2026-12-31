@@ -13,6 +13,7 @@ export PATH=$work/bin:$PATH DISPLAY=:7 LANG=en_US.UTF-8
 failed=0
 
 mkdir -p "$work/bin" ~/{Desktop,Documents,Downloads,Music,Pictures,Videos}
+xdg-user-dirs-update --force
 sudo cp -r "$here/../files/usr/share/lyfeos" /usr/share/
 cp "$here/../files/usr/bin/lyfeos-real-windows" "$work/bin/"
 cat > "$work/bin/kdialog" <<'S'
@@ -36,7 +37,7 @@ S
 # The same virtual PC, with a socket to take pictures of its screen.
 cat > "$work/bin/podman" <<'S'
 #!/usr/bin/bash
-[[ $* != *--device* ]] || set -- run -e MONITOR=/storage/monitor "${@:2}"
+[[ $* != *--device* ]] || set -- run -e MONITOR=unix:/storage/monitor,server=on,wait=off "${@:2}"
 exec /usr/bin/podman "$@"
 S
 chmod +x "$work/bin/"*
@@ -70,7 +71,7 @@ setup=$!
 for i in {1..80}; do
     kill -0 $setup 2> /dev/null || break
     sleep 60
-    ((i % 4)) || { machine_picture "1-setup-$i"; cat ~/progress; }
+    ((i % 2)) || { machine_picture "1-setup-$i"; cat ~/progress; }
     journalctl --user -u lyfeos-real-windows --no-pager > "$out/machine.log" 2>&1
 done
 kill $setup 2> /dev/null && picture 1-setup-stuck
@@ -90,6 +91,8 @@ free -m
 xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return; sleep 6; picture 2-installed
 xdotool search --onlyvisible --name "Teacup Setup" windowactivate --sync key Return
 check "it is in the menu" 60 entry Teacup
+cp ~/rdp.log ~/said "$out/"
+entry Teacup > /dev/null || exit 1
 cat "$(entry Teacup)"; ls -l "$root/shared/icons"; cp "$root"/shared/icons/*.png "$out/" 2> /dev/null
 
 echo "== From the menu, and two at once"
@@ -110,7 +113,8 @@ echo "== Closing them ends the connection, and later that PC"
 for name in "Teacup is open" "Notepad"; do for id in $(windows "$name"); do xdotool windowactivate --sync "$id" key alt+F4; sleep 1; done; done
 check "FreeRDP ends" 240 bash -c '! pgrep -x xfreerdp'
 sleep 5
-check "a program opens again while Windows still runs" 60 bash -c "$(sed -n 's/^Exec=//p' "$(entry Teacup)") > /dev/null 2>&1 & sleep 1; until xdotool search --onlyvisible --name 'Teacup is open'; do sleep 1; done"
+eval "$(sed -n 's/^Exec=//p' "$(entry Teacup)") &"
+check "a program opens again while Windows still runs" 60 windows "Teacup is open"
 picture 4-again
 for id in $(windows "Teacup is open"); do xdotool windowactivate --sync "$id" key alt+F4; done
 check "FreeRDP ends again" 240 bash -c '! pgrep -x xfreerdp'
