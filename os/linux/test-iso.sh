@@ -17,6 +17,7 @@ agents=$(dirname "$(realpath "$0")")/agents/test
 performance=$(dirname "$(realpath "$0")")/performance/test
 welcome=$(dirname "$(realpath "$0")")/welcome/test
 movein=$(dirname "$(realpath "$0")")/move-in/test
+restore=$(dirname "$(realpath "$0")")/restore/test
 work=$(mktemp -d /var/tmp/lyfeos-test.XXXX)
 shell=xfce4-panel
 [ "$mode" != beside-windows ] || shell=plasmashell
@@ -154,7 +155,7 @@ sleep 40
 ps -u test -o comm=,rss= --sort=-rss | head -n 15
 free -m
 E3
-cat "$welcome/guest.sh" "$movein/guest.sh" "$programs/guest.sh" "$performance/guest.sh" "$agents/guest.sh" >> "$work/check.sh"
+cat "$welcome/guest.sh" "$movein/guest.sh" "$restore/guest.sh" "$programs/guest.sh" "$performance/guest.sh" "$agents/guest.sh" >> "$work/check.sh"
 start installed "$work/check.sh" "${windows[@]}"
 sleep 25
 picture 2-key-question
@@ -179,6 +180,7 @@ press esc meta_l-l; sleep 6; press shift; sleep 2; picture 6-locked
 press "${password[@]}" ret; sleep 6; picture 6-unlocked
 grep -a "SecureBoot enabled" "$log"
 . "$movein/test.sh"
+. "$restore/test.sh"
 . "$programs/test.sh"
 . "$performance/test.sh"
 . "$agents/test.sh"

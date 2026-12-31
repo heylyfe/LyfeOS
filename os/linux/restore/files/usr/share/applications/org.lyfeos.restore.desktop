@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Restore points
+Comment=Keep how your PC is now, and go back to it later
+Icon=document-open-recent
+Exec=lyfeos-restore-points
+Categories=System;Settings;
+Keywords=restore;backup;snapshot;undo;rollback;timeshift;go back;
