@@ -1,5 +1,6 @@
 // The welcome screen's window. What it shows is in Main.qml, and what it does to
-// the PC is in lyfeos-welcome-do. This only connects the two.
+// the PC is in lyfeos-welcome-do. This only connects the two. With --performance it
+// is the Performance window: Performance.qml and lyfeos-mode.
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -14,7 +15,6 @@
 #include <csignal>
 #include <unistd.h>
 
-const QString DO = QStringLiteral("/usr/libexec/lyfeos-welcome-do");
 const QString MOVE_IN = QStringLiteral("/usr/share/applications/org.lyfeos.move-in.desktop");
 
 class Pc : public QObject {
@@ -22,7 +22,7 @@ class Pc : public QObject {
     Q_PROPERTY(bool canMoveIn READ canMoveIn CONSTANT)
 
 public:
-    Pc() {
+    explicit Pc(const QString &program) : DO(program) {
         work.setProcessChannelMode(QProcess::MergedChannels);
         // A group of its own, so that stop() reaches the installers too.
         work.setChildProcessModifier([] { setsid(); });
@@ -68,38 +68,46 @@ public:
     Q_INVOKABLE void moveIn() {
         QProcess::startDetached(QStringLiteral("gio"), {QStringLiteral("launch"), MOVE_IN});
     }
+    Q_INVOKABLE void openApp(const QString &id) {
+        QProcess::startDetached(QStringLiteral("flatpak"), {QStringLiteral("run"), id});
+    }
 
 Q_SIGNALS:
     void said(const QString &line);
     void done(bool ok);
 
 private:
+    const QString DO;
     QProcess work, paint;
     QString text, wanted;
 };
 
 int main(int argc, char **argv) {
     QGuiApplication app(argc, argv);
-    app.setDesktopFileName(QStringLiteral("org.lyfeos.welcome"));
-    app.setWindowIcon(QIcon(QStringLiteral("/usr/share/pixmaps/lyfeos.svg")));
+    const bool performance = app.arguments().contains(QStringLiteral("--performance"));
+    const QString name = performance ? QStringLiteral("performance") : QStringLiteral("welcome");
+    app.setDesktopFileName(QStringLiteral("org.lyfeos.") + name);
+    app.setWindowIcon(QIcon::fromTheme(app.desktopFileName(), QIcon(QStringLiteral("/usr/share/pixmaps/lyfeos.svg"))));
 
     // Once for every account by itself, and from the menu whenever they want.
     const QDir settings(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/lyfeos"));
     const QString seen = settings.filePath(QStringLiteral("welcome-seen"));
     if (app.arguments().contains(QStringLiteral("--first")) && QFile::exists(seen))
         return 0;
-    QLockFile only(QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)).filePath(QStringLiteral("lyfeos-welcome.lock")));
+    QLockFile only(QDir(QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation)).filePath(QStringLiteral("lyfeos-%1.lock").arg(name)));
     only.setStaleLockTime(0);
     if (!only.tryLock(100))
         return 0;
 
-    Pc pc;
+    Pc pc(performance ? QStringLiteral("/usr/bin/lyfeos-mode") : QStringLiteral("/usr/libexec/lyfeos-welcome-do"));
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("pc"), &pc);
-    engine.load(QUrl::fromLocalFile(QStringLiteral("/usr/share/lyfeos/welcome/Main.qml")));
+    engine.load(QUrl::fromLocalFile(performance ? QStringLiteral("/usr/share/lyfeos/welcome/Performance.qml") : QStringLiteral("/usr/share/lyfeos/welcome/Main.qml")));
     if (engine.rootObjects().isEmpty())
         return 1;
     const int code = app.exec();
+    if (performance)
+        return code;
     settings.mkpath(QStringLiteral("."));
     QFile mark(seen);
     if (!mark.open(QIODevice::WriteOnly))

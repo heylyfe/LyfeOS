@@ -2,11 +2,10 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Templates as T
 import QtQuick.Window
-import org.kde.kirigami as Kirigami
 
 // The first questions of a new PC, one page at a time, in the look of the
 // installer: the steps and the rose at the left, one column at the right.
-Window {
+LyfeWindow {
     id: root
 
     // Names with dots are apps from Flathub. "tool" is a name in Homebrew.
@@ -147,8 +146,8 @@ Window {
     property int step: 0
     readonly property bool last: step === steps.length - 1
 
-    property bool dark: pc.ask(["look"]) !== "light"
-    readonly property var installed: pc.ask(["installed"]).split("\n")
+    dark: pc.ask(["look"]) !== "light"
+    installed: pc.ask(["installed"]).split("\n")
     property string browser: browsers.some(b => installed.includes(b.id)) ? "" : browsers[0].id
     property var ticked: ({})
 
@@ -228,170 +227,10 @@ Window {
     height: 640
     minimumWidth: 820
     minimumHeight: 560
-    // KDE puts it in the middle by itself, XFCE does not.
-    x: Screen.virtualX + (Screen.width - width) / 2
-    y: Screen.virtualY + (Screen.height - height) / 3
-    visible: true
-    color: paper
+    // Space ticks, Enter goes on.
+    function enter(choice) { next.click(); }
+    function show(choice) { view.show(choice); }
     Component.onCompleted: next.forceActiveFocus()
-
-    // The same colours as the apps and the installer (crates/design-tokens). Not
-    // asked from the desktop, because XFCE has no answer for a Qt program.
-    readonly property color paper: dark ? "#17171B" : "#F5F5F2"
-    readonly property color surface: dark ? "#232329" : "#FFFFFF"
-    readonly property color raised: dark ? "#2E2E36" : "#EBEBE6"
-    readonly property color ink: dark ? "#F5F5F2" : "#17171B"
-    readonly property color muted: dark ? "#A6ADBD" : "#565D6D"
-    readonly property color line: dark ? "#3A3A44" : "#D8D8D2"
-    readonly property color link: dark ? "#A6C9F5" : "#1845F5"
-    readonly property color danger: dark ? "#F28B95" : "#C0283F"
-    readonly property color good: dark ? "#8FD4A4" : "#1E7A46"
-    readonly property color cobalt: "#1845F5"
-    readonly property color rose: "#D96C8A"
-
-    readonly property int quick: Kirigami.Units.longDuration > 1 ? 160 : 0
-    // Grows with the text size of the desktop's settings.
-    function px(size) { return Math.round(size * Math.max(1, Qt.application.font.pointSize / 10)); }
-
-    component Words: Text {
-        color: root.ink
-        font.family: "Inter"
-        font.pixelSize: root.px(15)
-        wrapMode: Text.WordWrap
-        textFormat: Text.PlainText
-        lineHeight: 1.2
-    }
-
-    component Ring: Rectangle {
-        required property Item around
-        anchors.fill: around
-        anchors.margins: -4
-        radius: around.background.radius + 4
-        color: "transparent"
-        border { width: 2; color: root.link }
-        visible: around.visualFocus
-    }
-
-    component Push: T.Button {
-        id: push
-        property bool main: false
-        property bool quiet: false
-        implicitWidth: contentItem.implicitWidth + 40
-        implicitHeight: Math.max(44, contentItem.implicitHeight + 20)
-        Accessible.name: text
-        Keys.onReturnPressed: click()
-        Keys.onEnterPressed: click()
-        contentItem: Words {
-            text: push.text
-            font.weight: Font.Medium
-            color: push.main ? "#F5F5F2" : push.quiet ? root.link : root.ink
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            wrapMode: Text.NoWrap
-        }
-        background: Rectangle {
-            radius: 12
-            color: push.main ? Qt.darker(root.cobalt, push.down ? 1.3 : push.hovered ? 1.15 : 1)
-                 : push.quiet ? (push.hovered ? root.raised : "transparent")
-                 : push.hovered ? root.line : root.raised
-            Behavior on color { ColorAnimation { duration: root.quick } }
-        }
-        Ring { around: push }
-    }
-
-    // A row to pick: one of them (round) or as many as wanted (a tick).
-    component Choice: T.AbstractButton {
-        id: choice
-        required property var item
-        property bool on: false
-        property bool round: false
-        readonly property bool here: item.here ?? root.installed.includes(item.id)
-        enabled: !here
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        padding: 16
-        topPadding: 13
-        bottomPadding: 13
-        implicitHeight: words.implicitHeight + 26
-        onVisualFocusChanged: if (visualFocus) view.show(this)
-        // Space ticks, Enter goes on.
-        Keys.onReturnPressed: next.click()
-        Keys.onEnterPressed: next.click()
-        Accessible.role: round ? Accessible.RadioButton : Accessible.CheckBox
-        Accessible.name: item.name + ". " + item.about + (here ? " Already here." : "")
-        Accessible.checkable: true
-        Accessible.checked: on || here
-        contentItem: RowLayout {
-            spacing: 14
-            Rectangle {
-                Layout.alignment: Qt.AlignTop
-                Layout.topMargin: 1
-                implicitWidth: 20
-                implicitHeight: 20
-                radius: choice.round ? 10 : 6
-                color: choice.on ? root.cobalt : "transparent"
-                border { width: choice.on || choice.here ? 0 : 2; color: root.muted }
-                Rectangle {
-                    visible: choice.round && choice.on
-                    anchors.centerIn: parent
-                    width: 8
-                    height: 8
-                    radius: 4
-                    color: "#F5F5F2"
-                }
-                Tick {
-                    visible: choice.here || !choice.round && choice.on
-                    color: choice.here ? root.good : "#F5F5F2"
-                }
-            }
-            ColumnLayout {
-                id: words
-                Layout.alignment: Qt.AlignTop
-                Layout.fillWidth: true
-                spacing: 2
-                RowLayout {
-                    spacing: 10
-                    Words { text: choice.item.name; font.weight: Font.DemiBold }
-                    Words {
-                        text: choice.here ? "Already here" : choice.item.tag ?? ""
-                        visible: text.length > 0
-                        color: choice.here ? root.good : root.link
-                        font.pixelSize: root.px(13)
-                    }
-                }
-                Words {
-                    Layout.fillWidth: true
-                    text: choice.item.about
-                    color: root.muted
-                    font.pixelSize: root.px(14)
-                }
-            }
-        }
-        background: Rectangle {
-            radius: 16
-            color: choice.hovered && !choice.here ? root.raised : root.surface
-            border { width: choice.on ? 2 : 1; color: choice.on ? root.link : root.line }
-            Behavior on color { ColorAnimation { duration: root.quick } }
-        }
-        Ring { around: choice }
-    }
-
-    component Tick: Canvas {
-        property color color
-        anchors.fill: parent
-        onColorChanged: requestPaint()
-        onPaint: {
-            const c = getContext("2d");
-            c.reset();
-            c.strokeStyle = color;
-            c.lineWidth = 2;
-            c.lineCap = c.lineJoin = "round";
-            c.moveTo(width * 0.26, height * 0.52);
-            c.lineTo(width * 0.44, height * 0.7);
-            c.lineTo(width * 0.75, height * 0.32);
-            c.stroke();
-        }
-    }
 
     component Page: ColumnLayout {
         property string heading
@@ -638,24 +477,10 @@ Window {
             color: "#17171B"
 
             // It opens with every step, and fully when all is done.
-            Item {
-                id: bloom
+            Rose {
                 anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
                 height: Math.min(300, parent.height - path.height - path.y - 16)
-                clip: true
-                property int frame: root.finished ? 12 : 1 + Math.round(root.step * 8 / (root.steps.length - 1))
-                Behavior on frame { NumberAnimation { duration: root.quick * 3 } }
-                Repeater {
-                    model: 12
-                    Image {
-                        required property int index
-                        anchors.fill: parent
-                        fillMode: Image.PreserveAspectCrop
-                        mipmap: true
-                        visible: index + 1 === bloom.frame
-                        source: "file:///usr/share/plymouth/themes/lyfeos/startup-animation-00" + String(index + 1).padStart(2, "0") + ".png"
-                    }
-                }
+                frame: root.finished ? 12 : 1 + Math.round(root.step * 8 / (root.steps.length - 1))
             }
 
             Words {
