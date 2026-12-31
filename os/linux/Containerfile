@@ -1,10 +1,11 @@
 # LyfeOS for Linux: Bazzite with our name on it. See docs/linux/README.md.
+FROM ghcr.io/ublue-os/bazzite:stable AS jarvis
+RUN --mount=type=bind,source=jarvis,target=/ctx bash /ctx/make.sh
+
 # FreeRDP with our fix, see real-windows/freerdp.sh.
 FROM registry.fedoraproject.org/fedora:44 AS freerdp
-COPY real-windows/freerdp.sh real-windows/freerdp.patch /src/
-RUN bash /src/freerdp.sh /out/lyfeos-xfreerdp
+RUN --mount=type=bind,source=real-windows,target=/ctx bash /ctx/freerdp.sh /out/lyfeos-xfreerdp
 
 FROM ghcr.io/ublue-os/bazzite:stable
-
-RUN --mount=type=bind,source=.,target=/ctx --mount=type=bind,from=freerdp,source=/out,target=/freerdp bash /ctx/build.sh
+RUN --mount=type=bind,source=.,target=/ctx --mount=type=bind,from=jarvis,source=/out,target=/jarvis --mount=type=bind,from=freerdp,source=/out,target=/freerdp bash /ctx/build.sh
 RUN bootc container lint

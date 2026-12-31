@@ -65,6 +65,31 @@ Open **Real Windows** in the menu. It installs Windows 11 in a hidden virtual PC
 | Won't work | Games with anti-cheat, and heavy 3D or video work: it can't use the graphics card. Some programs refuse any virtual PC |
 | Taking it off | **Real Windows**, **Remove Windows from LyfeOS**. That deletes all of it |
 
+## JARVIS
+
+1. Open **JARVIS** in the menu, or press **Ctrl+Alt+J**. The first time, its setup asks which AI model to use and downloads it (LFM 3 1.7B unless you pick another).
+2. Press **Ctrl+Alt+J** and talk, in English. A black pill at the top shows what it heard and the answer, and JARVIS says it aloud. The microphone closes when you pause.
+
+Try "Set a timer for ten minutes" or "What's the capital of France?".
+
+- **It runs on your PC.** The internet is for downloading the engine and the model.
+- **Nothing runs until you use it.** After that it stays ready until you sign out. To stop it and free its memory: right-click JARVIS in the menu, **Turn JARVIS off**. To have it from the start: its settings, **Start Jarvis with the desktop**.
+- **The key** is a normal shortcut: change it in the keyboard settings of KDE or XFCE.
+- **A full-screen game covers the pill.** You still hear the answer.
+
+### Echo: JARVIS clicks and types for you
+
+1. In JARVIS's settings, open **Echo** and turn it on.
+2. Press **Ctrl+Alt+J** and say "Echo, open downloads" or "Echo, close this window".
+
+- **It asks first** before a risky step, with **Yes** and **No** on the pill. No answer in 30 seconds is a no.
+- **To stop it,** move the mouse for about a second.
+- **Long jobs need the bigger brain.** Pick Gemma 4 12B as the bigger brain and download it, about 7 GB. It loads only when it is needed.
+- **Say "Summon Gemma"** to talk to Gemma yourself. The pill turns gold and says Gemma. "Back to LFM three" ends it.
+- Some programs, many made with web technology, do not say what is on their window. Echo cannot click in those.
+
+Not on Linux yet: sound and media control, the weather, and making room for a game by itself. The voice is a simple one. New versions of JARVIS come with LyfeOS's own updates, whatever its settings page says.
+
 ## Performance modes
 
 Open **Performance** in the menu, in KDE or XFCE, and pick one. In the terminal: `lyfeos-mode gaming`. A mode stays until you pick another, also after a restart.
@@ -138,6 +163,7 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
 | `os/linux/real-windows/` | Real Windows: `lyfeos-real-windows` on our side, `helper.ps1` inside that Windows, a fix for FreeRDP (`freerdp.patch`), and a test that installs a real one (`.github/workflows/linux-real-windows.yml`) |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
+| `os/linux/jarvis/` | JARVIS from [heylyfe/jarvis](https://github.com/heylyfe/jarvis), compiled from the commit in `make.sh`. Ours here: the pill (`main.cpp`, `Pill.qml`), the talk key, and the service that keeps it running |
 | `os/linux/move-in/` | Move in from Windows: the program, the small part of it that runs as administrator, and its test |
 | `os/linux/agents/` | AI agents: `lyfeos-agent` makes the box and the windows, `lyfeos-agent-screen` is the agent's hands and eyes in it |
 | `os/linux/performance/` | The performance modes: `lyfeos-mode` does them, `lyfeos-hold` asks the desktop for quiet, power or staying awake, `lyfeos-radeon` sets the card's limit. The window is `os/linux/welcome/Performance.qml` |
@@ -146,7 +172,8 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | `os/linux/make-iso.sh` | Builds both and writes the ISO. Needs Linux, root and 45 GB |
 | `os/linux/test-iso.sh` | Installs the ISO on a virtual PC with Secure Boot on, starts it and takes pictures: once on an empty drive with XFCE, once with KDE beside a made-up Windows (`test-windows-drive.sh`), whose files must all be the same afterwards. Each time it also opens a small Windows installer and starts its program from the menu, and lets a stand-in agent work in its box and try to get out |
 | `os/linux/updates/` | What makes a bad update undo itself |
-| `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates (`test-pc.sh` is what both share) |
+| `os/linux/restore/` | Restore points: the window, and the part that runs as administrator |
+| `os/linux/test-updates.sh` | Part of the test above: gives the virtual PC good and broken updates, and goes back to a restore point (`test-pc.sh` is what both share) |
 | `.github/workflows/linux-image.yml` | Runs all of it on GitHub for every change |
 
 Decisions, and why:
@@ -158,6 +185,7 @@ Decisions, and why:
 - **The whole system is on the stick**, so installing needs no internet.
 - **An update replaces the whole system at once**, and the last version stays in the start menu to go back to.
 
+- **JARVIS is compiled in a build step of its own**, so its compilers never reach the PC. Its window, voice and speech programs stay separate programs, because two of them are GPL. The AI model is not on the stick: it is big, and yours to pick.
 - **One image has both desktops**, instead of a second image to build, test and update. XFCE with the X server is about 30 MB to download and 94 MB on the drive. They are all Fedora's own packages, unchanged; `os/linux/look/xfce.sh` lists them. Separate programs under the GPL or LGPL (the X server: MIT and alike), and none of their code is in LyfeOS's apps.
 - **Agents get X11 on a VNC screen, not a second KDE.** It is the same in KDE and XFCE, needs 7 MB, and watching comes with it. The box is Flatpak's own (bubblewrap) with podman's network (pasta), both already in Bazzite.
 - **Performance modes use what the system already has:** its power profiles, and its own "do not disturb" and "stay awake". KDE and the power service drop these by themselves when our program ends. There is no memory cleaner and no list of kernel tweaks, because nothing shows that they help. The two services that need an administrator can only be started and stopped, only by whoever sits at the PC, and take no settings.
@@ -173,7 +201,28 @@ LyfeOS looks for an update every day, or when you press the button in **System U
 
 Either way your files stay as they are, and LyfeOS skips that update and waits for the next one. Things set for the whole PC since the update, such as a new Wi-Fi password or a new account password, go back too. To get the skipped version after all, use Rollback Last Update once more.
 
-How it works: Fedora's greenboot counts the starts after an update. `/usr/libexec/lyfeos-updates` tells it whether the screen came up, and stands between the updater and `bootc` to skip a version that this PC came back from. Starting Windows from our menu does not count as a try.
+### Restore points
+
+Going back by itself is for updates. A restore point is for you: make one before you try something, and go back to it days or months later.
+
+1. Open **Restore points** in the menu, type a name, and give your LyfeOS password.
+2. To go back, open it again, pick the point, then **Go back and restart**.
+
+| Goes back | Stays as it is today |
+|---|---|
+| The LyfeOS version, with its drivers and everything in it | Your files |
+| Settings of the whole PC: Wi-Fi, printers, drives, services, what Linux is started with | Apps from the app store, Wine programs, Homebrew tools |
+| | Accounts and passwords, wallpaper, bar and the settings of your apps |
+
+- **It is not a backup.** Everything is on the same drive. Copy the files you can't lose somewhere else.
+- **Changed your mind?** System Updater, **Rollback Last Update** brings back how it was before you went back, until the next update.
+- **No sign-in screen?** If that comes from an update, LyfeOS goes back by itself. Otherwise pick the second LyfeOS in the start menu (there is one after the first update), and open Restore points there.
+- **The point is from an older LyfeOS?** Then the version you left is skipped, like after any other way back, and the next one installs as usual.
+- **Room:** a point takes about 13 MB while its LyfeOS version is in use, and can hold on to several GB once updates replaced that version. Delete the ones you don't need.
+
+In a terminal, also without a desktop: `ls /var/lib/lyfeos/restore`, then `sudo /usr/libexec/lyfeos-restore go` and the number.
+
+How updates work: Fedora's greenboot counts the starts after an update. `/usr/libexec/lyfeos-updates` tells it whether the screen came up, and stands between the updater and `bootc` to skip a version that this PC came back from. Starting Windows from our menu does not count as a try.
 
 PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills it only from `vibe/main`, and only when the virtual PC test passed. That image is public, like this repository: anyone can download it, and installed PCs need no account to update.
 
@@ -182,6 +231,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 ## Limits
 
 - The welcome screen is English only. In XFCE, the browser shows in the bar from the next sign-in (it is in the menu right away). Unsloth and ComfyUI open, but fetch several GB more on their first start, and were never tried on a graphics card. WhatsApp and Teams are fan-made windows, because Meta and Microsoft make none for Linux. Tools from Homebrew only install for the PC's first account.
+- JARVIS and Echo were tried with a made-up microphone and models on the processor, never with a real microphone, speakers or a Radeon. Gemma 4 12B loaded and answered there, but too slowly to plan for Echo; those plans were tried with a smaller Gemma.
 - Agents: tried with a stand-in agent. The real Claude Code and Codex start in the box and find their screen, but nobody has signed in and given them work there. The box shares the kernel with your PC, so it is a strong wall, not a separate computer.
 - Not tried on a real PC. Graphics card, games and anti-cheat are untested.
 - Performance modes: no speed, noise or power use was measured, and the Radeon limit was only tried on a made-up card. LACT was not tried either. Updates may still download while you play.
@@ -189,6 +239,7 @@ PCs get updates from `ghcr.io/heylyfe/lyfeos-linux:stable`. The workflow fills i
 - Not tried beside a real Windows, only beside a drive laid out like one. Any drive with a Windows-style (NTFS) partition says "Has Windows on it".
 - When Fedora brings a new installer version, the build may stop until `lyfeos.patch` fits it again.
 - An update that shows a sign-in screen and a desktop counts as good, also when the picture is wrong or something else is broken. Only the first sign-in after the update's first start is watched, and only for KDE and XFCE.
+- Restore points are only made by hand, and leave out how your desktop looks.
 - Our image has no signature of its own yet; PCs trust the download from GitHub.
 - UEFI PCs only (nearly every PC since 2012).
 - Before telling other people about it: read Fedora's and Bazzite's rules about their names.

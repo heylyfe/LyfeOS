@@ -79,7 +79,8 @@ skip() { tell "staged='.status.staged == null'; $take"; }
 came_up() { wait_for "TEST-UP $1\\." "$2"; wait_for TEST-HEALTHY 8; }
 sign_in() { sleep 15; press shift; sleep 2; press "${password[@]}" ret; }
 same_files='cd /home/test && sha256sum --quiet -c /var/lib/lyfeos-test-sums && wc -l < /var/lib/lyfeos-test-sums'
-went_back='grep "FALLBACK BOOT" /etc/motd.d/boot-status; if grub2-editenv /boot/grub2/grubenv list | grep -E "boot_counter|greenboot_next"; then exit 1; fi'
+guard_done='if grub2-editenv /boot/grub2/grubenv list | grep -E "boot_counter|greenboot_next"; then exit 1; fi'
+went_back="grep 'FALLBACK BOOT' /etc/motd.d/boot-status; $guard_done"
 
 before=installed      # The version that has to be back after a bad update.
 
@@ -112,11 +113,25 @@ if [ "$mode" = beside-windows ]; then
   came_up good 15
   before=good
 else
-  echo "== A good update"
+  echo "== A good update, after making a restore point"
+  tell 'echo before > /etc/lyfeos-test; /usr/libexec/lyfeos-restore save "Before the update"'
   get
   came_up good 15
   picture 1-good
   tell "$same_files"
+  echo "== Going back to the restore point, with today's accounts"
+  tell 'echo after > /etc/lyfeos-test; touch /etc/lyfeos-test-new; useradd -r newcomer
+systemd-run --on-active=2 /usr/libexec/lyfeos-restore go "$(ls /var/lib/lyfeos/restore | tail -n 1)"'
+  came_up installed 15
+  tell "$guard_done"'; [ "$(cat /etc/lyfeos-test)" = before ]; [ ! -e /etc/lyfeos-test-new ]; id newcomer
+[ "$(matchpathcon -n /etc/shadow)" = "$(stat -c %C /etc/shadow)" ]; '"$same_files"
+  sign_in; sleep 70; picture 1-restored
+  echo "== Undoing that, and deleting the restore point"
+  tell "bazzite-rollback-helper rollback -y; $restart"
+  came_up good 15
+  tell '[ "$(cat /etc/lyfeos-test)" = after ]
+/usr/libexec/lyfeos-restore delete "$(ls /var/lib/lyfeos/restore | tail -n 1)"
+[ "$(ostree refs --list lyfeos/restore | wc -l)" = "$(ls /var/lib/lyfeos/restore | wc -l)" ]'
   echo "== Going back by hand, and staying there"
   tell "bazzite-rollback-helper rollback -y; $restart"
   came_up installed 15

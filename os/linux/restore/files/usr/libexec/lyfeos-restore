@@ -1,0 +1,99 @@
+#!/usr/bin/bash
+# Restore points: the system and the settings of the whole PC (/etc), to go back
+# to later. This part needs an administrator; lyfeos-restore-points is the window.
+#   save NAME     keeps how the PC is now
+#   go ID         goes back to a point, and restarts the PC
+#   delete ID
+# The system of a point is a name (an ostree "ref") for the version that is
+# running, so it takes no room until an update replaces that version. It is not a
+# pinned deployment: that has no settings of its own, needs a kernel in /boot, and
+# sits where "Rollback Last Update" looks for the version before.
+set -euo pipefail
+umask 022
+
+all=/var/lib/lyfeos/restore
+# Accounts and passwords stay as they are today, so nobody gets locked out.
+accounts=(passwd shadow group gshadow subuid subgid)
+
+booted() { bootc status --json | jq -er ".status.booted | $1"; }
+deployments() { find /sysroot/ostree/deploy/*/deploy -mindepth 1 -maxdepth 1 -type d | sort; }
+
+point() {
+  [[ $1 =~ ^[0-9]{8}-[0-9]{6}$ && -f $all/$1/etc.tar.zst ]] || { echo "No such restore point" >&2; exit 1; }
+  at=$all/$1
+}
+
+case ${1:-} in
+  save)
+    id=$(date +%Y%m%d-%H%M%S)
+    at=$all/$id
+    mkdir -p $all
+    mkdir "$at"
+    # Not half a point, when the drive is full for example.
+    trap 'rm -rf "$at"; ostree refs --delete "lyfeos/restore/$id" 2> /dev/null' ERR
+    here=$(booted '.ostree | "/sysroot/ostree/deploy/\(.stateroot)/deploy/\(.checksum).\(.deploySerial)"')
+    ostree refs --create "lyfeos/restore/$id" "$(booted .ostree.checksum)"
+    cp "$here.origin" "$at/origin"
+    booted '.image.imageDigest // ""' > "$at/digest"
+    booted '.image.timestamp // ""' > "$at/system"
+    # What the kernel is started with, from the start menu's own file.
+    for entry in /boot/loader/entries/*.conf; do
+      options=$(sed -n 's/^options //p' "$entry")
+      [[ $options =~ (^| )ostree=([^ ]+) ]] || continue
+      [ "$(realpath -q "/sysroot${BASH_REMATCH[2]}")" != "$here" ] || xargs -n 1 <<< "$options" | grep -v ^ostree= > "$at/options"
+    done
+    [ -s "$at/options" ]
+    # 1 means that a file changed meanwhile. The passwords in it are for root only.
+    (umask 077; tar -C /etc --one-file-system --xattrs --xattrs-include='*' --acls --selinux --zstd -cf "$at/etc.tar.zst" .) || [ $? = 1 ]
+    # Last, because the window lists what has a name.
+    tr -d '[:cntrl:]' <<< "${2:-}" | cut -c 1-60 > "$at/name"
+    sync -f "$at"
+    ;;
+
+  go)
+    point "${2:-}"
+    # /sysroot and /boot are read-only, so they open up for this script alone.
+    if [ "$(readlink /proc/self/ns/mnt)" = "$(readlink /proc/1/ns/mnt)" ]; then exec unshare --mount "$0" "$@"; fi
+    mount -o remount,rw /sysroot
+    mount -o remount,rw /boot
+
+    options=()
+    while IFS= read -r option; do options+=("--karg-append=$option"); done < "$at/options"
+    before=$(deployments)
+    # Not first in the start menu until its settings are there, so that a power cut
+    # halfway changes nothing. An update that waited for the next start goes.
+    ostree admin deploy --no-merge --not-as-default --karg-none "${options[@]}" --origin-file="$at/origin" "lyfeos/restore/$2"
+    new=$(comm -13 <(echo "$before") <(deployments))
+    [ -d "$new/etc" ]
+    # Its place in the start menu, counted from 0. Most often 1.
+    place=$(($(ostree admin status | grep -oE '[0-9a-f]{64}\.[0-9]+' | grep -nxF "${new##*/}" | cut -d: -f1) - 1))
+    trap 'ostree admin undeploy $place' ERR
+    find "$new/etc" -mindepth 1 -delete
+    tar -C "$new/etc" --xattrs --xattrs-include='*' --acls --selinux --zstd -xpf "$at/etc.tar.zst"
+    for file in "${accounts[@]}"; do
+      [ ! -e "/etc/$file" ] || cp -a "/etc/$file" "$new/etc/$file"
+    done
+    sync -f "$new"
+    ostree admin set-default $place
+    trap - ERR
+
+    # The guard for updates (lyfeos-updates) watches another version like a new
+    # one: no sign-in screen or desktop, and the PC comes back to this one. That is
+    # an extra: from here on the way back is ready, with or without it.
+    digest=$(< "$at/digest")
+    if [ -n "$digest" ] && [ "$digest" != "$(booted .image.imageDigest)" ]; then
+      grub2-editenv /boot/grub2/grubenv set "greenboot_next_deployment_id=$digest" &&
+        /usr/libexec/lyfeos-updates arm || true
+    fi
+    systemctl reboot
+    ;;
+
+  delete)
+    point "${2:-}"
+    rm -r "$at"
+    ostree refs --delete "lyfeos/restore/$2"
+    ostree admin cleanup
+    ;;
+
+  *) sed -n '2,6s/^# //p' "$0"; exit 1 ;;
+esac

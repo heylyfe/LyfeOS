@@ -21,6 +21,9 @@ sed -i "s|^Bazzite |LyfeOS |" /etc/system-release
 # Updates that undo themselves when they go wrong.
 cp -r --no-preserve=ownership /ctx/updates/files/. /
 
+# Restore points: the program and the part of it that runs as administrator.
+cp -r --no-preserve=ownership /ctx/restore/files/. /
+
 # Where this system came from. "image-name" stays: Bazzite's scripts compare it.
 info=/usr/share/ublue-os/image-info.json
 jq --arg ref "docker://$image" '."image-vendor" = "heylyfe" | ."image-ref" = $ref' $info > /tmp/info
@@ -43,6 +46,9 @@ for folder in files made; do
   if [ -d /ctx/look/$folder ]; then cp -r --no-preserve=ownership /ctx/look/$folder/. /; fi
 done
 if [ -f /ctx/look/build.sh ]; then bash /ctx/look/build.sh; fi
+
+# JARVIS. After the look, which brings XFCE.
+bash /ctx/jarvis/build.sh
 
 # Files, wallpaper and Wi-Fi from Windows. After the look, which brings XFCE.
 bash /ctx/move-in/build.sh
@@ -67,3 +73,4 @@ grep -q greenboot_next_deployment_id /usr/libexec/greenboot/greenboot
 grep -q "No changes in:" /usr/bin/uupd
 uupd config-dump | jq -e '.modules.system."bootc-binary" == "/usr/libexec/lyfeos-bootc"' > /dev/null
 [ -x /usr/libexec/plasma-login-greeter ]
+command -v ostree grub2-editenv jq kdialog qdbus-qt6 pkexec tar zstd > /dev/null

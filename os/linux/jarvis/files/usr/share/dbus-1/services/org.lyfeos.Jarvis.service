@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.lyfeos.Jarvis
+Exec=/bin/false
+SystemdService=lyfeos-jarvis.service

@@ -22,6 +22,8 @@ welcome_failed() {
 for _ in {1..300}; do picked 2> /dev/null && break; sleep 3; done
 picked || welcome_failed
 echo TEST-WELCOME-WORKED
-for _ in {1..30}; do [ -e /var/home/test/.config/lyfeos/welcome-seen ] && break; sleep 2; done
-[ -e /var/home/test/.config/lyfeos/welcome-seen ] && ! pgrep -u test -x lyfeos-welcome || welcome_failed
+# It writes welcome-seen just before it ends.
+closed() { [ -e /var/home/test/.config/lyfeos/welcome-seen ] && ! pgrep -u test -x lyfeos-welcome; }
+for _ in {1..30}; do closed && break; sleep 2; done
+closed || welcome_failed
 echo TEST-WELCOME-CLOSED

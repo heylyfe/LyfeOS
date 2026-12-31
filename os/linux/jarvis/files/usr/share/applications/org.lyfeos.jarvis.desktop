@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=JARVIS
+Comment=Talk to your PC. The model runs here, not online
+Comment[fr]=Parle à ton PC. Le modèle tourne ici, pas en ligne
+Exec=lyfeos-jarvis
+Icon=lyfeos-jarvis
+Categories=Utility;
+Keywords=AI;assistant;voice;model;timer;
+StartupWMClass=jarvis-settings-window
+Actions=talk;stop;
+
+[Desktop Action talk]
+Name=Talk (Ctrl+Alt+J)
+Name[fr]=Parler (Ctrl+Alt+J)
+Exec=lyfeos-jarvis talk
+
+[Desktop Action stop]
+Name=Turn JARVIS off
+Name[fr]=Éteindre JARVIS
+Exec=lyfeos-jarvis stop

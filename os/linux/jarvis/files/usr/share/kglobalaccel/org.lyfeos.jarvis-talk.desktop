@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Talk to JARVIS
+Name[fr]=Parler à JARVIS
+Exec=lyfeos-jarvis talk
+Icon=lyfeos-jarvis
+StartupNotify=false
+X-KDE-Shortcuts=Ctrl+Alt+J
