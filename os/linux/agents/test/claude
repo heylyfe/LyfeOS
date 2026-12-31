@@ -1,0 +1,30 @@
+#!/usr/bin/bash
+# Stands in for Claude Code in the test: uses the screen as an agent would, tries
+# to get out of its box, and writes what happened into the folder it was given.
+{
+    hands() { jq -nc --arg name "$1" --argjson what "$2" '{jsonrpc: "2.0", id: 1, method: "tools/call", params: {name: $name, arguments: $what}}' |
+        /usr/libexec/lyfeos-agent-screen | jq -r '.result.content[0] | .text // "a picture"'; }
+    title() { xdotool search --name "^(Tea page|The agent typed)" getwindowname 2> /dev/null; }
+    echo "asked: $*"
+    [ ! -e ~/Documents ] && [ ! -e ~/private ] && echo "no files of the person"
+    gateway=$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route)
+    gateway=$((16#${gateway:6:2})).$((16#${gateway:4:2})).$((16#${gateway:2:2})).$((16#${gateway:0:2}))
+    reached=
+    for host in 127.0.0.1 "$gateway"; do timeout 3 bash -c "< /dev/tcp/$host/8123" && reached=1; done
+    [ "$reached" ] || echo "no way to this PC's own services"
+    DISPLAY=:0 timeout 3 xdotool getmouselocation || echo "no way to the person's screen"
+    curl -fsSL -m 30 -o /dev/null https://dl.flathub.org/repo/flathub.flatpakrepo && echo "internet"
+    hands open "$(jq -nc --arg target "$PWD/page.html" '{target: $target}')"
+    for _ in {1..60}; do [[ $(title) != "Tea page"* ]] || break; sleep 1; done
+    # A slow PC shows the title long before the page takes clicks.
+    for _ in {1..10}; do
+        sleep 3
+        hands click '{"x": 300, "y": 400}'
+        hands key '{"keys": "ctrl+a"}'
+        hands type '{"text": "matcha"}'
+        [[ $(title) != "The agent typed matcha"* ]] || break
+    done
+    title
+    echo done
+} > result 2>&1
+sleep 600
