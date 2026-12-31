@@ -42,7 +42,7 @@ while true; do
         name=$(plain "$(< "$file")")
         system=$(< "${file%/name}/system")
         names[${#list[@]} / 2]="${name:-Restore point}"
-        list+=("$id" "${name:-Restore point}   ($when${system:+, LyfeOS of $(date -d "$system" '+%-d %B')})")
+        list+=("$id" "$when   ${name:-Restore point}${system:+   (LyfeOS of $(date -d "$system" '+%-d %B'))}")
     done
     if [ ${#list[@]} = 0 ]; then
         make || exit 0
@@ -51,7 +51,8 @@ while true; do
     # Newest first.
     rows=()
     for ((i = ${#list[@]} - 2; i >= 0; i -= 2)); do rows+=("${list[@]:i:2}"); done
-    pick=$(ask --geometry 640x320 --menu "Make a restore point, or pick one to go back to or delete." \
+    # As wide as its first line. With --geometry XFCE puts it half under the bar.
+    pick=$(ask --menu "Make a restore point, or pick one to go back to it or delete it. The newest one is at the top." \
         new "Make a new restore point" "${rows[@]}") || exit 0
     if [ "$pick" = new ]; then make; continue; fi
 
