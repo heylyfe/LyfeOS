@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration Incorporated//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>LyfeOS</vendor>
+  <action id="org.lyfeos.android.setup">
+    <description>Set up Android apps</description>
+    <message>Your LyfeOS password lets it download and set up Android.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lyfeos-android-root</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">setup</annotate>
+  </action>
+  <action id="org.lyfeos.android.remove">
+    <description>Remove Android apps</description>
+    <message>Your LyfeOS password lets it delete Android and all its apps.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lyfeos-android-root</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">remove</annotate>
+  </action>
+  <!-- Asked at every start of Android, and only changes one setting of it. -->
+  <action id="org.lyfeos.android.windows">
+    <description>Choose how Android apps get their windows</description>
+    <message>Android apps are about to start.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/lyfeos-android-root</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">windows</annotate>
+  </action>
+</policyconfig>

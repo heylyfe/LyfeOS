@@ -37,10 +37,17 @@ now() {
         xfconf-query -c xfce4-notifyd -p /do-not-disturb 2> /dev/null || echo false ;;
     esac
 }
+# kde FILE GROUP KEY and VALUE or --delete "": writes it, and tells KDE to use it now.
+# kwriteconfig6 --notify can end before its message has left, most of all on a busy PC.
+kde() {
+    kwriteconfig6 --file "$1" --group "$2" --key "$3" "${@:4}"
+    # shellcheck disable=SC2046  # one number for each letter
+    busctl --user emit "/$1" org.kde.kconfig.notify ConfigChanged "a{saay}" 1 "$2" 1 ${#3} $(printf %s "$3" | od -An -v -tu1)
+}
 put() {
     case $1 in
-    kde-animations) kwriteconfig6 --notify --file kdeglobals --group KDE --key AnimationDurationFactor "$2" ;;
-    kde-keyboard) kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$2" ;;
+    kde-animations) kde kdeglobals KDE AnimationDurationFactor "$2" ;;
+    kde-keyboard) kde kwinrc Wayland InputMethod "$2" ;;
     gtk-animations) gsettings set org.gnome.desktop.interface enable-animations "$2" ;;
     xfce-quiet) xfconf-query -c xfce4-notifyd -p /do-not-disturb -n -t bool -s "$2" ;;
     esac
@@ -48,8 +55,8 @@ put() {
 # Back to what the system says, and only if that is not how it was, to that.
 put_back() {
     case $1 in
-    kde-animations) kwriteconfig6 --notify --file kdeglobals --group KDE --key AnimationDurationFactor --delete "" ;;
-    kde-keyboard) kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod --delete "" ;;
+    kde-animations) kde kdeglobals KDE AnimationDurationFactor --delete "" ;;
+    kde-keyboard) kde kwinrc Wayland InputMethod --delete "" ;;
     gtk-animations) gsettings reset org.gnome.desktop.interface enable-animations ;;
     xfce-quiet) xfconf-query -c xfce4-notifyd -p /do-not-disturb -r ;;
     esac && { [ "$(now "$1")" = "$2" ] || put "$1" "$2"; }
