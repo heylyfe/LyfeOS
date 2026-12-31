@@ -53,9 +53,7 @@ fn parse_args() -> VoiceResult<Config> {
         };
         match arg.as_str() {
             "--model" => config.model = Some(PathBuf::from(value("--model")?)),
-            "--french-model" => {
-                config.french_model = Some(PathBuf::from(value("--french-model")?))
-            }
+            "--french-model" => config.french_model = Some(PathBuf::from(value("--french-model")?)),
             "--vad" => config.vad = Some(PathBuf::from(value("--vad")?)),
             "--threads" => {
                 config.threads = value("--threads")?
@@ -74,7 +72,7 @@ fn parse_args() -> VoiceResult<Config> {
                     _ => {
                         return Err(VoiceError::InvalidConfig(
                             "decode mode must be streaming or finished_recording".to_string(),
-                        ))
+                        ));
                     }
                 }
             }
@@ -85,7 +83,7 @@ fn parse_args() -> VoiceResult<Config> {
                     _ => {
                         return Err(VoiceError::InvalidConfig(
                             "--low-cpu must be true or false".to_string(),
-                        ))
+                        ));
                     }
                 }
             }
@@ -109,15 +107,11 @@ fn parse_args() -> VoiceResult<Config> {
                     _ => {
                         return Err(VoiceError::InvalidConfig(
                             "language must be en or fr".to_string(),
-                        ))
+                        ));
                     }
                 })
             }
-            _ => {
-                return Err(VoiceError::InvalidConfig(format!(
-                    "unknown argument {arg}"
-                )))
-            }
+            _ => return Err(VoiceError::InvalidConfig(format!("unknown argument {arg}"))),
         }
     }
     if config.model.is_none() || config.vad.is_none() || config.threads == 0 || config.beam == 0 {
@@ -192,8 +186,8 @@ fn serve(provider: &dyn AsrProvider) -> VoiceResult<()> {
             Ok(text) => ServedReply::Text(text),
             Err(error) => ServedReply::Error(error),
         };
-        let reply = serde_json::to_string(&reply)
-            .map_err(|error| VoiceError::Asr(error.to_string()))?;
+        let reply =
+            serde_json::to_string(&reply).map_err(|error| VoiceError::Asr(error.to_string()))?;
         writeln!(stdout, "{reply}")?;
         stdout.flush()?;
     }

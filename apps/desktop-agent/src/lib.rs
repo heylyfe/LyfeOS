@@ -13,6 +13,7 @@ pub mod engine;
 mod guide;
 pub mod indicator;
 pub mod instant;
+pub mod job_card;
 pub mod mcp;
 mod outgoing;
 mod phrases;
@@ -24,6 +25,7 @@ pub mod session;
 pub mod settings;
 mod small;
 pub mod speed;
+pub mod stop_key;
 pub mod takeover;
 mod talk;
 pub mod uia;
@@ -607,6 +609,12 @@ impl Brain {
                 }
                 Ok(json!({ "stopped": true }))
             }
+            // Any program may stop Echo. Only the person lets it go on.
+            "freeze" => self
+                .session
+                .clone()
+                .ok_or("Echo is not connected to a session")?
+                .freeze(),
             "set_mode" => {
                 let requested = s("mode").ok_or("set_mode needs mode")?;
                 if self.session.is_some() {

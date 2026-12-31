@@ -1,10 +1,11 @@
-use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoModel, EchoRenderer, SEND};
+use jarvis_pill::{EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoModel, EchoRenderer, SendCard};
 use notifications_core::{ActivityPoll, PolicyState, SystemPresence, SystemPresenceSource};
 use settings::PerUserConfigBackend;
 use std::fmt::Display;
 use std::path::Path;
 #[cfg(windows)]
 use std::sync::mpsc::channel;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -54,7 +55,7 @@ where
     let mut last_activity = None;
     let mut last_presence = None;
     let mut last_frame: Option<EchoFrame> = None;
-    let mut card: Option<(u64, Instant)> = None;
+    let mut card: Option<(Arc<SendCard>, Instant)> = None;
     loop {
         match stop.try_recv() {
             Ok(()) | Err(TryRecvError::Disconnected) => break,
@@ -93,14 +94,18 @@ where
             }
         };
         if let Some(button) = renderer.pressed() {
-            match card {
-                None => press(EchoButton::GoOn),
+            match &card {
+                None => {
+                    if let Some(frame) = &last_frame {
+                        press(frame.state.button_action());
+                    }
+                }
                 // A click that was meant for what the card came over.
                 Some((_, since)) if since.elapsed() < SETTLES => {}
-                Some((card, _)) => press(EchoButton::Send {
-                    card,
-                    yes: button == SEND,
-                }),
+                Some((card, _)) => {
+                    press(card.answer(button));
+                    model.close_card(now);
+                }
             }
         }
         if next_frame != last_frame || (refresh && next_frame.is_some()) {
@@ -112,11 +117,9 @@ where
                 let _ = renderer.hide();
                 return Err(format!("Echo indicator renderer failed: {error}"));
             }
-            let id = next_frame
-                .as_ref()
-                .and_then(|frame| Some(frame.card.as_ref()?.id));
-            if id != card.map(|(id, _)| id) {
-                card = id.map(|id| (id, Instant::now()));
+            let shown = next_frame.as_ref().and_then(|frame| frame.card.clone());
+            if shown.as_ref() != card.as_ref().map(|(card, _)| card) {
+                card = shown.map(|shown| (shown, Instant::now()));
             }
             last_frame = next_frame;
         }

@@ -4,6 +4,7 @@
 use super::paint::{rect, Font, Ink};
 use super::{wheel_to_page, Fonts, Pictures, View};
 use crate::system;
+use ai_downloads::{size, Item, Progress, Shelf};
 use design_tokens::pets::{self, Pet};
 use design_tokens::ui::win32::canvas::{self, Canvas, Look};
 use design_tokens::ui::win32::{self, wide};
@@ -12,7 +13,7 @@ use hotkeys::{Group, Saved, Shortcut};
 use settings::night::DARK_WHEN;
 use settings::{
     SettingRule, SettingSchema, SettingValue, ECHO_CLIS, ECHO_ENGINES, ECHO_FAVORITES,
-    JARVIS_PILL_COMPANION,
+    JARVIS_HOST_MODEL, JARVIS_HOST_SPEECH, JARVIS_PILL_COMPANION,
 };
 use settings_app::checkup;
 use settings_app::extras::EXTRAS;
@@ -26,6 +27,7 @@ use settings_app::{
     choice_name, describe, place_of, search, show, spots, Block, Card, Found, Row, Store, Unit,
     PAGES, PLACES,
 };
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls as controls;
@@ -94,6 +96,10 @@ pub enum Act {
     RemoveAll,
     GetBack(usize),
     MoveWifi,
+    /// The engine or a model of JARVIS.
+    Download(&'static Item),
+    StopDownload(&'static Item),
+    DeleteDownload(&'static Item),
 }
 
 pub enum Face {
@@ -141,6 +147,8 @@ pub struct Builder<'a> {
     pub store: &'a mut Store,
     pub lists: &'a Lists,
     pub shortcuts: Saved,
+    /// What comes down now, and how far it is.
+    pub downloads: &'a [Download],
     /// The main volume in percent, and whether it is off.
     pub volume: Option<(i64, bool)>,
     pub measure: Canvas,
@@ -150,6 +158,24 @@ pub struct Builder<'a> {
 
 /// On the button of a shortcut that waits for its new keys.
 pub const PRESS_KEYS: &str = "Press the new keys";
+
+/// One that comes down now, on a thread of its own.
+pub struct Download {
+    pub item: &'static Item,
+    pub progress: Arc<Progress>,
+}
+
+impl Download {
+    /// On its button.
+    pub fn label(&self) -> String {
+        let done = self.progress.done.load(Ordering::Relaxed);
+        match done * 100 / self.item.bytes {
+            // The checksum is next.
+            100.. => "Checking".into(),
+            percent => format!("{percent} % · Stop"),
+        }
+    }
+}
 
 /// What stands at the end of a row.
 struct End {
@@ -361,6 +387,8 @@ impl Builder<'_> {
                 Row::Block(Block::Shortcuts(group)) => self.shortcuts(*group),
                 Row::Block(Block::ShortcutsBack) => self.shortcuts_back(),
                 Row::Block(Block::Crashes) => self.crashes(),
+                Row::Block(Block::Downloads) => self.thinking(),
+                Row::Block(Block::SpeechDownloads) => self.hearing(),
                 Row::Block(Block::Measure) => self.measure(),
                 Row::Block(Block::WholePc) => self.whole_pc(),
                 Row::Block(Block::MoveWifi) => {
@@ -1233,6 +1261,58 @@ impl Builder<'_> {
                 (back, "Not on this PC")
             };
             self.row(extra.name, hint, true, vec![end]);
+        }
+    }
+
+    fn thinking(&mut self) {
+        let chosen = match self.store.get(JARVIS_HOST_MODEL) {
+            Ok(SettingValue::String(id)) => ai_downloads::model(&id),
+            _ => &ai_downloads::MODELS[0],
+        };
+        self.downloads([chosen, &ai_downloads::ENGINE]);
+    }
+
+    fn hearing(&mut self) {
+        let chosen = match self.store.get(JARVIS_HOST_SPEECH) {
+            Ok(SettingValue::String(id)) => ai_downloads::speech(&id),
+            _ => Some(&ai_downloads::SPEECH[0]),
+        };
+        // TinyASR has nothing to download.
+        if let Some(chosen) = chosen {
+            self.downloads([chosen, &ai_downloads::VOICE_DETECTOR]);
+        }
+    }
+
+    fn downloads(&mut self, items: [&'static Item; 2]) {
+        let Some(shelf) = Shelf::open() else {
+            return;
+        };
+        for item in items {
+            let from = format!("{} licence, from {}", item.licence, item.source);
+            let remove = self.words(Act::DeleteDownload(item), "Remove");
+            let (hint, ends) = if let Some(now) = self.downloads.iter().find(|it| it.item == item) {
+                let mut stop = self.button(Act::StopDownload(item), &now.label(), Look::Soft);
+                // It stays as wide while the number grows.
+                stop.width = self.wide("99 % · Stop", Font::Bold) + self.px(36);
+                let hint = format!("{}. Keep this window open", size(item.bytes));
+                (hint, vec![stop])
+            } else if shelf.find(item).is_some() {
+                (format!("On this PC. {from}"), vec![remove])
+            } else {
+                match shelf.begun(item) {
+                    0 => {
+                        let get = format!("Download {}", size(item.bytes));
+                        let get = self.button(Act::Download(item), &get, Look::Primary);
+                        (format!("{}. {from}", item.about), vec![get])
+                    }
+                    some => {
+                        let hint = format!("{} of {} is here", size(some), size(item.bytes));
+                        let go_on = self.button(Act::Download(item), "Go on", Look::Primary);
+                        (hint, vec![remove, go_on])
+                    }
+                }
+            };
+            self.row(item.name, &hint, true, ends);
         }
     }
 

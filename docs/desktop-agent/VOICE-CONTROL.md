@@ -12,6 +12,7 @@ Echo could already act in Drive mode, but voice could only start Guide mode (Ech
 
 - **Three settings together:** `echo.drive_enabled`, `echo.voice_drive` and `echo.show_pill` (the pill shows the stop key). The Echo client must also be started in Drive with consent.
 - **Talk key only.** With a wake word, voice stays in Guide, because a video could say the word.
+- **Stop at once, from anywhere:** Ctrl+Alt+Shift+E, see [Stop key, card and loops](#stop-key-card-and-loops).
 - **Stop:** Esc twice (shown on the pill, ends the Echo session), taking the mouse, a key of yours while it types or clicks, or saying "stop" or "arrête". While a task runs you do not need the talk key for that, see [Stop without the key](#stop-without-the-key). With the key, "annule" and "never mind" work too. Pressing the talk key alone makes it wait.
 - **Take the mouse and it stops**, from the start of a Drive task to its end, also while the model thinks. A click, a scroll or about 40 pixels of movement counts; a bump does not. While a question is on screen, and for a second after your answer, the mouse is free. Echo's own client only noticed the mouse during a command, so `desktop-agent` now listens too (`src/takeover.rs`): only during a Drive task, only to the mouse, and it keeps nothing. If Windows refuses that, the task does not start. In Guide and Background the mouse stays yours.
 - **"Want me to continue?"** After that, Echo's pill at the top asks this for 20 seconds, with a Continue button. Pressing it picks the same task up: Echo looks at the screen again and does what is still missing. A key you press while it works leads to the same question. Without a press the task is over, and a new request, "stop" or a game ends it too. The button takes the click without taking focus from your window. Macros do not get the question, because half a macro cannot be picked up safely. A one-line command such as "undo three times" starts again from the beginning. The mouse listener was tried in Wine with a pretend mouse: a move, a click and a scroll counted, a 10-pixel bump and Echo's own moves did not.
@@ -88,6 +89,31 @@ Echo points, you click. Nothing here clicks or types, and your mouse is free. En
 ## Stop without the key
 
 While Echo runs a task or a walkthrough, the microphone also listens for one thing: "stop" (or "arrête", also with "Echo" or "Jarvis"). Short sounds become text on this PC, anything but "stop" is thrown away at once, and nothing is shown, kept or sent. A video that says only "stop" ends the task too, which does no harm. It does not listen while no task runs, or while Echo only watches for something.
+
+## Stop key, card and loops
+
+**Ctrl+Alt+Shift+E freezes Echo at once**, in any app and without a model. The task ends, what it held is let go, and nothing starts until you press Resume on the pill. Saying or pressing stop again changes nothing. Change the keys in Settings, Shortcuts; new ones count after `desktop-agent` starts again. If another program has the keys, `desktop-agent` says so when it starts. Only a person can undo the freeze: the control port can freeze, but not resume.
+
+**A card after a long job.** A task that took 30 seconds or more ends with a card on the pill with the last things it did. "Undo last action" takes back only the last of them, in the window it was done in. When that cannot be undone, the card says why and has no such button. The card leaves after 20 seconds.
+
+**It stops when it is stuck** (`src/session.rs`), because small models repeat themselves:
+
+- the same click or key 12 times in a row, or 40 actions in one task (`max_actions` in the config file changes that);
+- the same text typed twice: the second is left out;
+- back and forth between two steps, at the third round;
+- three looks in a row where nothing new happened.
+
+Commands you fixed yourself, such as "undo twenty times" and macros, have no such limit.
+
+Try it on the PC, with an empty Notepad window:
+
+1. Say "Echo, open Notepad and write a list of ten fruits", and press Ctrl+Alt+Shift+E while it types. Expected: it stops at once, and the pill says "Echo · stopped" with Resume.
+2. Say another task. Expected: nothing moves. Press Resume and say it again. Expected: it works.
+3. Do the same with an app in full screen in front, not a game with anti-cheat.
+4. Give it a task of more than 30 seconds. Expected: a card with what it did. Press "Undo last action". Expected: Notepad goes back, or Echo says why it cannot.
+5. Ask for something that is not there, such as "click the purple button". Expected: it gives up by itself and says why.
+
+**Not checked:** the shortcut and the card on real Windows with Echo's client. The tests use a made-up screen.
 
 ## Let Claude Code or Codex use the PC
 

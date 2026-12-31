@@ -31,5 +31,5 @@ pub use model::{
     GUEST_WIDTH,
 };
 pub use paint::{paint, Canvas, Colors, EchoRenderer, PillRenderer};
-pub use send_card::{paint_send_card, CardLayout, SendCard, ECHO_INPUT, SEND};
+pub use send_card::{paint_send_card, CardKind, CardLayout, SendCard, ECHO_INPUT, SEND};
 pub use voice::{apply_voice_event, input_from_voice};

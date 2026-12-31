@@ -1,7 +1,7 @@
 use design_tokens::TokenSet;
 use jarvis_pill::paint::{echo_button, paint_echo, paint_echo_outline};
 use jarvis_pill::{
-    Colors, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoRenderer,
+    Colors, EchoButton, EchoConfig, EchoEvent, EchoFrame, EchoMode, EchoModel, EchoOutline, EchoRenderer,
     EchoState, OUTLINE_THICKNESS_PX,
 };
 use notifications_core::{PolicyState, SystemPresence};
@@ -418,4 +418,27 @@ fn the_question_after_taking_the_mouse_has_a_button_and_stays() {
     };
     let ratio = (luminance(colors.mark) + 0.05) / (luminance(colors.surface) + 0.05);
     assert!(ratio >= 4.5, "the button's words are hard to read: {ratio}");
+}
+
+#[test]
+fn the_card_after_a_job_leaves_by_itself_and_a_stop_does_not() {
+    let start = Instant::now();
+    let mut model = EchoModel::new(EchoConfig::default(), start);
+    let mode = EchoMode::Drive;
+    model.apply(EchoEvent::Connected { mode }, start);
+    model.apply(EchoEvent::Finished(Default::default()), start);
+    for (second, shows) in [(1, true), (19, true), (20, false)] {
+        let now = start + Duration::from_secs(second);
+        model.apply(EchoEvent::Heartbeat, now);
+        model.tick(now);
+        assert_eq!(model.frame(now).is_some(), shows, "{second}");
+    }
+    model.apply(EchoEvent::Frozen, start + Duration::from_secs(20));
+    let later = start + Duration::from_secs(500);
+    model.apply(EchoEvent::Heartbeat, later);
+    model.tick(later);
+    assert_eq!(model.frame(later).unwrap().state, EchoState::Frozen);
+    assert_eq!(EchoState::Frozen.button_action(), EchoButton::Resume);
+    model.apply(EchoEvent::Resumed, later);
+    assert!(model.frame(later).is_none());
 }

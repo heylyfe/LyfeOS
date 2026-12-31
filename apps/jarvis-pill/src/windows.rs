@@ -576,7 +576,7 @@ impl EchoRenderer for Overlay {
                             text_height(text, height, width, target.scale, &self.colors)
                         });
                     let canvas = paint_send_card(&layout, target.scale, &self.colors);
-                    (canvas, layout.texts, layout.buttons.to_vec())
+                    (canvas, layout.texts, layout.buttons)
                 }
                 None => {
                     let opaque = EchoFrame {

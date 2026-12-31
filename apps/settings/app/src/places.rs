@@ -46,6 +46,10 @@ pub enum Block {
     ShortcutsBack,
     /// Blue screens and hardware errors in Windows' own log. Only reads.
     Crashes,
+    /// The engine and the chosen model of JARVIS: get them, or delete them.
+    Downloads,
+    /// The same, for what JARVIS hears with.
+    SpeechDownloads,
     /// How smoothly a game runs before and after one change.
     Measure,
     /// `whole_pc::ALL`, which need an administrator.
@@ -345,6 +349,14 @@ pub const PLACES: &[Place] = &[
             ),
             card("Your notes", &[All("vault_mcp.")]),
             card(
+                "What JARVIS thinks with",
+                &[Set("jarvis.host.model"), Part(B::Downloads)],
+            ),
+            card(
+                "What JARVIS hears with",
+                &[Set("jarvis.host.speech"), Part(B::SpeechDownloads)],
+            ),
+            card(
                 "AI models",
                 &[
                     Set("echo.engine"),
@@ -571,6 +583,11 @@ const SPOTS: &[(&str, &str, &str)] = &[
         "Open my Calendar from the taskbar clock",
         "windhawk date time events agenda flyout mod horloge calendrier",
         "Desktop and taskbar",
+    ),
+    (
+        "Download an AI model for JARVIS",
+        "ai llm engine llama.cpp llama gguf vulkan lfm qwen granite get install télécharger modèle",
+        "JARVIS",
     ),
     (
         "Change the keyboard shortcuts",

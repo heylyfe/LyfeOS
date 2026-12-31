@@ -4,13 +4,13 @@
 
 `apps/jarvis-host` is a small per-user process joining Voice, the deterministic default JARVIS Core, the wake pill, and Resource Engine. Resource Engine runs as an in-process `PolicyEngine` fed by `WindowsSensorSource`; this is not an external engine IPC service. It does not install a service, autostart, elevate, write the registry, or change system policy. **Nothing has run on Windows or with a real microphone.** All owner steps below are **UNRUN**. Linux evidence uses fake audio, fake launchers, fake TTS, fake hotkey backends, fake presence/sensors, and scripted worker processes only.
 
-The host is off unless `run --enabled` is explicitly supplied. `mic-test` is also explicit and uses only scripted audio. Live mode requires Windows and the `native-audio` feature. An LLM runs only when you pass the `--llama-...` options, see [Quick answers, LFM 3 and Peter's voice](#quick-answers-lfm-3-and-peters-voice). App launching is enabled only for the exact files in the fixed table below, and every launch still requires Core confirmation.
+The host is off unless `run --enabled` is explicitly supplied. `mic-test` is also explicit and uses only scripted audio. Live mode requires Windows and the `native-audio` feature. An LLM runs only after you downloaded one in Settings or pass the `--llama-...` options, see [Quick answers, LFM 3 and Peter's voice](#quick-answers-lfm-3-and-peters-voice). App launching is enabled only for the exact files in the fixed table below, and every launch still requires Core confirmation.
 
 ## Runtime defaults
 
 - Push-to-talk unless one or more `--wake-ref WAV` files are supplied.
 - Global push-to-talk hotkey `Ctrl+Alt+J` from `jarvis.host.push_to_talk_hotkey`; Enter remains a console fallback. Wake-word mode and `mic-test` do not register a global hotkey.
-- TinyASR `finished_recording`, 2 threads, beam 4, in one worker (`--serve`) that keeps its model loaded and rests while a game or full-screen app is in front; Pocket TTS when set up, else eSpeak NG one-shot synthesis.
+- The listening model picked in Settings, or TinyASR (`finished_recording`, 2 threads, beam 4) when that one is not there, in one worker (`--serve`) that keeps its model loaded and rests while a game or full-screen app is in front; Pocket TTS when set up, else eSpeak NG one-shot synthesis.
 - Note vault: `%USERPROFILE%\Documents\LyfeOS Notes`, or the explicit `--vault-root DIR`; lookup is lazy and read-only.
 - ASR/TTS process timeout: 30 seconds. One fresh-process retry after an ASR/TTS crash or disconnect; no retry after timeout or cancellation.
 - Resource Engine poll: 1 second. Windows presence poll: 200 ms.
@@ -56,6 +56,45 @@ Say **"summon Gemma"** ("invoque Gemma") and the bigger model takes over the con
 ```
 
 `llama-server.exe --list-devices` prints the name for `--llama-gpu`; the 9600X has a small graphics chip too, so pick the RX 9060 XT. Without `--llama-gpu` the model runs on the processor. If the graphics card fails, or its memory cannot be measured, it falls back to the processor. The context is 8192 tokens, because the host's own instructions took about 4,500 with our small test model.
+
+**Get the model in Settings.** Settings, JARVIS, "What JARVIS thinks with" downloads the engine and one of four models, and JARVIS uses them the next time it starts. No `--llama-...` option is needed.
+
+- Each file is pinned to one version in [`crates/ai-downloads`](../../crates/ai-downloads/src/lib.rs), with its size and SHA-256. A file that differs is deleted. Sizes and hashes were checked against the real files on 2026-12-29.
+- They go to `%LOCALAPPDATA%\LyfeOS\AI`. Unsloth and other engines are not touched.
+- JARVIS picks the graphics card with the most memory by asking `llama-server --list-devices`, and runs on the processor if there is none. `--llama-gpu NAME` decides instead.
+- Each start makes a new random key in `jarvis.key` beside them, so other programs cannot just ask the model.
+- `--llama-server`, `--llama-model` and `--llama-key` win over Settings, all three together.
+- For DFlash2, put its file in that same folder.
+- The engine is not updated by itself. "Look for newer AI engines" still tells you when one is out.
+
+| Model | Download | Licence | Tried with JARVIS |
+|---|---|---|---|
+| LFM 3 1.7B, the usual one | 1.1 GB | LFM Open License 1.0 | Yes, see below |
+| Qwen3 1.7B | 1.1 GB | Apache 2.0 | One question, answered |
+| Granite 4.0 1B | 1.0 GB | Apache 2.0 | One question, answered |
+| Qwen3 0.6B | 0.4 GB | Apache 2.0 | One question, answered |
+
+The one question ran on a Linux processor with the same engine version. JARVIS's instructions were written for LFM 3, so expect the others to choose the wrong command more often.
+
+**Pick what JARVIS hears with.** Settings, JARVIS, "What JARVIS hears with" has five choices and downloads the one you pick, with the small Silero voice detector that all but TinyASR need. JARVIS uses it the next time it starts.
+
+| Listening model | Download | Licence | Every word right, 320 real commands | Time a command | Memory |
+|---|---|---|---|---|---|
+| Cohere Transcribe 2 Nano, the usual one | 528 MB | Apache-2.0 | 189 | about 0.2 s | 0.7 GB |
+| Cohere Transcribe 2 | 2.4 GB | Apache-2.0 | 210 | about 1 s | 2.4 GB |
+| Qwen3-ASR 1.7B | 2.2 GB | Apache-2.0 | 38 of 54 tried; Cohere Transcribe 2 got 39 of those | about 2 s | 2.5 GB |
+| Parakeet Ultra | 740 MB | CC-BY-4.0 | 188 | about 0.2 s | 1.2 GB |
+| TinyASR | your own files | GPL-3.0, separate worker | 141 | less than 0.1 s | 0.14 GB |
+
+220 of the commands are English ([SLURP](https://huggingface.co/datasets/marcel-gohsen/slurp), many far from the microphone) and 100 French ([Speech-MASSIVE](https://huggingface.co/datasets/FBK-MT/Speech-MASSIVE)). They ran on a 4-core Linux processor. **Not measured:** Windows, the Ryzen, the Radeon and a real microphone.
+
+- The models run in `services/voice-transcribe`. JARVIS looks for `transcribe-worker` beside itself and beside the TinyASR worker, or takes `--transcribe-worker PATH`.
+- **JARVIS is never deaf.** While the model, the detector or the worker is missing, it listens with TinyASR and says why in its console. If the model fails while JARVIS runs, TinyASR reads that same sentence and stays until JARVIS starts again. So the `--tinyasr-...` options are still needed.
+- Parakeet cannot be told which language to expect. Short French commands sometimes come out in another alphabet.
+- They run on the processor. The worker can use Vulkan (`--features vulkan`), but JARVIS does not ask for it yet.
+- A slow model does not hold up short requests: JARVIS only reads along while you talk if the last reading left time for it.
+
+**TinyASR, eSpeak and Peter's voice are not downloaded.** TinyASR, eSpeak and Peter's voice still need their own setup, and Echo still uses the `llama-server` you start yourself.
 
 **Ordinary questions get an answer.** On 2026-12-26 the instructions got two examples and three sentences that say when not to use a tool. Tried with the real LFM 3 1.7B (Q4_K_M, llama.cpp 1.2.0, Linux processor, typed): of 15 ordinary questions, asked fresh and again after a short talk, 30 of 30 were answered, against 19 of 30 before, when "tell me a fun fact about cats" tried to save a note. Commands: 24 of 26, against 23 of 26. When a talk gets too long for the model, JARVIS says so, forgets it and keeps listening.
 
@@ -233,13 +272,16 @@ Edit only `$config` and set `jarvis.pill.reduced_motion` to `true`, then rerun. 
 
 ### 4. Start live Voice and verify hotkey press/release
 
-Set these four variables to your existing, trusted worker/model paths. The examples are placeholders, not paths supplied by this PR:
+Set these variables to your existing, trusted worker/model paths. The examples are placeholders, not paths supplied by this PR:
 
 ```powershell
 $TinyAsrWorker = 'D:\path\to\tinyasr-worker.exe'
 $TinyModel = 'D:\path\to\english-model.bin'
 $TinyVad = 'D:\path\to\vad.bin'
 $ESpeakWorker = 'D:\path\to\espeak-ng-worker.exe'
+# For the listening models from Settings. Needs CMake and a C++ compiler:
+# cargo build --release --locked --manifest-path ..\..\services\voice-transcribe\Cargo.toml
+$TranscribeWorker = '..\..\services\voice-transcribe\target\release\transcribe-worker.exe'
 ```
 
 Then run:
@@ -251,6 +293,7 @@ cargo run --locked --features native-audio --bin jarvis-host -- `
   --tinyasr-model $TinyModel `
   --tinyasr-vad $TinyVad `
   --espeak-worker $ESpeakWorker `
+  --transcribe-worker $TranscribeWorker `
   --game-allowlist $games `
   --vault-root $vault `
   --settings $config
@@ -349,7 +392,19 @@ Start the live command with the extra options from [the setup above](#quick-answ
 9. Load Gemma once in Magnitude, pick it as the bigger model in Settings, then say "summon Gemma". Expected: the pill gets a gold edge and the name Gemma, and "Gemma is here". Ask something, then ask about it again without naming it. Say "back to LFM". Expected: the pill without gold, and Magnitude shows the model as stopped. Then close Magnitude and summon again. Expected: JARVIS says that its program is closed, and stays.
 10. Say "what's the weather", "gaming mode", "back to normal mode", "CPU usage", "what's eating my GPU" (compare with Dedicated GPU memory in Task Manager, Details) and "lock my PC". Expected: an answer or the change each time, without the model. Then "volume 30 percent" and "switch to headphones" with two outputs connected. Expected: the slider goes to 30, and the sound moves. Save your work, then say "put the PC to sleep". Expected: it sleeps after 5 seconds.
 
-### 10. Clean up and paste back
+### 10. The model from Settings
+
+1. In Settings, JARVIS, "What JARVIS thinks with", download the engine and LFM 3 1.7B (1.1 GB). Expected: a percentage on the button, then "On this PC" on both rows.
+2. Start the live command from step 4, without any `--llama-...` option. Expected: `Language model: LFM 3 1.7B on Vulkan0.` or another card name. Check in Task Manager that it is the RX 9060 XT and not the small graphics of the processor.
+3. Ask "tell me about the moon". Expected: an answer in its own words.
+4. Unplug the microphone while JARVIS runs, plug it in again and speak. Expected: "Microphone problem", then it hears you again.
+5. Ask JARVIS to open an app, and at "are you sure?" ask "what time is it" instead. Expected: the time, and the app stays closed.
+6. While JARVIS runs, press Remove on the model in Settings. Expected: "JARVIS uses it now. Close JARVIS first." and nothing is deleted.
+7. In "What JARVIS hears with", download Cohere Transcribe 2 Nano and start JARVIS again. Expected: `Listening with Cohere Transcribe 2 Nano.`, and spoken English and French commands come out right (`--language fr` for French). Hold the key and say nothing. Expected: no text.
+8. Close JARVIS, remove that model and start again. Expected: "not on this PC yet", and JARVIS still understands you with TinyASR.
+9. Try Cohere Transcribe 2 and note how long it takes from letting go of the key to the text.
+
+### 11. Clean up and paste back
 
 Stop the host with `q` then Enter. Close any Notepad/Snipping Tool/Sketch/Media/Launcher windows you opened; host shutdown does not close launched apps. Then run:
 

@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_micros(16_667);
 pub const OUTLINE_THICKNESS_PX: u32 = 3;
+/// How long the card of a finished job waits for a press.
+pub const CARD_STAYS: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EchoMode {
@@ -30,8 +32,13 @@ pub enum EchoEvent {
     Watching,
     /// The person took the mouse; a button offers to go on.
     Paused,
+    /// The stop key: no mouse and no keyboard until the person presses Resume.
+    Frozen,
+    Resumed,
     Done,
     Stopped,
+    /// What a long job did, after `Done` or `Stopped`.
+    Finished(Arc<SendCard>),
     Disconnected,
     Heartbeat,
 }
@@ -41,6 +48,14 @@ pub enum EchoEvent {
 pub enum EchoButton {
     /// Continue, or Next.
     GoOn,
+    Freeze,
+    Resume,
+    /// Takes back the last action of that job.
+    UndoJob {
+        id: u64,
+    },
+    /// Only puts the card away.
+    Close,
     Send {
         card: u64,
         yes: bool,
@@ -57,8 +72,10 @@ pub enum EchoState {
     YourTurn,
     Watching,
     Paused,
+    Frozen,
     Done,
     Stopped,
+    Finished,
 }
 
 impl EchoState {
@@ -72,8 +89,10 @@ impl EchoState {
             Self::YourTurn => "Your turn",
             Self::Watching => "Echo · watching for it",
             Self::Paused => "Want me to continue?",
+            Self::Frozen => "Echo · stopped",
             Self::Done => "Echo · done",
             Self::Stopped => "Echo · stopped",
+            Self::Finished => "Echo · finished",
         }
     }
 
@@ -83,7 +102,13 @@ impl EchoState {
                 Some("Esc Esc to stop")
             }
             Self::YourTurn => Some("Say stop to end"),
-            Self::Hidden | Self::Sending | Self::Paused | Self::Done | Self::Stopped => None,
+            Self::Frozen => Some("Mouse and keyboard are yours"),
+            Self::Hidden
+            | Self::Sending
+            | Self::Paused
+            | Self::Done
+            | Self::Stopped
+            | Self::Finished => None,
         }
     }
 
@@ -92,7 +117,16 @@ impl EchoState {
         match self {
             Self::Paused => Some("Continue"),
             Self::YourTurn => Some("Next"),
+            Self::Frozen => Some("Resume"),
             _ => None,
+        }
+    }
+
+    /// What that button does.
+    pub fn button_action(self) -> EchoButton {
+        match self {
+            Self::Frozen => EchoButton::Resume,
+            _ => EchoButton::GoOn,
         }
     }
 
@@ -204,6 +238,16 @@ impl EchoModel {
             EchoEvent::YourTurn => self.enter_active(EchoState::YourTurn, now),
             EchoEvent::Watching => self.enter_active(EchoState::Watching, now),
             EchoEvent::Paused => self.enter_active(EchoState::Paused, now),
+            EchoEvent::Frozen => self.enter_active(EchoState::Frozen, now),
+            EchoEvent::Resumed => {
+                if self.state == EchoState::Frozen {
+                    self.snap_hidden(now);
+                }
+            }
+            EchoEvent::Finished(card) => {
+                self.enter_active(EchoState::Finished, now);
+                self.card = Some(card);
+            }
             EchoEvent::Done => self.enter_terminal(EchoState::Done, now),
             EchoEvent::Stopped => self.enter_terminal(EchoState::Stopped, now),
             EchoEvent::Disconnected => {
@@ -212,6 +256,13 @@ impl EchoModel {
                 self.connected = false;
             }
             EchoEvent::Heartbeat => {}
+        }
+    }
+
+    /// The person pressed a button on the card of a finished job.
+    pub fn close_card(&mut self, now: Instant) {
+        if self.state == EchoState::Finished {
+            self.snap_hidden(now);
         }
     }
 
@@ -229,6 +280,11 @@ impl EchoModel {
         {
             self.snap_hidden(now);
         }
+        if self.state == EchoState::Finished
+            && now.saturating_duration_since(self.entered) >= CARD_STAYS
+        {
+            self.snap_hidden(now);
+        }
     }
 
     pub fn frame(&self, now: Instant) -> Option<EchoFrame> {
@@ -240,9 +296,11 @@ impl EchoModel {
         let card = self
             .card
             .clone()
-            .filter(|_| self.state == EchoState::Sending);
-        // A question is not an indicator that can be turned off.
-        let show_pill = (self.config.show_pill || card.is_some()) && opacity > 0.0;
+            .filter(|_| matches!(self.state, EchoState::Sending | EchoState::Finished));
+        // A question, or the only way out of a stop, is not an indicator that
+        // can be turned off.
+        let always = matches!(self.state, EchoState::Sending | EchoState::Frozen);
+        let show_pill = (self.config.show_pill || always) && opacity > 0.0;
         if !show_pill && outline.is_none_or(|outline| outline.opacity <= 0.0) {
             return None;
         }
@@ -269,6 +327,9 @@ impl EchoModel {
         };
         if self.state.terminal() {
             at(self.entered + self.config.fade_duration);
+        }
+        if self.state == EchoState::Finished {
+            at(self.entered + CARD_STAYS);
         }
         if self.opacity(now) < 1.0
             || self

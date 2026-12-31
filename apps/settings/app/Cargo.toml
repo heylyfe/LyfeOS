@@ -19,6 +19,7 @@ path = "src/main.rs"
 
 [dependencies]
 ai-cli = { path = "../../../crates/ai-cli" }
+ai-downloads = { path = "../../../crates/ai-downloads" }
 design-tokens = { path = "../../../crates/design-tokens" }
 notifications-core = { path = "../../notifications" }
 hotkeys = { path = "../../../crates/hotkeys" }

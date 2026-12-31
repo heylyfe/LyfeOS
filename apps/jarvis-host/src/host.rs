@@ -4,7 +4,7 @@ use crate::hotkey::HotkeyBackend;
 use crate::resource::ActivityPoll;
 use jarvis_pill::{apply_voice_event, PillConfig, PillFrame, PillInput, PillModel, PillState};
 use lyfe_voice::asr::AsrProvider;
-use lyfe_voice::contract::{Language, VoiceEvent, VoiceInputEvent};
+use lyfe_voice::contract::{AudioOutputEvent, Language, VoiceEvent, VoiceInputEvent};
 use lyfe_voice::error::VoiceResult;
 use lyfe_voice::io::{AudioDeviceInfo, AudioInput, AudioOutput};
 use lyfe_voice::metrics::MetricsSnapshot;
@@ -515,8 +515,26 @@ fn forward_host_event(
 }
 
 fn forward_event(model: &mut PillModel, event: &VoiceEvent, now: Instant) {
-    if let Some(notification) = apply_voice_event(model, event, now) {
+    let notification = apply_voice_event(model, event, now);
+    if let Some(message) = error_console_line(event) {
+        eprintln!("jarvis-host: {message}");
+    } else if let Some(notification) = notification {
         eprintln!("jarvis-host: {}", notification.body);
+    }
+}
+
+/// Voice errors keep their plain "Microphone problem:" / "Speaker problem:"
+/// message in the console even when the pill shows the failure on screen.
+/// Cancellation is not a failure.
+fn error_console_line(event: &VoiceEvent) -> Option<&str> {
+    match event {
+        VoiceEvent::Input(VoiceInputEvent::Error { error, .. })
+        | VoiceEvent::Output(AudioOutputEvent::Error { error, .. })
+            if error.code != "cancelled" =>
+        {
+            Some(&error.message)
+        }
+        _ => None,
     }
 }
 
@@ -537,5 +555,39 @@ mod tests {
         assert!(rest_line(Pressure, Normal, None)
             .unwrap()
             .ends_with("loading again"));
+    }
+
+    #[test]
+    fn device_errors_keep_their_plain_console_message() {
+        use lyfe_voice::contract::VOICE_CONTRACT_VERSION;
+        use lyfe_voice::error::{ErrorInfo, VoiceError};
+
+        let output = VoiceEvent::Output(AudioOutputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            request_id: 1,
+            error: ErrorInfo::new(&VoiceError::AudioOutput("device lost".into()), None),
+        });
+        assert_eq!(
+            error_console_line(&output),
+            Some("Speaker problem: device lost")
+        );
+        let input = VoiceEvent::Input(VoiceInputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            error: ErrorInfo::new(&VoiceError::AudioInput("device lost".into()), None),
+        });
+        assert_eq!(
+            error_console_line(&input),
+            Some("Microphone problem: device lost")
+        );
+        let cancelled = VoiceEvent::Input(VoiceInputEvent::Error {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            error: ErrorInfo::new(&VoiceError::Cancelled, None),
+        });
+        assert_eq!(error_console_line(&cancelled), None);
+        let normal = VoiceEvent::Input(VoiceInputEvent::ListeningStarted {
+            contract_version: VOICE_CONTRACT_VERSION.to_string(),
+            mode: "push_to_talk".into(),
+        });
+        assert_eq!(error_console_line(&normal), None);
     }
 }

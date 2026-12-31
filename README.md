@@ -10,6 +10,7 @@ Your games, drivers and updates stay as they are.
 <a href="#get-lyfeos"><b>Get LyfeOS</b></a> &nbsp;·&nbsp;
 <a href="#look-around">Look around</a> &nbsp;·&nbsp;
 <a href="#every-app">Every app</a> &nbsp;·&nbsp;
+<a href="#what-is-new-and-how-to-test-it">What is new</a> &nbsp;·&nbsp;
 <a href="#what-is-tested">What is tested</a> &nbsp;·&nbsp;
 <a href="#build-with-us">Build with us</a>
 </p>
@@ -169,6 +170,51 @@ You will skip the building. The [Releases page](https://github.com/heylyfe/LyfeO
 **Also in the works:** JARVIS, a voice assistant that can run on your own PC, with a pixel pet that shows what it is doing. It is in the code, but not in the installer yet.
 
 <p align="center"><img alt="The JARVIS pill: a pixel cat listens, thinks, speaks and is done" src="docs/readme/companion.webp" width="396"></p>
+
+## What is new, and how to test it
+
+**JARVIS and Echo, 29 to 31 December 2026.** Echo is the part that uses the mouse and keyboard for you. Everything below is new in the code. **None of it has been tried on a real home PC, a real microphone or a real graphics card.**
+
+| New | What it does |
+|---|---|
+| **Stop Echo at once** | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>E</kbd> freezes its mouse and keyboard in any app. It stays frozen until you press Resume on the pill |
+| **A card after a long job** | A task of 30 seconds or more ends with a card that lists what Echo did, with **Undo last action** |
+| **Echo notices it is stuck** | It stops when it repeats the same click, goes back and forth, or nothing changes on screen |
+| **Download the AI in Settings** | JARVIS, "What JARVIS thinks with": pick a model, then download it and its engine. A stopped download goes on later |
+| **Choose what JARVIS hears with** | JARVIS, "What JARVIS hears with": Cohere Transcribe 2 Nano is the usual one, and there are three others and TinyASR. In a test with 320 real commands Nano got 189 fully right, TinyASR 141 |
+| **JARVIS hears better** | The first words are no longer cut off, a question no longer answers an old "are you sure?", and an unplugged microphone comes back by itself |
+
+**1. Run the automatic tests.** Needs no microphone, model or AI. For an AI agent, this is the place to start:
+
+```powershell
+foreach ($crate in 'crates/ai-downloads', 'crates/hotkeys', 'services/voice', 'services/voice-tinyasr',
+    'services/voice-transcribe',
+    'apps/jarvis', 'apps/jarvis-pill', 'apps/jarvis-host', 'apps/desktop-agent', 'apps/settings', 'apps/settings/app') {
+  cargo test --locked --manifest-path "$crate/Cargo.toml"
+  if ($LASTEXITCODE) { Write-Host "FAILED: $crate" -ForegroundColor Red }
+}
+```
+
+You should see no red line.
+
+**2. Test the download.** This opens Settings:
+
+```powershell
+cargo run --locked --release --manifest-path apps/settings/app/Cargo.toml
+```
+
+1. Open **JARVIS** and find "What JARVIS thinks with".
+2. Pick Qwen3 0.6B, the smallest (397 MB), and press **Download**.
+3. Press **Stop** halfway, close Settings and open it again. You should see **Go on**, and it continues from there.
+4. Download the engine too (31 MB). Both rows should say "On this PC".
+5. Under "What JARVIS hears with", press **Download** at Cohere Transcribe 2 Nano (528 MB). The voice detector comes with it.
+
+The files are in `%LOCALAPPDATA%\LyfeOS\AI`. **Remove** deletes them.
+
+**3. Test it with your voice.** Follow [JARVIS with a downloaded model](docs/jarvis/HOST.md#10-the-model-from-settings) and [stop, card and loops](docs/desktop-agent/VOICE-CONTROL.md#stop-key-card-and-loops).
+
+> [!NOTE]
+> **For an AI agent on the PC:** ask the owner before a download, before you use the microphone, and before Echo gets the mouse. Test on an empty Notepad window, never in a game. Report what you saw, and say which steps you did not run.
 
 ## Small and quiet
 
