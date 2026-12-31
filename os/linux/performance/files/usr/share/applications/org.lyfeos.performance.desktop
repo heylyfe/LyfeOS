@@ -1,0 +1,29 @@
+[Desktop Entry]
+Type=Application
+Name=Performance
+Comment=Normal, Gaming, Saver, Minimal or AI
+Icon=org.lyfeos.performance
+Exec=lyfeos-welcome --performance
+Categories=System;Settings;
+Keywords=mode;game;gaming;power;saver;battery;speed;quiet;ai;radeon;fan;
+Actions=normal;gaming;saver;minimal;ai;
+
+[Desktop Action normal]
+Name=Normal
+Exec=lyfeos-mode normal
+
+[Desktop Action gaming]
+Name=Gaming
+Exec=lyfeos-mode gaming
+
+[Desktop Action saver]
+Name=Saver
+Exec=lyfeos-mode saver
+
+[Desktop Action minimal]
+Name=Minimal
+Exec=lyfeos-mode minimal
+
+[Desktop Action ai]
+Name=AI
+Exec=lyfeos-mode ai

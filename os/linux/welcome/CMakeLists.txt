@@ -6,4 +6,5 @@ find_package(Qt6 REQUIRED COMPONENTS Quick)
 add_executable(lyfeos-welcome main.cpp)
 target_link_libraries(lyfeos-welcome PRIVATE Qt6::Quick)
 install(TARGETS lyfeos-welcome DESTINATION bin)
-install(FILES Main.qml DESTINATION share/lyfeos/welcome)
+install(FILES Main.qml Performance.qml LyfeWindow.qml Choice.qml Push.qml Ring.qml Rose.qml Tick.qml Words.qml
+        DESTINATION share/lyfeos/welcome)

@@ -1,0 +1,153 @@
+#!/usr/bin/bash
+# LyfeOS's performance modes, for whoever is signed in. The Performance window
+# (os/linux/welcome/Performance.qml) and the terminal both use this.
+#   lyfeos-mode                                    says which one is on
+#   lyfeos-mode normal|gaming|saver|minimal|ai     changes it
+#   lyfeos-mode full-power|scheduler on|off        two extras to try in Gaming
+#   lyfeos-mode cooler on|off                      a lower power limit for a Radeon card
+# lyfeos-mode.service calls "run" and "undo", every sign-in calls "sign-in", and
+# the window calls "status".
+set -euo pipefail
+export LC_ALL=C.UTF-8
+
+picks=${XDG_CONFIG_HOME:-$HOME/.config}/lyfeos/performance
+undo=${XDG_STATE_HOME:-$HOME/.local/state}/lyfeos/mode-undo
+scheduler=lyfeos-game-scheduler@$UID.service
+radeon=lyfeos-radeon@$UID.service
+xfce() { [[ ${XDG_CURRENT_DESKTOP:-} == *XFCE* ]]; }
+
+picked() { sed -n "s/^$1=//p" "$picks" 2> /dev/null || true; }
+pick() {
+    local rest
+    mkdir -p "${picks%/*}"
+    rest=$(grep -v "^$1=" "$picks" 2> /dev/null || true)
+    printf '%s\n' "$1=$2" $rest > "$picks.new"
+    mv "$picks.new" "$picks"
+}
+
+# The desktop's settings that a mode changes: how one is now, and how to set it.
+now() {
+    case $1 in
+    kde-animations) kreadconfig6 --file kdeglobals --group KDE --key AnimationDurationFactor ;;
+    kde-keyboard) kreadconfig6 --file kwinrc --group Wayland --key InputMethod ;;
+    gtk-animations) gsettings get org.gnome.desktop.interface enable-animations ;;
+    xfce-quiet)
+        # Without the first line, "nobody answers" would look like "off".
+        xfconf-query -l > /dev/null
+        xfconf-query -c xfce4-notifyd -p /do-not-disturb 2> /dev/null || echo false ;;
+    esac
+}
+put() {
+    case $1 in
+    kde-animations) kwriteconfig6 --notify --file kdeglobals --group KDE --key AnimationDurationFactor "$2" ;;
+    kde-keyboard) kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod "$2" ;;
+    gtk-animations) gsettings set org.gnome.desktop.interface enable-animations "$2" ;;
+    xfce-quiet) xfconf-query -c xfce4-notifyd -p /do-not-disturb -n -t bool -s "$2" ;;
+    esac
+}
+# Back to what the system says, and only if that is not how it was, to that.
+put_back() {
+    case $1 in
+    kde-animations) kwriteconfig6 --notify --file kdeglobals --group KDE --key AnimationDurationFactor --delete "" ;;
+    kde-keyboard) kwriteconfig6 --notify --file kwinrc --group Wayland --key InputMethod --delete "" ;;
+    gtk-animations) gsettings reset org.gnome.desktop.interface enable-animations ;;
+    xfce-quiet) xfconf-query -c xfce4-notifyd -p /do-not-disturb -r ;;
+    esac && { [ "$(now "$1")" = "$2" ] || put "$1" "$2"; }
+}
+# Writes down how it was before it changes anything.
+change() {
+    local old
+    old=$(now "$1")
+    [ "$old" != "$2" ] || return 0
+    printf '%s|%s|%s\n' "$1" "$2" "$old" >> "$undo"
+    put "$1" "$2"
+}
+no_animations() {
+    # KDE tells the programs of others by itself.
+    if xfce; then change gtk-animations false; else change kde-animations 0; fi
+}
+
+undo() {
+    local name ours old is left=
+    balooctl6 resume > /dev/null 2>&1 || true
+    if systemctl is-active --quiet "$scheduler"; then systemctl stop "$scheduler" || true; fi
+    [ -e "$undo" ] || return 0
+    # What someone changed themselves meanwhile stays. While signing out the desktop
+    # may be gone already, then the next sign-in does the rest.
+    while IFS='|' read -r name ours old; do
+        if ! is=$(now "$name") || { [ "$is" = "$ours" ] && ! put_back "$name" "$old"; }; then
+            left+="$name|$ours|$old"$'\n'
+        fi
+    done < "$undo"
+    if [ -n "$left" ]; then printf %s "$left" > "$undo"; else rm "$undo"; fi
+}
+
+run() {
+    local hold=() mode
+    mode=$(picked mode)
+    mkdir -p "${undo%/*}"
+    case $mode in
+    gaming)
+        balooctl6 suspend > /dev/null 2>&1 || true
+        if xfce; then change xfce-quiet true; else hold+=(quiet); fi
+        [ "$(picked full-power)" != on ] || hold+=(performance)
+        [ "$(picked scheduler)" != on ] || systemctl start "$scheduler" || echo "The gaming scheduler did not start" >&2 ;;
+    saver)
+        no_animations
+        hold+=(power-saver) ;;
+    minimal)
+        balooctl6 suspend > /dev/null 2>&1 || true
+        no_animations
+        xfce || change kde-keyboard "" ;;
+    ai)
+        hold+=(awake) ;;
+    esac
+    # Stays until the mode ends, and holds what is only there while someone holds it.
+    exec /usr/libexec/lyfeos-hold "${hold[@]}"
+}
+
+current() {
+    if systemctl --user is-active --quiet lyfeos-mode; then picked mode; else echo normal; fi
+}
+
+case ${1:-} in
+"") current ;;
+normal|gaming|saver|minimal|ai)
+    pick mode "$1"
+    if [ "$1" = normal ]; then systemctl --user stop lyfeos-mode
+    else systemctl --user restart lyfeos-mode; fi ;;
+full-power|scheduler)
+    [[ ${2:-} == @(on|off) ]] || { echo "on or off?" >&2; exit 2; }
+    pick "$1" "$2"
+    if [ "$(current)" = gaming ]; then systemctl --user restart lyfeos-mode; fi ;;
+cooler)
+    case ${2:-} in
+    on) systemctl start "$radeon" ;;
+    off) systemctl stop "$radeon" ;;
+    *) echo "on or off?" >&2; exit 2 ;;
+    esac
+    pick cooler "$2" ;;
+sign-in)
+    # After a power cut the last mode is still half there.
+    undo
+    if [[ $(picked mode) == @(gaming|saver|minimal|ai) ]]; then systemctl --user restart --no-block lyfeos-mode; fi
+    if [ "$(picked cooler)" = on ] && ! systemctl is-active --quiet lactd; then systemctl start "$radeon"; fi ;;
+status)
+    is() { if "$@" &> /dev/null; then echo true; else echo false; fi; }
+    jq -n --arg mode "$(current)" \
+        --arg look "$(/usr/libexec/lyfeos-welcome-do look)" \
+        --argjson xfce "$(is xfce)" \
+        --argjson full "$(is [ "$(picked full-power)" = on ])" \
+        --argjson scheduler "$(is [ "$(picked scheduler)" = on ])" \
+        --argjson scheduled "$(is systemctl is-active --quiet "$scheduler")" \
+        --argjson cooler "$(is systemctl is-active --quiet "$radeon")" \
+        --argjson lact "$(is flatpak info io.github.ilya_zlobintsev.LACT)" \
+        --argjson lactd "$(is systemctl is-active --quiet lactd)" \
+        --arg watts "$(/usr/libexec/lyfeos-radeon show)" \
+        '{$mode, $look, $xfce, "full-power": $full, $scheduler, $scheduled, $cooler, $lact, $lactd,
+          watts: ($watts | split(" ") | map(tonumber))}' ;;
+lact) /usr/libexec/lyfeos-welcome-do app io.github.ilya_zlobintsev.LACT ;;
+run) run ;;
+undo) undo ;;
+*) sed -n '2,/^set/s/^# //p' "$0"; exit 2 ;;
+esac

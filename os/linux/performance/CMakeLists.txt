@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(lyfeos-hold CXX)
+set(CMAKE_CXX_STANDARD 20)
+find_package(Qt6 REQUIRED COMPONENTS DBus)
+add_executable(lyfeos-hold hold.cpp)
+target_link_libraries(lyfeos-hold PRIVATE Qt6::DBus)
+install(TARGETS lyfeos-hold DESTINATION libexec)
