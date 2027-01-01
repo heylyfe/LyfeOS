@@ -5,9 +5,11 @@
 //! in, reads a sign-in, installs or downloads.
 
 mod acp;
+mod codex;
 mod process;
 
 pub use acp::Acp;
+pub use codex::Codex;
 pub use process::{find_program, words_of, Folder, Program, Unblocked};
 
 use serde_json::{json, Value};

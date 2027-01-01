@@ -815,6 +815,107 @@ fn the_same_step_without_any_effect_is_given_up() {
 }
 
 #[test]
+fn done_counts_only_once_the_screen_shows_it() {
+    let (mut harness, contexts, _) =
+        run_on_a_moving_screen(&["click 600 320\ndone \"Saved.\""]);
+    run_task(&mut harness, "save it", &["done"]);
+    assert_eq!(contexts.lock().unwrap().len(), 1);
+    assert_eq!(harness.client().said, ["Saved."]);
+    harness.close();
+
+    // Nothing moves: one more look at the screen, then the truth.
+    let (mut harness, contexts, _) = run_on_a_still_screen(&[
+        "click 600 320\ndone \"Saved.\"",
+        "done \"Saved.\"",
+    ]);
+    run_task(&mut harness, "save it", &["done"]);
+    let contexts = contexts.lock().unwrap();
+    assert_eq!(contexts.len(), 2);
+    assert!(contexts[1].history.join("\n").contains("Nothing on the screen shows"));
+    let said = harness.client().said.join(" ");
+    assert!(!said.contains("Saved"), "{said}");
+    assert!(said.contains("please check"), "{said}");
+    harness.close();
+}
+
+#[test]
+fn a_doubted_step_is_not_done_a_second_time() {
+    let (mut harness, _, _) = run_on_a_still_screen(&["click 600 320\ndone \"Bought.\""; 2]);
+    run_task(&mut harness, "click that", &["done"]);
+    let clicks = harness.client().results.len();
+    assert_eq!(clicks, 1);
+    harness.close();
+}
+
+#[test]
+fn the_next_step_does_not_wait_for_a_video_to_stand_still() {
+    let (mut harness, contexts, _) = run_on_a_moving_screen(&["press #1", "done \"Open.\""]);
+    let button = |title: &str| AxNode {
+        role: "button".into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 100, 40],
+        ..Default::default()
+    };
+    *harness.handles.tree.borrow_mut() = vec![button("Files")];
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("show my files").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut pressed = None;
+    while contexts.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "it never looked again");
+        harness.client().pump(Duration::from_millis(10)).unwrap();
+        harness.client().capture_once().unwrap();
+        if pressed.is_none() && !harness.handles.acted.borrow().is_empty() {
+            pressed = Some(Instant::now());
+            *harness.handles.tree.borrow_mut() = vec![button("Report.docx")];
+        }
+    }
+    // Echo's client calls a screen that keeps moving settled after 850 ms.
+    let took = pressed.unwrap().elapsed();
+    assert!(took < Duration::from_millis(600), "{took:?}");
+    println!("looked again after {took:?}");
+    let table = contexts.lock().unwrap()[1].elements.clone().unwrap();
+    assert_eq!(table.elements[0].1["title"], "Report.docx");
+    harness.close();
+}
+
+#[test]
+fn a_switch_has_to_change_before_it_counts_as_done() {
+    for (flips, says) in [(true, "It is on."), (false, "please check")] {
+        let (mut harness, _, _) = run_on_a_moving_screen(&[
+            "press #1\ndone \"It is on.\"",
+            "done \"It is on.\"",
+        ]);
+        let switch = |value: &str| AxNode {
+            role: "checkbox".into(),
+            title: Some("Night light".into()),
+            value: Some(value.into()),
+            enabled: true,
+            owner: Some(APP),
+            rect: [600, 300, 100, 40],
+            ..Default::default()
+        };
+        *harness.handles.tree.borrow_mut() = vec![switch("off")];
+        harness.client().capture_once().unwrap();
+        harness.client().send_text("turn on night light").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while harness.handles.acted.borrow().is_empty() {
+            assert!(Instant::now() < deadline, "never pressed");
+            harness.client().pump(Duration::from_millis(10)).unwrap();
+        }
+        if flips {
+            *harness.handles.tree.borrow_mut() = vec![switch("on")];
+        }
+        wait_for_state(&mut harness, &["done"]);
+        let said = harness.client().said.join(" ");
+        assert!(said.contains(says), "{said}");
+        harness.close();
+    }
+}
+
+#[test]
 fn waiting_ends_as_soon_as_the_screen_changes() {
     let (mut harness, contexts, _) = run_on_a_still_screen(&["wait 10000", "say \"It is there.\""]);
     harness.client().capture_once().unwrap();

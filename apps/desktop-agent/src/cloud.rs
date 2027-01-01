@@ -16,11 +16,12 @@ use crate::planner::{
 use crate::prompt::SYSTEM_PROMPT;
 use crate::talk::{Said, Talk, CLOUD_LIMIT};
 use crate::{PlanContext, Planner, PlannerCancellation};
-use ai_cli::{find_program, program_of, words_of, Acp, Folder, Program, Unblocked};
+use ai_cli::{find_program, program_of, words_of, Acp, Codex, Folder, Program, Unblocked};
 use data_encoding::BASE64;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// A cloud model may need longer than a small local one.
@@ -39,10 +40,75 @@ pub(crate) struct CloudPlanner {
     pub sees_screen: bool,
     pub words: String,
     talk: Talk,
-    /// Claude Code, kept open for the questions of one task.
-    open: Option<Program>,
-    /// The same for a program that speaks the Agent Client Protocol.
-    agent: Option<Acp>,
+    /// The program in the middle of a task's conversation.
+    open: Option<Open>,
+    /// One that is being opened for the next task.
+    coming: Option<Receiver<Result<Open, String>>>,
+}
+
+/// A program of the owner that is open and holds one conversation.
+enum Open {
+    Claude(Program),
+    Codex(Codex),
+    Agent(Acp),
+}
+
+/// What it takes to open one.
+#[derive(Clone)]
+struct Opener {
+    engine: Engine,
+    endpoint: String,
+    model: String,
+    timeout: Duration,
+}
+
+type GoOn<'a> = &'a dyn Fn() -> Result<(), String>;
+
+impl Opener {
+    fn open(&self, go_on: GoOn) -> Result<Open, String> {
+        match self.engine {
+            Engine::ClaudeCode => {
+                let program = find_program("claude")
+                    .ok_or("Claude Code is not installed: install it, then run claude once")?;
+                self.claude_code(&program).map(Open::Claude)
+            }
+            Engine::Codex => {
+                let program = find_program("codex")
+                    .ok_or("Codex is not installed: install it, then run codex login")?;
+                let (model, timeout) = (&self.model, self.timeout);
+                Codex::start(&program, model, SYSTEM_PROMPT, timeout, go_on).map(Open::Codex)
+            }
+            _ => Acp::start(&self.endpoint, &self.model, self.timeout, go_on).map(Open::Agent),
+        }
+    }
+
+    /// The same program with a new, empty conversation. Claude Code holds only
+    /// one, so it is another one of it.
+    fn open_again(&self, old: Option<Open>, go_on: GoOn) -> Result<Open, String> {
+        let again = match old {
+            Some(Open::Codex(mut codex)) => codex.new_talk(go_on).map(|()| Open::Codex(codex)),
+            Some(Open::Agent(mut agent)) => agent.new_talk(go_on).map(|()| Open::Agent(agent)),
+            Some(Open::Claude(_)) | None => return self.open(go_on),
+        };
+        again.or_else(|_| self.open(go_on))
+    }
+
+    fn claude_code(&self, program: &Path) -> Result<Program, String> {
+        let folder = Folder::new()?;
+        let system = folder.write("instructions.txt", SYSTEM_PROMPT.as_bytes())?;
+        let mut command = Command::new(program);
+        command
+            .args(["-p", "--input-format", "stream-json"])
+            .args(["--output-format", "stream-json", "--verbose"])
+            .args(["--include-partial-messages", "--no-session-persistence"])
+            // No tools, connectors, hooks or project files.
+            .args(["--tools", "", "--strict-mcp-config", "--setting-sources"])
+            .args(["", "--disable-slash-commands", "--no-chrome"])
+            .args(["--effort", "low", "--model", &self.model])
+            .arg("--system-prompt-file")
+            .arg(system);
+        Program::start(command, folder)
+    }
 }
 
 impl CloudPlanner {
@@ -88,15 +154,9 @@ impl CloudPlanner {
             timeout: timeout.max(MIN_TIMEOUT),
             sees_screen: false,
             words: String::new(),
-            talk: match engine {
-                // shortcut: Codex answers one question and ends, so it always
-                // gets the whole screen; change this once it can go on without
-                // storing the conversation on disk.
-                Engine::Codex => Talk::new(0, 0),
-                _ => Talk::new(CLOUD_LIMIT, CLOUD_PICTURES),
-            },
+            talk: Talk::new(CLOUD_LIMIT, CLOUD_PICTURES),
             open: None,
-            agent: None,
+            coming: None,
         })
     }
 
@@ -138,157 +198,130 @@ impl CloudPlanner {
         read_sse(reader, self.timeout, started, cancel, on_chunk)
     }
 
-    /// One process holds the whole conversation, so a later question costs no
-    /// new start and only what is new is sent.
-    fn claude_code(
-        &self,
-        open: &mut Option<Program>,
-        program: &Path,
-        said: &[Said],
-        cancel: &PlannerCancellation,
-        on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
-    ) -> Result<String, String> {
-        let going_on = open.take().filter(|_| said.len() > 1);
-        let mut running = match going_on {
-            Some(running) => running,
-            None if said.len() > 1 => return Err("Claude Code ended".into()),
-            None => self.start_claude_code(program)?,
-        };
-        if let Some(question) = said.last() {
-            let input = json!({"type": "user", "message": claude_message(question)});
-            running.ask(format!("{input}\n"));
+    fn opener(&self) -> Opener {
+        Opener {
+            engine: self.engine,
+            endpoint: self.endpoint.clone(),
+            model: self.model.clone(),
+            timeout: self.timeout,
         }
-        let mut text = String::new();
-        running.answer(self.timeout, &|| cancel.check(), &mut |event| {
-            match event["type"].as_str() {
-                Some("stream_event") => {
-                    if let Some(ClaudeEvent::Text(piece)) = claude_event(&event["event"])? {
-                        text.push_str(piece);
-                        on_chunk(piece)?;
-                    }
-                }
-                Some("result") if event["is_error"] == true => {
-                    return Err(format!("Claude Code: {}", words_of(&event["result"])));
-                }
-                Some("result") => return Ok(true),
-                _ => {}
-            }
-            Ok(false)
-        })?;
-        *open = Some(running);
-        some_text(text)
     }
 
-    /// One conversation with any other program. It has no place for Echo's
-    /// instructions, so they go in front of the first question.
-    fn agent(
-        &self,
-        open: &mut Option<Acp>,
+    fn is_program(&self) -> bool {
+        matches!(
+            self.engine,
+            Engine::ClaudeCode | Engine::Codex | Engine::Cli
+        )
+    }
+}
+
+/// The program that was opened ahead, if it is there and works.
+fn arrived(
+    coming: Receiver<Result<Open, String>>,
+    cancel: &PlannerCancellation,
+) -> Result<Option<Open>, String> {
+    loop {
+        cancel.check()?;
+        match coming.recv_timeout(Duration::from_millis(25)) {
+            Ok(open) => return Ok(open.ok()),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// A program that waited for a while may have ended or lost its connection. It
+/// says so at once; a slow answer is no reason to ask twice.
+const ENDED: Duration = Duration::from_secs(5);
+
+/// One program holds the whole conversation, so a later question costs no new
+/// start and only what is new is sent.
+fn ask_program(
+    opener: &Opener,
+    open: &mut Option<Open>,
+    coming: &mut Option<Receiver<Result<Open, String>>>,
+    said: &[Said],
+    cancel: &PlannerCancellation,
+    on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
+) -> Result<String, String> {
+    if said.len() > 1 {
+        let mut going_on = open.take().ok_or("the program ended")?;
+        let text = going_on.ask(opener.timeout, said, cancel, on_chunk)?;
+        *open = Some(going_on);
+        return Ok(text);
+    }
+    let ready = match (coming.take(), open.take()) {
+        (Some(coming), _) => arrived(coming, cancel)?,
+        // The conversation got too long, in the middle of a task.
+        (None, Some(old)) => Some(opener.open_again(Some(old), &|| cancel.check())?),
+        (None, None) => None,
+    };
+    if let Some(mut waited) = ready {
+        let asked = Instant::now();
+        let mut heard = false;
+        let result = waited.ask(opener.timeout, said, cancel, &mut |piece| {
+            heard = true;
+            on_chunk(piece)
+        });
+        match result {
+            Err(_) if !heard && !cancel.is_cancelled() && asked.elapsed() < ENDED => {}
+            result => {
+                *open = result.is_ok().then_some(waited);
+                return result;
+            }
+        }
+    }
+    let mut new = opener.open(&|| cancel.check())?;
+    let text = new.ask(opener.timeout, said, cancel, on_chunk)?;
+    *open = Some(new);
+    Ok(text)
+}
+
+impl Open {
+    fn ask(
+        &mut self,
+        timeout: Duration,
         said: &[Said],
         cancel: &PlannerCancellation,
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        let go_on = || cancel.check();
         let question = said.last().expect("there is always a question");
-        let mut words = question.text.clone();
-        let mut agent = match open.take() {
-            Some(agent) if said.len() > 1 => agent,
-            None if said.len() > 1 => return Err("the program ended".into()),
-            _ => {
-                words = format!("{SYSTEM_PROMPT}\n\n{words}");
-                Acp::start(&self.endpoint, &self.model, self.timeout, &go_on)?
-            }
-        };
+        let jpeg = || question.jpeg.as_deref().map(|jpeg| BASE64.encode(jpeg));
+        let go_on = || cancel.check();
         let mut text = String::new();
-        let jpeg = question.jpeg.as_deref().map(|jpeg| BASE64.encode(jpeg));
-        agent.ask(&words, jpeg, &go_on, &mut |piece| {
+        let mut on_text = |piece: &str| {
             text.push_str(piece);
             on_chunk(piece)
-        })?;
-        *open = Some(agent);
-        some_text(text)
-    }
-
-    fn start_claude_code(&self, program: &Path) -> Result<Program, String> {
-        let folder = Folder::new()?;
-        let system = folder.write("instructions.txt", SYSTEM_PROMPT.as_bytes())?;
-        let mut command = Command::new(program);
-        command
-            .args(["-p", "--input-format", "stream-json"])
-            .args(["--output-format", "stream-json", "--verbose"])
-            .args(["--include-partial-messages", "--no-session-persistence"])
-            // No tools, connectors, hooks or project files.
-            .args(["--tools", "", "--strict-mcp-config", "--setting-sources"])
-            .args(["", "--disable-slash-commands", "--no-chrome"])
-            .args(["--effort", "low", "--model", &self.model])
-            .arg("--system-prompt-file")
-            .arg(system);
-        Program::start(command, folder)
-    }
-
-    fn codex(
-        &self,
-        program: &Path,
-        prompt: &str,
-        jpeg: Option<&[u8]>,
-        cancel: &PlannerCancellation,
-    ) -> Result<String, String> {
-        let folder = Folder::new()?;
-        let system = folder.write("instructions.txt", SYSTEM_PROMPT.as_bytes())?;
-        let mut command = Command::new(program);
-        command
-            .args([
-                "exec",
-                "-",
-                "--json",
-                "--ephemeral",
-                "--skip-git-repo-check",
-            ])
-            // No tools: without the shell nothing is left that reaches a file,
-            // and the sandbox refuses any change.
-            .args(["--ignore-user-config", "--ignore-rules"])
-            .args(["--sandbox", "read-only", "-c", "approval_policy=never"])
-            .args(["--web-search", "disabled", "--no-subagents"])
-            .args(["--no-read-memories", "--effort", "low"]);
-        for feature in [
-            "shell_tool",
-            "view_image",
-            "image_generation",
-            "apps",
-            "plugins",
-            "hooks",
-        ] {
-            command.args(["--disable", feature]);
-        }
-        command
-            .arg("-c")
-            .arg(format!("model_instructions_file={}", system.display()));
-        if !self.model.is_empty() {
-            command.args(["--model", &self.model]);
-        }
-        if let Some(jpeg) = jpeg {
-            command
-                .arg("--image")
-                .arg(folder.write("screen.jpg", jpeg)?);
-        }
-        let mut running = Program::start(command, folder)?;
-        running.ask(prompt.into());
-        // It starts to answer only once its input has ended.
-        running.no_more_questions();
-        let mut text = String::new();
-        running.answer(self.timeout, &|| cancel.check(), &mut |event| {
-            match event["type"].as_str() {
-                Some("item.completed") if event["item"]["type"] == "agent_message" => {
-                    text = event["item"]["text"].as_str().unwrap_or_default().into();
-                }
-                Some("turn.failed") => {
-                    return Err(format!("Codex: {}", words_of(&event["error"]["message"])));
-                }
-                Some("turn.completed") => return Ok(true),
-                _ => {}
+        };
+        match self {
+            Self::Claude(program) => {
+                let input = json!({"type": "user", "message": claude_message(question)});
+                program.ask(format!("{input}\n"));
+                program.answer(timeout, &go_on, &mut |event| {
+                    match event["type"].as_str() {
+                        Some("stream_event") => {
+                            if let Some(ClaudeEvent::Text(piece)) = claude_event(&event["event"])? {
+                                on_text(piece)?;
+                            }
+                        }
+                        Some("result") if event["is_error"] == true => {
+                            return Err(format!("Claude Code: {}", words_of(&event["result"])));
+                        }
+                        Some("result") => return Ok(true),
+                        _ => {}
+                    }
+                    Ok(false)
+                })?;
             }
-            Ok(false)
-        })?;
+            Self::Codex(codex) => codex.ask(&question.text, jpeg(), &go_on, &mut on_text)?,
+            Self::Agent(agent) => {
+                // It has no place for Echo's instructions, so they go in front
+                // of the first question.
+                let first = format!("{SYSTEM_PROMPT}\n\n{}", question.text);
+                let words = if said.len() > 1 { &question.text } else { &first };
+                agent.ask(words, jpeg(), &go_on, &mut on_text)?;
+            }
+        }
         some_text(text)
     }
 }
@@ -330,38 +363,29 @@ impl Planner for CloudPlanner {
             context.frame_jpeg = None;
         }
         let mut talk = std::mem::replace(&mut self.talk, Talk::new(0, 0));
-        let mut open = self.open.take();
-        let mut agent = self.agent.take();
         let picture = self.sees_screen;
-        let send =
-            &mut |said: &[Said], on_chunk: &mut dyn FnMut(&str) -> Result<(), String>| match self
-                .engine
-            {
-                Engine::ClaudeCode => {
-                    let program = find_program("claude")
-                        .ok_or("Claude Code is not installed: install it, then run claude once")?;
-                    self.claude_code(&mut open, &program, said, cancel, on_chunk)
-                }
-                Engine::Codex => {
-                    let program = find_program("codex")
-                        .ok_or("Codex is not installed: install it, then run codex login")?;
-                    let question = said.last().expect("there is always a question");
-                    let jpeg = question.jpeg.as_deref();
-                    let text = self.codex(&program, &question.text, jpeg, cancel)?;
-                    cancel.check()?;
-                    on_chunk(&text)?;
-                    Ok(text)
-                }
-                Engine::Cli => {
-                    let name = ai_cli::command_words(&self.endpoint).swap_remove(0);
-                    self.agent(&mut agent, said, cancel, on_chunk)
-                        .map_err(|error| format!("{name}: {error}"))
-                }
-                _ => self.claude_api(said, cancel, on_chunk),
-            };
         let result = match self.engine {
-            Engine::ClaudeApi | Engine::ClaudeCode | Engine::Codex | Engine::Cli => {
-                talk.ask(&task, &context, picture, on_chunk, send)
+            Engine::ClaudeApi => {
+                talk.ask(&task, &context, picture, on_chunk, &mut |said, on_chunk| {
+                    self.claude_api(said, cancel, on_chunk)
+                })
+            }
+            engine if self.is_program() => {
+                let opener = self.opener();
+                let (open, coming) = (&mut self.open, &mut self.coming);
+                let answer = talk.ask(&task, &context, picture, on_chunk, &mut |said, on_chunk| {
+                    ask_program(&opener, open, coming, said, cancel, on_chunk)
+                });
+                answer.map_err(|error| match engine {
+                    Engine::Cli if error != crate::CANCELLED => {
+                        let name = ai_cli::command_words(&self.endpoint).swap_remove(0);
+                        format!("{name}: {error}")
+                    }
+                    Engine::Codex if error != crate::CANCELLED && !error.starts_with("Codex") => {
+                        format!("Codex: {error}")
+                    }
+                    _ => error,
+                })
             }
             engine => {
                 let server = Server {
@@ -377,15 +401,32 @@ impl Planner for CloudPlanner {
             }
         };
         self.talk = talk;
-        self.open = open;
-        self.agent = agent;
         result
     }
 
     fn finished(&mut self) {
         self.talk.clear();
+        self.get_ready();
+    }
+
+    /// Opens the program for the next task, on a thread of its own. No question
+    /// is asked, so this costs nothing.
+    fn get_ready(&mut self) {
+        if !self.is_program() || self.coming.is_some() {
+            return;
+        }
+        let (opener, old) = (self.opener(), self.open.take());
+        let (send, coming) = channel();
+        std::thread::spawn(move || {
+            let _ = send.send(opener.open_again(old, &|| Ok(())));
+        });
+        self.coming = Some(coming);
+    }
+
+    fn rest(&mut self) {
+        self.talk.clear();
         self.open = None;
-        self.agent = None;
+        self.coming = None;
     }
 }
 
@@ -469,7 +510,7 @@ mod tests {
             words: "Tern".into(),
             talk: Talk::new(CLOUD_LIMIT, CLOUD_PICTURES),
             open: None,
-            agent: None,
+            coming: None,
         }
     }
 
@@ -674,32 +715,24 @@ mod tests {
             path
         }
 
-        fn run(
-            engine: Engine,
-            script: &str,
-            cancel: &PlannerCancellation,
-        ) -> (Result<String, String>, String) {
+        fn opener(engine: Engine) -> Opener {
+            planner(engine, String::new()).opener()
+        }
+
+        fn run(script: &str, cancel: &PlannerCancellation) -> (Result<String, String>, String) {
             let folder = Folder::new().unwrap();
             let kept = folder.path().join("kept");
             // Claude Code's input stays open for the next question.
-            let read = match engine {
-                Engine::Codex => "cat",
-                _ => "head -n 1",
-            };
             let script = format!(
-                "{{ echo \"$@\"; pwd; {read}; }} > '{}'\n{script}",
+                "{{ echo \"$@\"; pwd; head -n 1; }} > '{}'\n{script}",
                 kept.display()
             );
             let program = program(&folder, &script);
-            let planner = planner(engine, String::new());
-            let picture = Some(&b"a picture"[..]);
-            let result = match engine {
-                Engine::Codex => planner.codex(&program, "open mail", picture, cancel),
-                _ => {
-                    let said = [question("open mail")];
-                    planner.claude_code(&mut None, &program, &said, cancel, &mut |_| Ok(()))
-                }
-            };
+            let opener = opener(Engine::ClaudeCode);
+            let mut open = Open::Claude(opener.claude_code(&program).unwrap());
+            let said = [question("open mail")];
+            let result = open.ask(opener.timeout, &said, cancel, &mut |_| Ok(()));
+            drop(open);
             (result, std::fs::read_to_string(kept).unwrap_or_default())
         }
 
@@ -709,7 +742,7 @@ mod tests {
             let script =
                 format!("echo notice\necho '{event}'\necho '{{\"type\":\"result\"}}'\nsleep 30");
             let started = Instant::now();
-            let (result, kept) = run(Engine::ClaudeCode, &script, &PlannerCancellation::new());
+            let (result, kept) = run(&script, &PlannerCancellation::new());
             assert_eq!(result.unwrap(), "press f5");
             assert!(started.elapsed() < Duration::from_secs(5), "it is ended");
             assert!(kept.contains("--tools  --strict-mcp-config"), "{kept}");
@@ -739,11 +772,14 @@ mod tests {
                     kept.display()
                 ),
             );
-            let planner = planner(Engine::ClaudeCode, String::new());
+            let opener = opener(Engine::ClaudeCode);
             let cancel = PlannerCancellation::new();
-            let mut open = None;
+            let ready = Open::Claude(opener.claude_code(&program).unwrap());
+            let (send, coming) = channel();
+            send.send(Ok(ready)).unwrap();
+            let (mut open, mut coming) = (None, Some(coming));
             let mut ask = |said: &[Said]| {
-                planner.claude_code(&mut open, &program, said, &cancel, &mut |_| Ok(()))
+                ask_program(&opener, &mut open, &mut coming, said, &cancel, &mut |_| Ok(()))
             };
             let (first, second) = (question("first"), question("second"));
             let mut talk = vec![first, question("press f5")];
@@ -758,25 +794,13 @@ mod tests {
         }
 
         #[test]
-        fn codex_answers_without_a_shell() {
-            let item = json!({"type": "item.completed",
-                "item": {"type": "agent_message", "text": "press f5\n"}});
-            let script = format!("printf '%s\\n' '{item}'\necho '{{\"type\":\"turn.completed\"}}'");
-            let (result, kept) = run(Engine::Codex, &script, &PlannerCancellation::new());
-            assert_eq!(result.unwrap(), "press f5\n");
-            assert!(kept.contains("--disable shell_tool"), "{kept}");
-            assert!(kept.contains("--sandbox read-only"), "{kept}");
-            assert!(kept.contains("screen.jpg") && kept.ends_with("open mail"));
-        }
-
-        #[test]
         fn a_missing_sign_in_is_said_and_a_stop_counts_at_once() {
             let script = "echo 'Error: Not logged in. Run `codex login`.' >&2; exit 1";
-            let (result, _) = run(Engine::Codex, script, &PlannerCancellation::new());
+            let (result, _) = run(script, &PlannerCancellation::new());
             assert!(result.unwrap_err().contains("Not logged in"));
 
             let script = r#"echo '{"type":"result","is_error":true,"result":"Please run /login"}'"#;
-            let (result, _) = run(Engine::ClaudeCode, script, &PlannerCancellation::new());
+            let (result, _) = run(script, &PlannerCancellation::new());
             assert!(result.unwrap_err().contains("run /login"));
 
             let cancel = PlannerCancellation::new();
@@ -786,7 +810,7 @@ mod tests {
                 stop.cancel();
             });
             let started = Instant::now();
-            let (result, _) = run(Engine::ClaudeCode, "sleep 30", &cancel);
+            let (result, _) = run("sleep 30", &cancel);
             assert!(result.unwrap_err().contains("cancelled"));
             assert!(started.elapsed() < Duration::from_secs(3));
         }

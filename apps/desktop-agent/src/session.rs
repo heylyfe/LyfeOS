@@ -48,6 +48,14 @@ const MAX_TASK_TIME: Duration = Duration::from_secs(10 * 60);
 const REST: Duration = Duration::from_secs(1);
 /// The same lines this many times in a row, with nothing changing on screen.
 const MAX_REPEATS: usize = 3;
+/// How long the last step has to show on the screen before "done" is doubted.
+/// The client sends the screen at rest 0.85 s after a step at the latest.
+const SHOWS_WITHIN: Duration = Duration::from_millis(1500);
+/// AI programs and the bigger model stay open this long after the last request.
+const STAYS_OPEN: Duration = Duration::from_secs(30 * 60);
+/// What a step changed has to stay the same this long to be looked at, on a
+/// screen where something else, such as a video, never comes to rest.
+const SHOWN: Duration = Duration::from_millis(120);
 /// Looks in a row that show nothing new after an action stop the task.
 const NO_PROGRESS_LIMIT: usize = 3;
 /// The same key or click in a row: a list, a "Next" button, a volume button.
@@ -529,6 +537,12 @@ pub struct Session<T: Transport> {
     gate: LineGate,
     /// The title of the window in front, when the whole screen is shared.
     front: Option<String>,
+    /// The program of that window, such as `notepad`.
+    front_program: Option<String>,
+    /// When the last request began or ended.
+    active: Instant,
+    /// What the planner opens is closed: a game runs, or a long quiet time.
+    resting: bool,
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
     /// Every mouse and keyboard action is stopped until the person resumes.
@@ -588,6 +602,8 @@ struct PlannedChunk {
     source: Option<String>,
     force_confirm: bool,
     defer_turn: bool,
+    /// A plain command or a macro, so no model claims anything.
+    known: bool,
 }
 
 impl PlannedChunk {
@@ -607,6 +623,7 @@ impl PlannedChunk {
                 source: aligned.then(|| sources[index].to_string()),
                 force_confirm: directive.force_confirm,
                 defer_turn: directive.defer_turn,
+                known: true,
             })
             .collect()
     }
@@ -808,7 +825,30 @@ struct Task {
     progress_tried: Vec<String>,
     progress_meta_changed: bool,
     still_turns: usize,
+    /// The items on the screen when the last command went out.
+    items_before: Option<u64>,
+    /// What it changed, and since when that stayed the same.
+    shown: Option<(u64, Instant)>,
+    /// The last step, when its effect has to show on the screen.
+    to_prove: Option<ToProve>,
+    /// The model said it is done, and the screen has not shown it yet.
+    claim: Option<String>,
+    /// It was told once that nothing shows it.
+    doubted: bool,
     end_reason: Option<&'static str>,
+}
+
+struct ToProve {
+    label: String,
+    /// When it was finished.
+    since: Instant,
+    before: ProgressMark,
+    /// Something moved on the screen since.
+    moved: bool,
+    /// The switch it pressed, as it was before.
+    switch: Option<serde_json::Map<String, Value>>,
+    /// The message it sent, which then leaves its box.
+    sent: Option<String>,
 }
 
 #[derive(Clone)]
@@ -879,7 +919,14 @@ impl ProgressMark {
             table.elements.len().hash(&mut hasher);
             for (number, element) in &table.elements {
                 number.hash(&mut hasher);
-                Value::Object(element.clone()).to_string().hash(&mut hasher);
+                for (key, value) in element {
+                    key.hash(&mut hasher);
+                    match value.as_str() {
+                        // What a field or a switch holds always counts.
+                        Some(text) if key != "value" => without_clock(text).hash(&mut hasher),
+                        _ => value.to_string().hash(&mut hasher),
+                    }
+                }
             }
             hasher.finish()
         });
@@ -955,6 +1002,7 @@ struct PlannedLine {
     recordable: bool,
     force_confirm: bool,
     defer_turn: bool,
+    known: bool,
 }
 
 struct PendingConfirm {
@@ -1106,6 +1154,9 @@ impl<T: Transport> Session<T> {
             elements: ElementStore::default(),
             gate: LineGate::default(),
             front: None,
+            front_program: None,
+            active: Instant::now(),
+            resting: true,
             past: Vec::new(),
             frozen: false,
             control,
@@ -1130,6 +1181,8 @@ impl<T: Transport> Session<T> {
             self.poll_planner()?;
             self.poll_pause()?;
             self.poll_guide()?;
+            self.poll_claim()?;
+            self.poll_rest(session_core::gaming() == Some(true));
             if self.early.as_ref().is_some_and(|e| e.at.elapsed() > EARLY) {
                 let _ = self.drop_early();
             }
@@ -1155,8 +1208,9 @@ impl<T: Transport> Session<T> {
                         continue;
                     }
                     let incoming = match parse_event(&text) {
-                        Ok((incoming, front)) => {
+                        Ok((incoming, front, program)) => {
                             self.front = front.or(self.front.take());
+                            self.front_program = program.or(self.front_program.take());
                             incoming
                         }
                         Err(error) => {
@@ -1500,6 +1554,11 @@ impl<T: Transport> Session<T> {
             progress_tried: Vec::new(),
             progress_meta_changed: false,
             still_turns: 0,
+            items_before: None,
+            shown: None,
+            to_prove: None,
+            claim: None,
+            doubted: false,
             end_reason: None,
         });
         if self.task.as_ref().is_some_and(|task| task.waits.is_some()) {
@@ -2081,6 +2140,8 @@ impl<T: Transport> Session<T> {
         task.waiting_frame = false;
         task.watch = None;
         task.guard_stop = None;
+        task.to_prove = None;
+        task.claim = None;
         task.progress_before = None;
         task.progress_actions = 0;
         task.progress_tried.clear();
@@ -2462,6 +2523,7 @@ impl<T: Transport> Session<T> {
                 recordable: source.is_some(),
                 force_confirm: chunk.force_confirm,
                 defer_turn: chunk.defer_turn,
+                known: chunk.known,
             });
         }
         if let Some(task) = self.task.as_mut() {
@@ -2487,6 +2549,7 @@ impl<T: Transport> Session<T> {
             if task.awaiting.is_some()
                 || task.confirm.is_some()
                 || task.waiting_frame
+                || task.claim.is_some()
                 || task.points()
                 || task.guide.as_ref().is_some_and(|g| g.next_at.is_some())
             {
@@ -2538,8 +2601,17 @@ impl<T: Transport> Session<T> {
                     }
                 }
             }
-            let table = self.make_context(0, &[]).elements;
+            let context = self.make_context(0, &[]);
+            let table = context.elements;
             let posts_input = matches!(self.mode, ClientMode::Background | ClientMode::Drive);
+            if let (Some(app), Some(command)) = (&context.secret_app, &line.command) {
+                // Opening something is the way out of it.
+                if guardable_command(command) && command.verb != "open" {
+                    let message = crate::apps::stays_out(app);
+                    self.say(&message)?;
+                    return self.finish_needs_input(message);
+                }
+            }
             if let Some(command) = line.command.as_ref().filter(|_| posts_input) {
                 if !line.approved {
                     if let Some(verdict) = self.gate.check(command, table.as_ref()) {
@@ -2558,6 +2630,16 @@ impl<T: Transport> Session<T> {
                 .as_ref()
                 .filter(|command| self.guards_actions() && guardable_command(command))
             {
+                // It may have worked unseen: a second press could undo it or buy twice.
+                let again = self.task.as_ref().is_some_and(|task| {
+                    let last = task.actions.last();
+                    task.doubted
+                        && task.to_prove.is_some()
+                        && last.is_some_and(|last| last.key == action_key(command))
+                });
+                if again {
+                    return self.finish_not_shown();
+                }
                 if let Some(stop) = self.guard_stop(command) {
                     // A limit or a loop ends the task now, even when the model
                     // sent a whole plan and more lines sit behind this one.
@@ -2618,10 +2700,16 @@ impl<T: Transport> Session<T> {
                 return Ok(());
             }
             "done" => {
-                if !text.trim().is_empty() {
-                    self.say(&text)?;
+                if let Some(task) = self.task.as_mut().filter(|task| task.to_prove.is_some()) {
+                    task.claim = Some(text);
+                    // Nothing it writes after this counts.
+                    self.planner_stream = None;
+                    if let Some(cancel) = &self.planner_cancel {
+                        cancel.cancel();
+                    }
+                    return self.poll_claim();
                 }
-                return self.finish_task("done", Some(text));
+                return self.finish_done(text);
             }
             "note" | "task" => return Ok(()),
             _ => {}
@@ -2714,9 +2802,26 @@ impl<T: Transport> Session<T> {
             },
         )?;
         let guarded = self.guards_actions() && guardable_command(&command);
+        let items_before = ProgressMark::capture(&context).elements;
         let progress = guarded.then(|| ProgressMark::capture(&context));
         let key = progress.as_ref().map(|_| action_key(&command));
         let label = progress.as_ref().map(|_| describe_action(&command));
+        let to_prove = (guarded && !line.known && has_to_show(&command)).then(|| ToProve {
+            label: describe_action(&command),
+            since: Instant::now(),
+            before: ProgressMark::capture(&context),
+            moved: false,
+            switch: command
+                .args
+                .get("element")
+                .and_then(Value::as_object)
+                .filter(|element| is_switch(element))
+                .cloned(),
+            sent: self
+                .sends(line, context.elements.as_ref())
+                .map(|message| message.text)
+                .filter(|text| !text.trim().is_empty()),
+        });
         if let Some(task) = self.task.as_mut() {
             if let (Some(key), Some(label), Some(progress)) = (key, label, progress) {
                 task.actions.push(SentAction {
@@ -2727,7 +2832,10 @@ impl<T: Transport> Session<T> {
                 task.progress_actions += 1;
                 task.progress_tried.push(label);
                 task.guard_stop = None;
+                task.to_prove = to_prove;
             }
+            task.items_before = items_before;
+            task.shown = None;
             task.awaiting = Some(wire.cmd_id);
             task.running = Some(ran);
             task.rested = false;
@@ -2960,6 +3068,9 @@ impl<T: Transport> Session<T> {
             matched = true;
             if let Some(task) = self.task.as_mut() {
                 task.awaiting = None;
+                if let Some(step) = task.to_prove.as_mut() {
+                    step.since = Instant::now();
+                }
                 if result.ok {
                     task.done.extend(task.running.take());
                 }
@@ -3018,6 +3129,9 @@ impl<T: Transport> Session<T> {
         frame.window = meta.window;
         if let Some(task) = self.task.as_mut() {
             task.changed |= moved;
+            if let Some(step) = task.to_prove.as_mut() {
+                step.moved |= moved && task.awaiting.is_none();
+            }
             task.rested |= settled && task.awaiting.is_none();
             if reported
                 && task.progress_before.is_some()
@@ -3100,7 +3214,40 @@ impl<T: Transport> Session<T> {
         }
         self.show_newer_message()?;
         self.check_step()?;
-        self.check_waits()
+        self.check_waits()?;
+        self.see_result()
+    }
+
+    /// Goes on as soon as the last command shows. Echo's client waits until
+    /// nothing moves any more, which takes 0.85 s beside a video or a spinner.
+    fn see_result(&mut self) -> Result<(), String> {
+        let waits = self.task.as_ref().is_some_and(|task| {
+            task.waiting_frame && !task.rested && !task.until_change && task.awaiting.is_none()
+        });
+        if !waits {
+            return Ok(());
+        }
+        let now = ProgressMark::capture(&self.make_context(0, &[])).elements;
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let Some(now) = now.filter(|now| task.items_before.is_some_and(|was| was != *now)) else {
+            task.shown = None;
+            return Ok(());
+        };
+        match task.shown {
+            Some((same, since)) if same == now => {
+                if since.elapsed() < SHOWN {
+                    return Ok(());
+                }
+                task.rested = true;
+                self.look_again()
+            }
+            _ => {
+                task.shown = Some((now, Instant::now()));
+                Ok(())
+            }
+        }
     }
 
     fn handle_binary(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -3124,7 +3271,20 @@ impl<T: Transport> Session<T> {
         Ok(())
     }
 
+    /// The password manager in front. Echo looks at nothing in it.
+    fn secret_app(&self) -> Option<String> {
+        // In Background the client only ever shows the app the person chose.
+        if self.mode == ClientMode::Background {
+            return None;
+        }
+        // The client tells of a new window a moment after it came up.
+        crate::apps::front_program()
+            .or(self.front_program.clone())
+            .filter(|program| crate::apps::keeps_secrets(program))
+    }
+
     fn make_context(&self, turn: usize, history: &[String]) -> PlanContext {
+        let secret_app = self.secret_app();
         let frame = self.frame.as_ref();
         let width = frame.and_then(|frame| frame.width);
         let height = frame.and_then(|frame| frame.height);
@@ -3139,14 +3299,18 @@ impl<T: Transport> Session<T> {
                 .cloned(),
             _ => None,
         };
+        let elements = elements.filter(|_| secret_app.is_none());
         PlanContext {
             frame_seq: frame.map(|frame| frame.seq),
             frame_width: width,
             frame_height: height,
             frame_display: frame.and_then(|frame| frame.display),
             frame_window: frame.and_then(|frame| frame.window.clone()),
-            frame_jpeg: frame.and_then(|frame| frame.jpeg.clone()),
+            frame_jpeg: frame
+                .filter(|_| secret_app.is_none())
+                .and_then(|frame| frame.jpeg.clone()),
             elements,
+            secret_app,
             history: history.to_vec(),
             turn,
             mode: Some(match self.mode {
@@ -3315,7 +3479,117 @@ impl<T: Transport> Session<T> {
         self.finish_task("done", Some(note))
     }
 
+    fn finish_done(&mut self, text: String) -> Result<(), String> {
+        if !text.trim().is_empty() {
+            self.say(&text)?;
+        }
+        self.finish_task("done", Some(text))
+    }
+
+    /// Whether the screen shows that the last step worked.
+    fn shows(&self, step: &ToProve) -> bool {
+        let now = self.make_context(0, &[]);
+        let elements = || now.elements.iter().flat_map(|table| &table.elements);
+        if let Some(sent) = &step.sent {
+            // Echo's client reads 200 letters of a field.
+            let start: String = sent.trim().chars().take(150).collect();
+            if elements().any(|(_, element)| {
+                let value = element.get("value").and_then(Value::as_str);
+                value.is_some_and(|value| value.contains(start.trim()))
+            }) {
+                return false;
+            }
+        }
+        if let Some(switch) = &step.switch {
+            let same = |element: &serde_json::Map<String, Value>| {
+                ["role", "title", "label", "x", "y", "value"]
+                    .iter()
+                    .all(|key| element.get(*key) == switch.get(*key))
+            };
+            if elements().any(|(_, element)| same(element)) {
+                return false;
+            }
+        }
+        let after = ProgressMark::capture(&now);
+        let elements_changed = after.elements.is_some()
+            && step.before.elements.is_some()
+            && after.elements != step.before.elements;
+        step.moved || elements_changed || after.window != step.before.window
+    }
+
+    /// The model says it is done: true as soon as the screen shows it. If it
+    /// never does, the model gets one more look, and then the person hears it.
+    fn poll_claim(&mut self) -> Result<(), String> {
+        if self.frozen {
+            return Ok(());
+        }
+        let Some(task) = self.task.as_ref().filter(|task| task.paused.is_none()) else {
+            return Ok(());
+        };
+        let (Some(text), Some(step)) = (&task.claim, &task.to_prove) else {
+            return Ok(());
+        };
+        if self.frame.is_none() || self.shows(step) {
+            let text = text.clone();
+            return self.finish_done(text);
+        }
+        if step.since.elapsed() < SHOWS_WITHIN {
+            return Ok(());
+        }
+        // Sending again could send it twice.
+        if step.sent.is_some() || task.doubted || self.planner.is_none() {
+            return self.finish_not_shown();
+        }
+        let label = step.label.clone();
+        if let Some(task) = self.task.as_mut() {
+            task.history.push(format!(
+                "Nothing on the screen shows that this worked: {label}. Try another way."
+            ));
+            task.claim = None;
+            task.doubted = true;
+            task.queue.clear();
+            task.turn += 1;
+        }
+        self.begin_planning()
+    }
+
+    fn finish_not_shown(&mut self) -> Result<(), String> {
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        task.end_reason = Some("not_shown");
+        let message = match &task.to_prove {
+            Some(step) if step.sent.is_some() => "I pressed Send, but I can't see that it went out. Check before you send it again.".to_string(),
+            step => format!(
+                "I did this last: {}. But nothing on the screen shows that it worked, so please check.",
+                step.as_ref().map_or("one step", |step| &step.label)
+            ),
+        };
+        self.say(&message)?;
+        self.finish_needs_input(message)
+    }
+
+    /// Keeps the AI programs and models open while Echo is in use.
+    fn poll_rest(&mut self, gaming: bool) {
+        let rest = gaming || self.active.elapsed() >= STAYS_OPEN;
+        if self.task.is_some() || rest == self.resting {
+            return;
+        }
+        let Some(planner) = self.planner.as_mut() else {
+            return;
+        };
+        self.resting = rest;
+        if !rest {
+            return planner.get_ready();
+        }
+        planner.rest();
+        if let Some(vision) = self.vision.as_mut() {
+            vision.rest();
+        }
+    }
+
     fn planner_finished(&mut self) {
+        self.active = Instant::now();
         // Still away planning after a stop: `collect_planner` calls this again.
         if let Some(planner) = self.planner.as_mut() {
             planner.finished();
@@ -3722,20 +3996,19 @@ impl<T: Transport> Drop for Session<T> {
 /// Echo's client also sends the title of the window in front with a shared
 /// screen, but its own reader knows no such field and refuses the event. The
 /// safety gate would then never hear what has the focus.
-/// That title comes with it here.
-fn parse_event(text: &str) -> Result<(ClientIncoming, Option<String>), String> {
+/// That title and the window's program come with it here.
+#[allow(clippy::type_complexity)]
+fn parse_event(text: &str) -> Result<(ClientIncoming, Option<String>, Option<String>), String> {
     if !text.contains("\"front_") {
-        return ClientIncoming::parse(text).map(|event| (event, None));
+        return ClientIncoming::parse(text).map(|event| (event, None, None));
     }
     let mut value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
-    let mut front = None;
-    if let Some(data) = value.get_mut("data").and_then(Value::as_object_mut) {
-        front = data
-            .remove("front_title")
-            .and_then(|title| title.as_str().map(str::to_string));
-        data.remove("front_program");
-    }
-    ClientIncoming::parse(&value.to_string()).map(|event| (event, front))
+    let mut take = |key: &str| {
+        let data = value.get_mut("data").and_then(Value::as_object_mut)?;
+        data.remove(key)?.as_str().map(str::to_string)
+    };
+    let (front, program) = (take("front_title"), take("front_program"));
+    ClientIncoming::parse(&value.to_string()).map(|event| (event, front, program))
 }
 
 /// The same line for the screen as it is now: Echo's client forgets old
@@ -3809,6 +4082,15 @@ fn same_screen(before: &PlanContext, now: &PlanContext) -> bool {
         }
 }
 
+/// A clock or a player's time that runs on is no change.
+fn without_clock(text: &str) -> String {
+    let clock = |word: &&str| {
+        word.contains(':') && word.chars().all(|c| c.is_ascii_digit() || c == ':')
+    };
+    let words = text.split_whitespace().filter(|word| !clock(word));
+    words.collect::<Vec<_>>().join(" ")
+}
+
 /// A blinking caret is no change, and an unknown one counts as one.
 fn moved(meta: &brain::FrameMeta) -> bool {
     let (Some(rect), Some(width), Some(height)) = (&meta.changed_rect, meta.width, meta.height)
@@ -3840,6 +4122,22 @@ fn guardable_command(command: &Command) -> bool {
         verb,
         "say" | "done" | "note" | "task" | "wait" | "answer" | "point_at" | "el_point"
     ) && !freefall_lines::draw::is_draw_verb(verb)
+}
+
+/// Steps whose effect is on the screen. A shortcut such as Ctrl+C has none.
+fn has_to_show(command: &Command) -> bool {
+    match command.verb.as_str() {
+        "click" | "el_click" | "double_click" | "el_double" | "el_press" | "type" | "el_type" => {
+            true
+        }
+        "press" => crate::risk::is_return(&crate::gate_command(command)),
+        _ => false,
+    }
+}
+
+fn is_switch(element: &serde_json::Map<String, Value>) -> bool {
+    let state = element.get("value").and_then(Value::as_str);
+    matches!(state, Some("on" | "off" | "partly on"))
 }
 
 /// The same verb on the same target, without frame or table numbers.
@@ -4340,7 +4638,8 @@ mod tests {
         })
         .to_string();
         assert!(ClientIncoming::parse(&state).is_err());
-        let (state, front) = parse_event(&state).unwrap();
+        let (state, front, program) = parse_event(&state).unwrap();
+        assert_eq!(program.as_deref(), Some("notepad"));
         assert_eq!(front.as_deref(), Some("Notes - Notepad"));
         let ClientEvent::ClientState(state) = state.event else {
             panic!("another event");
@@ -4502,5 +4801,134 @@ mod tests {
             ..Frame::default()
         });
         assert!(session.undo_lines().unwrap().contains("ctrl+z"));
+    }
+
+    /// A session that shares the screen, with this on it.
+    fn with_screen(mode: ClientMode, elements: Value) -> (impl Transport, Session<impl Transport>) {
+        let (client, brain) = mem_pair();
+        let planner = Box::new(crate::LinesPlanner);
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        session.mode = mode;
+        session.frame = Some(Frame {
+            seq: 1,
+            width: Some(400),
+            height: Some(300),
+            jpeg: Some(vec![1, 2, 3]),
+            ..Frame::default()
+        });
+        let table = json!({
+            "table": "t1", "frame_seq": 1, "frame": [400, 300], "elements": elements
+        });
+        let table = table.as_object().unwrap();
+        session.elements.receive(table).unwrap();
+        (client, session)
+    }
+
+    #[test]
+    fn a_password_manager_is_not_looked_at_or_clicked_but_can_be_left() {
+        let button = json!([{
+            "n": 1, "role": "button", "title": "Copy password", "x": 10, "y": 10, "w": 40, "h": 20
+        }]);
+        let (_client, mut session) = with_screen(ClientMode::Drive, button.clone());
+        session.front_program = Some("notepad".into());
+        assert!(session.make_context(0, &[]).elements.is_some());
+
+        session.front_program = Some("KeePassXC".into());
+        let context = session.make_context(0, &[]);
+        assert!(context.elements.is_none());
+        assert!(context.frame_jpeg.is_none());
+
+        for (line, runs) in [
+            ("click 5 5", false),
+            ("type \"hello\"", false),
+            ("press ctrl+c", false),
+            ("open \"Notepad\"", true),
+        ] {
+            let fixed = Some(format!("{line}\ndone \"after\""));
+            let extra = Extra { fixed, ..Extra::default() };
+            session.begin_task_with("do it", extra).unwrap();
+            let ran = (0..100).any(|_| {
+                session.poll_planner().unwrap();
+                std::thread::sleep(Duration::from_millis(2));
+                session.task.as_ref().is_some_and(|task| task.awaiting.is_some())
+            });
+            assert_eq!(ran, runs, "{line}");
+        }
+
+        // In Background the client shows only the app the person chose.
+        let (_client, mut session) = with_screen(ClientMode::Background, button);
+        session.front_program = Some("KeePassXC".into());
+        assert!(session.make_context(0, &[]).elements.is_some());
+    }
+
+    #[test]
+    fn a_sent_message_that_is_still_in_its_box_did_not_go_out() {
+        let field = |value: &str| {
+            json!([{
+                "n": 1, "role": "field", "title": "Message", "value": value,
+                "x": 10, "y": 10, "w": 40, "h": 20
+            }])
+        };
+        let step = ToProve {
+            label: "press return".into(),
+            since: Instant::now(),
+            before: ProgressMark::capture(&PlanContext::default()),
+            moved: true,
+            switch: None,
+            sent: Some("See you at eight".into()),
+        };
+        let (_client, typed) = with_screen(ClientMode::Drive, field("See you at eight"));
+        assert!(!typed.shows(&step));
+        let (_client, empty) = with_screen(ClientMode::Drive, field(""));
+        assert!(empty.shows(&step));
+    }
+
+    /// Counts what the session asks of it.
+    struct Kept(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Planner for Kept {
+        fn plan(&mut self, _task: &str) -> Result<String, String> {
+            Err("not asked here".into())
+        }
+        fn get_ready(&mut self) {
+            self.0.lock().unwrap().push("ready");
+        }
+        fn rest(&mut self) {
+            self.0.lock().unwrap().push("rest");
+        }
+    }
+
+    #[test]
+    fn engines_stay_open_until_a_game_or_a_long_quiet_time() {
+        let (_client, brain) = mem_pair();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let planner = Box::new(Kept(asked.clone()));
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        let mut poll = |gaming, quiet: Duration| {
+            session.active = Instant::now().checked_sub(quiet).unwrap();
+            session.poll_rest(gaming);
+            std::mem::take(&mut *asked.lock().unwrap())
+        };
+        assert_eq!(poll(false, Duration::ZERO), ["ready"], "open from the start");
+        assert!(poll(false, STAYS_OPEN / 2).is_empty());
+        assert_eq!(poll(true, Duration::ZERO), ["rest"]);
+        assert!(poll(true, Duration::ZERO).is_empty(), "said once");
+        assert_eq!(poll(false, Duration::ZERO), ["ready"], "the game ended");
+        assert_eq!(poll(false, STAYS_OPEN), ["rest"]);
+    }
+
+    #[test]
+    fn a_running_clock_is_no_change_but_a_typed_time_is() {
+        let mark = |title: &str, value: &str| {
+            let text = json!([{
+                "n": 1, "role": "field", "title": title, "value": value,
+                "x": 10, "y": 10, "w": 40, "h": 20
+            }]);
+            let (_client, session) = with_screen(ClientMode::Drive, text);
+            ProgressMark::capture(&session.make_context(0, &[])).elements
+        };
+        assert_eq!(mark("Playing 1:05 / 3:20", ""), mark("Playing 1:06 / 3:20", ""));
+        assert_ne!(mark("Playing 1:05", ""), mark("Paused 1:05", ""));
+        assert_ne!(mark("Alarm", "7:30"), mark("Alarm", "8:30"));
     }
 }

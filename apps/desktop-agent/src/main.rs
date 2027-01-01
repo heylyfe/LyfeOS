@@ -152,6 +152,9 @@ fn main() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            // Tells when a game runs, so that Echo closes what it keeps open.
+            #[cfg(windows)]
+            session_core::listen(|_| {});
             let stopped = session_handle.clone();
             stop_key::start(move || stopped.press(EchoButton::Freeze));
             let paused = session_handle.clone();

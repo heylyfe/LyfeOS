@@ -361,6 +361,12 @@ The commands in `crates/ai-cli` for known programs come from the [ACP registry](
 
 No code, art or text was copied, so there is no notice to carry. Whoever copies code from them later must keep their licence, copyright and NOTICE. Integrated as ideas in Echo rather than forked, because Echo already has the safety gate. What was taken: [VOICE-CONTROL.md](desktop-agent/VOICE-CONTROL.md#open-source-projects-like-it).
 
+## BUADive (ideas only, 2027-01-01) and Deixis (model, not shipped)
+
+- [AliSharjeell/BUADive](https://github.com/AliSharjeell/BUADive), commit `e3a4ae0` (v6.0.1), MIT, Copyright (c) 2026 Ali Sharjeel. Read only; no code, text or model was copied, so there is no notice to carry. Three ideas went into Echo rather than a fork, because Echo already has the safety gate. What was taken: [VOICE-CONTROL.md](desktop-agent/VOICE-CONTROL.md#open-source-projects-like-it).
+- [Deixis 0.8B GGUF](https://huggingface.co/eschatialabs/Deixis-0.8B-GGUF), revision `2c9f0741a5cc6bccd43f8b0600f1bfb6c1f94aa2`, Apache-2.0. Optional local picture model that the owner downloads; LyfeOS ships and downloads none of it. Its short question format is in `apps/desktop-agent/src/vision.rs`, with its source. SHA-256: `Deixis-0.8B-Q4_K_M.gguf` `bb1a5330b13f2731e3e4629ba6aa53fabe8d14d3cb6edc0911a19157d74b7254`, `mmproj-Deixis-0.8B-Q8_0.gguf` `c087549b656520c17c9b2e09c04db73d21b37a55ea277dadc3c8fb33c97341e7`. If it is ever shipped: keep its licence and notices.
+- Tried and not chosen: [dive-vision-0.8b-gguf](https://huggingface.co/alisharjeell/dive-vision-0.8b-gguf), revision `8f7428ee43067ad1f423b1ca8f6ff014fa05665b`, Apache-2.0.
+
 ## Index
 
 - Monitor: [Argus v0.9.1 integration audit](monitor/ARGUS_AUDIT.md) - Ray-lea/Argus, AGPL-3.0-or-later.

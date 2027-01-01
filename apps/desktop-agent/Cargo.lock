@@ -161,6 +161,7 @@ name = "desktop-agent"
 version = "0.1.0"
 dependencies = [
  "ai-cli",
+ "clipboard-config",
  "data-encoding",
  "freefall-client-core",
  "freefall-gate",
@@ -173,6 +174,7 @@ dependencies = [
  "resource-engine-bench",
  "serde",
  "serde_json",
+ "session",
  "settings",
  "tungstenite",
  "ureq",
@@ -745,6 +747,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "session"
+version = "0.1.0"
+dependencies = [
+ "design-tokens",
+ "resource-engine",
+ "serde",
+ "serde_json",
+ "settings",
+ "setup-launcher",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "settings"
 version = "0.1.0"
 dependencies = [
@@ -754,6 +769,15 @@ dependencies = [
  "screenshot-config",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "setup-launcher"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows 0.101.0",
 ]
 
 [[package]]

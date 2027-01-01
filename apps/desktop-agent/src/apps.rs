@@ -6,6 +6,52 @@
 
 use freefall_client_core::open::{bare_web_address, known_folder, known_website, match_app};
 
+/// Whether this program keeps passwords: the same list as Clipboard history.
+pub(crate) fn keeps_secrets(program: &str) -> bool {
+    clipboard_config::default_excluded_apps()
+        .contains(&clipboard_config::normalize_app_name(program))
+}
+
+pub(crate) fn stays_out(app: &str) -> String {
+    format!("{app} keeps your passwords, so I do not look at it or click in it. Go to another window and ask again.")
+}
+
+/// The program of the window in front, as Windows tells it right now.
+/// The unit tests say themselves what is in front, not the PC they run on.
+#[cfg(any(test, not(windows)))]
+pub(crate) fn front_program() -> Option<String> {
+    None
+}
+
+#[cfg(all(windows, not(test)))]
+pub(crate) fn front_program() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    let mut id = 0;
+    let mut path = [0u16; 1024];
+    let mut length = path.len() as u32;
+    // SAFETY: plain queries into buffers on the stack. The handle is closed.
+    unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let named = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(path.as_mut_ptr()),
+            &mut length,
+        );
+        let _ = CloseHandle(process);
+        named.ok()?;
+    }
+    Some(String::from_utf16_lossy(&path[..length as usize]))
+}
+
 /// Lists every app in the Start menu, Store apps included. Empty off Windows.
 #[cfg(not(windows))]
 pub fn installed() -> Vec<String> {

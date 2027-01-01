@@ -17,6 +17,8 @@ const OPENCODE: (&str, &str) = ("OPENCODE_CONFIG_CONTENT", r#"{"permission":{"*"
 
 pub struct Acp {
     program: Program,
+    /// The model it was told to use, or empty for its own.
+    model: String,
     session: String,
     next_id: u64,
     timeout: Duration,
@@ -39,6 +41,7 @@ impl Acp {
         process.env(OPENCODE.0, OPENCODE.1);
         let mut acp = Self {
             program: Program::start(process, Folder::new()?)?,
+            model: model.into(),
             session: String::new(),
             next_id: 0,
             timeout,
@@ -55,26 +58,32 @@ impl Acp {
         });
         let answer = acp.call("initialize", hello, go_on, &mut |_| Ok(()))?;
         acp.pictures = answer["agentCapabilities"]["promptCapabilities"]["image"] == true;
-        let folder = json!({"cwd": acp.program.folder(), "mcpServers": []});
-        let session = acp.call("session/new", folder, go_on, &mut |_| Ok(()))?;
-        acp.session = session["sessionId"]
+        acp.new_talk(go_on)?;
+        Ok(acp)
+    }
+
+    /// Forgets the conversation and starts another.
+    pub fn new_talk(&mut self, go_on: GoOn) -> Result<(), String> {
+        let folder = json!({"cwd": self.program.folder(), "mcpServers": []});
+        let session = self.call("session/new", folder, go_on, &mut |_| Ok(()))?;
+        self.session = session["sessionId"]
             .as_str()
             .ok_or("it did not start a conversation")?
             .into();
         let found = model_choice(&session);
-        acp.models = found.models;
-        if !model.is_empty() {
+        self.models = found.models;
+        if !self.model.is_empty() {
             let (method, key) = match &found.option {
                 Some(option) => ("session/set_config_option", ("configId", option.as_str())),
-                None => ("session/set_model", ("modelId", model)),
+                None => ("session/set_model", ("modelId", self.model.as_str())),
             };
-            let mut params = json!({"sessionId": acp.session, key.0: key.1});
+            let mut params = json!({"sessionId": self.session, key.0: key.1});
             if found.option.is_some() {
-                params["value"] = model.into();
+                params["value"] = self.model.as_str().into();
             }
-            acp.call(method, params, go_on, &mut |_| Ok(()))?;
+            self.call(method, params, go_on, &mut |_| Ok(()))?;
         }
-        Ok(acp)
+        Ok(())
     }
 
     /// Asks the next question of the conversation. `jpeg` is in base64.

@@ -43,7 +43,7 @@ Say **"summon Gemma"** ("invoque Gemma") and the bigger model takes over the con
 - **You see who listens:** the pill gets a gold edge, gold signs and the name "Gemma". See [the pill](WAKE-PILL.md#a-guest-such-as-gemma).
 - **Which model:** the "Bigger model" picked in Settings, JARVIS, "AI models". Its name must contain "gemma" and it must run on this PC. Setup: [Gemma 4 12B in Magnitude](../desktop-agent/VOICE-CONTROL.md#gemma-4-12b-in-magnitude-as-the-bigger-brain).
 - **Gemma only talks.** Instant answers, app commands, "Echo, ..." and all questions before risky steps work as before, without it. Gemma has no tools and does not see the screen.
-- **Gemma leaves by itself** after 5 quiet minutes, when a game starts or the PC needs its memory, and when JARVIS stops. JARVIS then asks the engine to free the model's memory, as Echo does after a long task.
+- **Gemma leaves by itself** after 30 quiet minutes, when a game starts or the PC needs its memory, and when JARVIS stops. JARVIS then asks the engine to free the model's memory, as Echo does when it rests.
 - **If Gemma can't come,** JARVIS says why and stays: not set up, engine closed, not downloaded, no memory now, or not loaded within 55 seconds. The first load in Magnitude tunes itself for minutes, so press Load there once before.
 - Both speak with the same voice. LFM 3 stays loaded, so going back takes no time.
 

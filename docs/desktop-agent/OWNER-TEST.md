@@ -100,7 +100,7 @@ Activate the project with the Echo client connected in the same mode. Workspaces
 
 Use this only with a synthetic, non-sensitive custom-drawn window or canvas. The resolver first requires one exact, enabled UI Automation label match. Only a miss or an ambiguous UIA match can call the vision endpoint; an invalid, out-of-bounds, or missing vision answer stops the reply instead of guessing pixels.
 
-1. Supply your own pinned, vision-capable GGUF and any projector file required by its model card. Echo Vision 1 is the planned Apache-2.0 option, but no exact file, quant, quality, or Vulkan compatibility is assumed here. Keep every model and binary outside Git and review its license. The agent never downloads them.
+1. Supply your own pinned, vision-capable GGUF and any projector file required by its model card. The one tried is Deixis 0.8B, see [Local eyes](VOICE-CONTROL.md#local-eyes-deixis); its files, command and settings there replace steps 2 and 3. Vulkan has not been tried. Keep every model and binary outside Git and review its license. The agent never downloads them.
 2. Identify the RX 9060 XT again with `llama-server.exe --list-devices`. Start a **second** server on loopback port 8081, replacing the model, projector, and device with your verified values:
 
    ```bat

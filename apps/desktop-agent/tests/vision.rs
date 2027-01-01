@@ -218,3 +218,52 @@ fn vision_defaults_off_and_rejects_non_loopback_urls() {
     )
     .is_err());
 }
+
+#[test]
+fn deixis_gets_the_picture_first_and_answers_in_thousandths() {
+    for (reply, expected) in [
+        (r#"{"x": 500, "y": 250}"#, Some((640, 200))),
+        (r#"{"x": 1000, "y": 1000}"#, Some((1279, 799))),
+        (r#"{"not_found": true}"#, None),
+        (r#"{"x": 1200, "y": 250}"#, None),
+        ("click 600 320", None),
+    ] {
+        let (url, requests, handle) = fake_server(reply);
+        let timeout = Duration::from_secs(2);
+        let mut eyes = LlamaVisionResolver::with_timeout(&url, "Deixis-0.8B", timeout)
+            .unwrap()
+            .with_screenshots(true);
+        let point = eyes.locate("Canvas inbox", &context()).unwrap();
+        assert_eq!(point, expected, "{reply}");
+        let body = request_json(&requests.recv_timeout(timeout).unwrap());
+        let content = &body["messages"][0]["content"];
+        assert_eq!(content[0]["type"], "image_url");
+        let question = content[1]["text"].as_str().unwrap();
+        assert!(question.ends_with("Your target is:\nCanvas inbox"), "{question}");
+        handle.join().unwrap();
+    }
+}
+
+/// With a real one: DEIXIS_URL=http://127.0.0.1:8081 DEIXIS_PICTURE=a.jpg
+/// DEIXIS_ASK="1280,800,search box,600,20,900,60" (size, name, its box).
+#[test]
+#[ignore = "needs a running llama-server with Deixis and a screenshot"]
+fn a_real_deixis_finds_a_button() {
+    let var = |name: &str| std::env::var(name).unwrap();
+    let ask = var("DEIXIS_ASK");
+    let ask: Vec<&str> = ask.split(',').collect();
+    let number = |at: usize| ask[at].parse::<i64>().unwrap();
+    let context = PlanContext {
+        frame_width: Some(number(0) as u32),
+        frame_height: Some(number(1) as u32),
+        frame_jpeg: Some(std::fs::read(var("DEIXIS_PICTURE")).unwrap()),
+        ..PlanContext::default()
+    };
+    let timeout = Duration::from_secs(120);
+    let mut eyes = LlamaVisionResolver::with_timeout(&var("DEIXIS_URL"), "Deixis-0.8B", timeout)
+        .unwrap()
+        .with_screenshots(true);
+    let (x, y) = eyes.locate(ask[2], &context).unwrap().expect("not found");
+    println!("{x} {y}");
+    assert!((number(3)..=number(5)).contains(&x) && (number(4)..=number(6)).contains(&y));
+}

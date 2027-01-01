@@ -19,6 +19,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_LLAMA_MODEL: &str = "LFM 3 1.7B";
@@ -265,7 +266,7 @@ impl PlannerConfig {
                     return Ok(Box::new(TwoModels::new(small, big)));
                 }
                 let mut big = self.local(big.engine, &big.url, &big.model, timeout)?;
-                big.unload_after = true;
+                big.big = true;
                 Ok(Box::new(TwoModels::new(small, Box::new(big))))
             }
             PlannerKind::Mistral => Ok(Box::new(
@@ -433,8 +434,10 @@ pub struct LlamaServerPlanner {
     engine: Engine,
     api_key: Option<String>,
     words: String,
-    /// Free the model's memory when a task ends.
-    unload_after: bool,
+    /// The bigger model: it gives its memory back when Echo rests.
+    big: bool,
+    /// The bigger model was asked something, so it is in memory.
+    loaded: bool,
     /// Clicks may name something that is not in the list, for the vision model.
     any_name: bool,
     talk: Talk,
@@ -458,7 +461,8 @@ impl LlamaServerPlanner {
             engine: Engine::default(),
             api_key: None,
             words: String::new(),
-            unload_after: false,
+            big: false,
+            loaded: false,
             any_name: false,
             // One picture may fill much of a small model's context.
             talk: Talk::new(LOCAL_LIMIT, 1),
@@ -487,6 +491,7 @@ impl LlamaServerPlanner {
         context: &PlanContext,
         stream: Option<Stream<'_, '_>>,
     ) -> Result<String, String> {
+        self.loaded = self.big;
         let mut extras = self.engine.extras();
         if self.talk.small && extras.get("grammar").is_some() {
             let names = context.elements.as_ref().filter(|_| !self.any_name);
@@ -548,12 +553,17 @@ impl Planner for LlamaServerPlanner {
     }
 
     fn may_start_early(&self, _task: &str) -> bool {
-        !self.unload_after
+        !self.big
     }
 
     fn finished(&mut self) {
         self.talk.clear();
-        if self.unload_after {
+    }
+
+    fn rest(&mut self) {
+        self.talk.clear();
+        // Asking Magnitude to stop a model starts a program, so only if needed.
+        if std::mem::take(&mut self.loaded) {
             self.engine
                 .unload(&self.endpoint, &self.model, self.api_key.as_deref());
         }
@@ -1005,14 +1015,31 @@ impl Server<'_> {
 }
 
 pub(crate) fn stream_request(endpoint: &str, timeout: Duration) -> ureq::Request {
-    ureq::AgentBuilder::new()
-        .redirects(0)
-        .timeout_connect(timeout)
-        .timeout_read(timeout)
-        .timeout_write(timeout)
-        .build()
+    let agent = match endpoint.starts_with("https://") {
+        true => kept_open(),
+        // Nothing to win on this computer.
+        false => ureq::AgentBuilder::new().redirects(0).build(),
+    };
+    agent
         .post(endpoint)
+        .timeout(timeout)
         .set("Accept", "text/event-stream")
+}
+
+/// Keeps the connection to a service between the steps of a task, which saves
+/// a new handshake each time.
+fn kept_open() -> ureq::Agent {
+    // A router may drop a quiet connection without a word. Waiting on that one
+    // would cost far more than a new handshake.
+    const FRESH: Duration = Duration::from_secs(60);
+    static KEPT: Mutex<Option<(Instant, ureq::Agent)>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let agent = match kept.take() {
+        Some((used, agent)) if used.elapsed() < FRESH => agent,
+        _ => ureq::AgentBuilder::new().redirects(0).build(),
+    };
+    *kept = Some((Instant::now(), agent.clone()));
+    agent
 }
 
 /// Sends the request on a thread of its own: a model may think for seconds
@@ -1278,5 +1305,45 @@ mod recipient_tests {
         assert_eq!(read(r#"{"max_actions": 7}"#).max_actions, 7);
         let error = read(r#"{"max_actions": 0}"#).validate().unwrap_err();
         assert!(error.contains("max_actions"), "{error}");
+    }
+
+    #[test]
+    fn a_service_keeps_its_connection_between_two_steps() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            // Only one connection is ever taken.
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            for _ in 0..2 {
+                let mut head = String::new();
+                while !head.ends_with("\r\n\r\n") {
+                    assert!(reader.read_line(&mut head).unwrap() > 0);
+                }
+                let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: "));
+                let mut body = vec![0; length.unwrap().parse().unwrap()];
+                reader.read_exact(&mut body).unwrap();
+                let event = "data: {\"choices\":[{\"delta\":{\"content\":\"press f5\"}}]}\n\ndata: [DONE]\n\n";
+                write!(
+                    &stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{event}\r\n0\r\n\r\n",
+                    event.len()
+                )
+                .unwrap();
+            }
+        });
+        for _ in 0..2 {
+            let timeout = Duration::from_secs(3);
+            let cancel = PlannerCancellation::new();
+            let request = kept_open().post(&url).timeout(timeout);
+            let answer = send(request, json!({"a": 1}), timeout, &cancel).unwrap().unwrap();
+            let reader = Unblocked::new(answer.into_reader());
+            let text = read_sse(reader, timeout, Instant::now(), &cancel, &mut |_| Ok(()));
+            assert_eq!(text.unwrap(), "press f5");
+            // The rest of the answer is read on a thread of its own.
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        server.join().unwrap();
     }
 }

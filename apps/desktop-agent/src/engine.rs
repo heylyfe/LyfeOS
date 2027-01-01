@@ -269,21 +269,16 @@ pub fn needs_big_model(task: &str) -> bool {
         || (words >= 8 && has(&[" and ", " et "]))
 }
 
-/// Short requests go to the small model; long ones to the big one, which is
-/// unloaded when the task ends, so it never stays loaded into a game.
+/// Short requests go to the small model; long ones to the big one. It loads at
+/// the first of them and stays, until a game or a long quiet time.
 pub(crate) struct TwoModels {
     small: Box<dyn Planner>,
     big: Box<dyn Planner>,
-    big_ran: bool,
 }
 
 impl TwoModels {
     pub(crate) fn new(small: Box<dyn Planner>, big: Box<dyn Planner>) -> Self {
-        Self {
-            small,
-            big,
-            big_ran: false,
-        }
+        Self { small, big }
     }
 }
 
@@ -304,7 +299,6 @@ impl Planner for TwoModels {
         on_chunk: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
         if needs_big_model(task) {
-            self.big_ran = true;
             let mut started = false;
             let result = self
                 .big
@@ -329,18 +323,24 @@ impl Planner for TwoModels {
     }
 
     fn finished(&mut self) {
-        if std::mem::take(&mut self.big_ran) {
-            self.big.finished();
-        }
-        // The small one stays loaded, that is what makes it quick; this only
-        // ends its conversation.
+        self.big.finished();
         self.small.finished();
+    }
+
+    fn get_ready(&mut self) {
+        self.big.get_ready();
+        self.small.get_ready();
+    }
+
+    fn rest(&mut self) {
+        self.big.rest();
+        self.small.rest();
     }
 }
 
 impl Drop for TwoModels {
     fn drop(&mut self) {
-        self.finished();
+        self.rest();
     }
 }
 

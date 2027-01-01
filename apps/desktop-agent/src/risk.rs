@@ -198,7 +198,7 @@ fn focus_of(element: Option<&Element>) -> Focus {
 }
 
 /// Ctrl+M and Ctrl+J are Return under another name.
-fn is_return(command: &freefall_gate::Command) -> bool {
+pub(crate) fn is_return(command: &freefall_gate::Command) -> bool {
     let has = |key: &str| command.keys.iter().flatten().any(|k| k == key);
     match command.verb.as_str() {
         "press" => {
