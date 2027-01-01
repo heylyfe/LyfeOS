@@ -95,6 +95,8 @@ pub struct PlanContext {
     pub mode: Option<Mode>,
     /// The person wants to know something, so the answer is one `done` line.
     pub question: bool,
+    /// The password manager in front, whose names and picture are left out.
+    pub secret_app: Option<String>,
 }
 
 #[derive(Clone, Debug)]

@@ -161,6 +161,7 @@ name = "desktop-agent"
 version = "0.1.0"
 dependencies = [
  "ai-cli",
+ "clipboard-config",
  "data-encoding",
  "freefall-client-core",
  "freefall-gate",
