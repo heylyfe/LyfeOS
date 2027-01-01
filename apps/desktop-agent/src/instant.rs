@@ -282,6 +282,14 @@ impl Planner for SpeedPlanner {
         self.inner.finished();
     }
 
+    fn get_ready(&mut self) {
+        self.inner.get_ready();
+    }
+
+    fn rest(&mut self) {
+        self.inner.rest();
+    }
+
     /// Streams the inner planner. The session asks `local_directive` first.
     fn plan_stream_with_context(
         &mut self,

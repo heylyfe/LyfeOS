@@ -183,8 +183,15 @@ pub trait Planner: Send {
         false
     }
 
-    /// The task is over; free what was only needed for it.
+    /// The task is over. What answered it stays open for the next one.
     fn finished(&mut self) {}
+
+    /// Echo listens: open what takes time to start. May be called again.
+    fn get_ready(&mut self) {}
+
+    /// A game runs, or nobody asked anything for long: close programs and give
+    /// memory back. The next question opens them again.
+    fn rest(&mut self) {}
 
     fn plan_stream(
         &mut self,

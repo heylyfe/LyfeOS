@@ -6,6 +6,8 @@ use std::io::{BufRead, BufReader, Cursor, ErrorKind, Read, Result as IoResult, W
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, sync_channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long a read waits before it says that nothing new is there.
@@ -62,9 +64,9 @@ impl Read for Unblocked {
 pub struct Program {
     // Dropped in this order: the folder can go only once the program ended.
     _child: Running,
-    questions: Option<Sender<String>>,
+    questions: Sender<String>,
     output: BufReader<Unblocked>,
-    complaints: Unblocked,
+    complaints: Complaints,
     folder: Folder,
 }
 
@@ -104,11 +106,11 @@ impl Program {
                 }
             }
         });
-        let complaints = Unblocked::new(child.child.stderr.take().expect("stderr is piped"));
+        let complaints = Complaints::of(child.child.stderr.take().expect("stderr is piped"));
         let output = Unblocked::new(child.child.stdout.take().expect("stdout is piped"));
         Ok(Self {
             _child: child,
-            questions: Some(questions),
+            questions,
             output: BufReader::new(output),
             complaints,
             folder,
@@ -122,14 +124,7 @@ impl Program {
 
     pub fn ask(&self, question: String) {
         // A program that ended says so in `answer`.
-        if let Some(questions) = &self.questions {
-            let _ = questions.send(question);
-        }
-    }
-
-    /// Ends its input. Some programs start to answer only then.
-    pub fn no_more_questions(&mut self) {
-        self.questions = None;
+        let _ = self.questions.send(question);
     }
 
     /// Reads until `on_event` says that the answer is complete. `go_on` may
@@ -149,7 +144,7 @@ impl Program {
                 return Err("it took too long to answer".into());
             }
             match self.output.read_until(b'\n', &mut line) {
-                Ok(0) if line.is_empty() => return Err(last_line(&mut self.complaints)),
+                Ok(0) if line.is_empty() => return Err(self.complaints.last_line()),
                 Ok(_) => {}
                 Err(error) if error.kind() == ErrorKind::WouldBlock => continue,
                 Err(_) => return Err("its answer could not be read".into()),
@@ -179,22 +174,42 @@ fn short(message: &str) -> String {
     words.chars().take(200).collect()
 }
 
-/// The last thing a program that gave no answer said.
-fn last_line(complaints: &mut Unblocked) -> String {
-    let mut said = Vec::new();
-    let mut buffer = [0; 4096];
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(1) && said.len() < 64 * 1024 {
-        match complaints.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(length) => said.extend_from_slice(&buffer[..length]),
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            Err(_) => break,
-        }
+/// What a program complained about last. It is always read on, because one that
+/// stays open for hours would stop when nobody takes its words.
+struct Complaints {
+    said: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+}
+
+const KEPT_COMPLAINTS: usize = 64 * 1024;
+
+impl Complaints {
+    fn of(mut source: impl Read + Send + 'static) -> Self {
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let heard = said.clone();
+        let reader = std::thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            while let Ok(length @ 1..) = source.read(&mut buffer) {
+                let mut said = heard.lock().unwrap_or_else(PoisonError::into_inner);
+                said.extend_from_slice(&buffer[..length]);
+                let old = said.len().saturating_sub(KEPT_COMPLAINTS);
+                said.drain(..old);
+            }
+        });
+        Self { said, reader }
     }
-    let said = String::from_utf8_lossy(&said).into_owned();
-    let last = said.lines().rev().find(|line| !line.trim().is_empty());
-    short(last.unwrap_or("it ended without an answer"))
+
+    /// The last thing a program that gave no answer said.
+    fn last_line(&self) -> String {
+        let started = Instant::now();
+        while !self.reader.is_finished() && started.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(POLL);
+        }
+        let said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = String::from_utf8_lossy(&said);
+        let last = said.lines().rev().find(|line| !line.trim().is_empty());
+        short(last.unwrap_or("it ended without an answer"))
+    }
 }
 
 /// Looks only in the folders of PATH and in the usual install folder of these

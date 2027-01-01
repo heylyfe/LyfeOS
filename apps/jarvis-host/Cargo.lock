@@ -409,6 +409,7 @@ dependencies = [
  "resource-engine-bench",
  "serde",
  "serde_json",
+ "session",
  "settings",
  "tungstenite",
  "ureq",

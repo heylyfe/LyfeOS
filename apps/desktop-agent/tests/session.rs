@@ -848,6 +848,40 @@ fn a_doubted_step_is_not_done_a_second_time() {
 }
 
 #[test]
+fn the_next_step_does_not_wait_for_a_video_to_stand_still() {
+    let (mut harness, contexts, _) = run_on_a_moving_screen(&["press #1", "done \"Open.\""]);
+    let button = |title: &str| AxNode {
+        role: "button".into(),
+        title: Some(title.into()),
+        enabled: true,
+        owner: Some(APP),
+        rect: [600, 300, 100, 40],
+        ..Default::default()
+    };
+    *harness.handles.tree.borrow_mut() = vec![button("Files")];
+    harness.client().capture_once().unwrap();
+    harness.client().send_text("show my files").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut pressed = None;
+    while contexts.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "it never looked again");
+        harness.client().pump(Duration::from_millis(10)).unwrap();
+        harness.client().capture_once().unwrap();
+        if pressed.is_none() && !harness.handles.acted.borrow().is_empty() {
+            pressed = Some(Instant::now());
+            *harness.handles.tree.borrow_mut() = vec![button("Report.docx")];
+        }
+    }
+    // Echo's client calls a screen that keeps moving settled after 850 ms.
+    let took = pressed.unwrap().elapsed();
+    assert!(took < Duration::from_millis(600), "{took:?}");
+    println!("looked again after {took:?}");
+    let table = contexts.lock().unwrap()[1].elements.clone().unwrap();
+    assert_eq!(table.elements[0].1["title"], "Report.docx");
+    harness.close();
+}
+
+#[test]
 fn a_switch_has_to_change_before_it_counts_as_done() {
     for (flips, says) in [(true, "It is on."), (false, "please check")] {
         let (mut harness, _, _) = run_on_a_moving_screen(&[

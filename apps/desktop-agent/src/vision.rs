@@ -8,6 +8,9 @@ use std::time::Duration;
 pub trait VisionResolver: Send {
     fn locate(&mut self, target: &str, context: &PlanContext)
         -> Result<Option<(i64, i64)>, String>;
+
+    /// A game runs, or nobody asked anything for long: give memory back.
+    fn rest(&mut self) {}
 }
 
 pub struct LlamaVisionResolver {
@@ -15,6 +18,7 @@ pub struct LlamaVisionResolver {
     model: String,
     timeout: Duration,
     send_screenshots: bool,
+    loaded: bool,
 }
 
 impl LlamaVisionResolver {
@@ -30,6 +34,7 @@ impl LlamaVisionResolver {
             model: model.trim().to_string(),
             timeout,
             send_screenshots: false,
+            loaded: false,
         })
     }
 
@@ -59,6 +64,13 @@ fn deixis_point(reply: &str, width: u32, height: u32) -> Option<(i64, i64)> {
 }
 
 impl VisionResolver for LlamaVisionResolver {
+    fn rest(&mut self) {
+        // Works in llama.cpp's router mode. Others say no, which changes nothing.
+        if std::mem::take(&mut self.loaded) {
+            crate::engine::Engine::LlamaCpp.unload(&self.endpoint, &self.model, None);
+        }
+    }
+
     fn locate(
         &mut self,
         target: &str,
@@ -77,6 +89,7 @@ impl VisionResolver for LlamaVisionResolver {
         if jpeg.is_empty() || width == 0 || height == 0 {
             return Ok(None);
         }
+        self.loaded = true;
         let picture = json!({"type": "image_url", "image_url": {
             "url": format!("data:image/jpeg;base64,{}", BASE64.encode(jpeg)),
         }});

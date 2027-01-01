@@ -205,8 +205,8 @@ fn gemma_leaves_after_quiet_minutes_and_for_a_game() {
     let engine = Engine::start("gemma");
     let (jarvis, _dir) = jarvis(engine.port, "gemma");
     ask(&jarvis, "summon gemma");
-    assert!(jarvis.guest(Instant::now() + 4 * MINUTE).is_some());
-    assert!(jarvis.guest(Instant::now() + 6 * MINUTE).is_none());
+    assert!(jarvis.guest(Instant::now() + 29 * MINUTE).is_some());
+    assert!(jarvis.guest(Instant::now() + 31 * MINUTE).is_none());
     until("the memory", || engine.count("/models/unload") == 1);
 
     ask(&jarvis, "summon gemma");

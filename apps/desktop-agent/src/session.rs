@@ -51,6 +51,11 @@ const MAX_REPEATS: usize = 3;
 /// How long the last step has to show on the screen before "done" is doubted.
 /// The client sends the screen at rest 0.85 s after a step at the latest.
 const SHOWS_WITHIN: Duration = Duration::from_millis(1500);
+/// AI programs and the bigger model stay open this long after the last request.
+const STAYS_OPEN: Duration = Duration::from_secs(30 * 60);
+/// What a step changed has to stay the same this long to be looked at, on a
+/// screen where something else, such as a video, never comes to rest.
+const SHOWN: Duration = Duration::from_millis(120);
 /// Looks in a row that show nothing new after an action stop the task.
 const NO_PROGRESS_LIMIT: usize = 3;
 /// The same key or click in a row: a list, a "Next" button, a volume button.
@@ -534,6 +539,10 @@ pub struct Session<T: Transport> {
     front: Option<String>,
     /// The program of that window, such as `notepad`.
     front_program: Option<String>,
+    /// When the last request began or ended.
+    active: Instant,
+    /// What the planner opens is closed: a game runs, or a long quiet time.
+    resting: bool,
     /// The last requests, newest last, to change or undo them.
     past: Vec<Past>,
     /// Every mouse and keyboard action is stopped until the person resumes.
@@ -816,6 +825,10 @@ struct Task {
     progress_tried: Vec<String>,
     progress_meta_changed: bool,
     still_turns: usize,
+    /// The items on the screen when the last command went out.
+    items_before: Option<u64>,
+    /// What it changed, and since when that stayed the same.
+    shown: Option<(u64, Instant)>,
     /// The last step, when its effect has to show on the screen.
     to_prove: Option<ToProve>,
     /// The model said it is done, and the screen has not shown it yet.
@@ -906,7 +919,14 @@ impl ProgressMark {
             table.elements.len().hash(&mut hasher);
             for (number, element) in &table.elements {
                 number.hash(&mut hasher);
-                Value::Object(element.clone()).to_string().hash(&mut hasher);
+                for (key, value) in element {
+                    key.hash(&mut hasher);
+                    match value.as_str() {
+                        // What a field or a switch holds always counts.
+                        Some(text) if key != "value" => without_clock(text).hash(&mut hasher),
+                        _ => value.to_string().hash(&mut hasher),
+                    }
+                }
             }
             hasher.finish()
         });
@@ -1135,6 +1155,8 @@ impl<T: Transport> Session<T> {
             gate: LineGate::default(),
             front: None,
             front_program: None,
+            active: Instant::now(),
+            resting: true,
             past: Vec::new(),
             frozen: false,
             control,
@@ -1160,6 +1182,7 @@ impl<T: Transport> Session<T> {
             self.poll_pause()?;
             self.poll_guide()?;
             self.poll_claim()?;
+            self.poll_rest(session_core::gaming() == Some(true));
             if self.early.as_ref().is_some_and(|e| e.at.elapsed() > EARLY) {
                 let _ = self.drop_early();
             }
@@ -1531,6 +1554,8 @@ impl<T: Transport> Session<T> {
             progress_tried: Vec::new(),
             progress_meta_changed: false,
             still_turns: 0,
+            items_before: None,
+            shown: None,
             to_prove: None,
             claim: None,
             doubted: false,
@@ -2777,6 +2802,7 @@ impl<T: Transport> Session<T> {
             },
         )?;
         let guarded = self.guards_actions() && guardable_command(&command);
+        let items_before = ProgressMark::capture(&context).elements;
         let progress = guarded.then(|| ProgressMark::capture(&context));
         let key = progress.as_ref().map(|_| action_key(&command));
         let label = progress.as_ref().map(|_| describe_action(&command));
@@ -2808,6 +2834,8 @@ impl<T: Transport> Session<T> {
                 task.guard_stop = None;
                 task.to_prove = to_prove;
             }
+            task.items_before = items_before;
+            task.shown = None;
             task.awaiting = Some(wire.cmd_id);
             task.running = Some(ran);
             task.rested = false;
@@ -3186,7 +3214,40 @@ impl<T: Transport> Session<T> {
         }
         self.show_newer_message()?;
         self.check_step()?;
-        self.check_waits()
+        self.check_waits()?;
+        self.see_result()
+    }
+
+    /// Goes on as soon as the last command shows. Echo's client waits until
+    /// nothing moves any more, which takes 0.85 s beside a video or a spinner.
+    fn see_result(&mut self) -> Result<(), String> {
+        let waits = self.task.as_ref().is_some_and(|task| {
+            task.waiting_frame && !task.rested && !task.until_change && task.awaiting.is_none()
+        });
+        if !waits {
+            return Ok(());
+        }
+        let now = ProgressMark::capture(&self.make_context(0, &[])).elements;
+        let Some(task) = self.task.as_mut() else {
+            return Ok(());
+        };
+        let Some(now) = now.filter(|now| task.items_before.is_some_and(|was| was != *now)) else {
+            task.shown = None;
+            return Ok(());
+        };
+        match task.shown {
+            Some((same, since)) if same == now => {
+                if since.elapsed() < SHOWN {
+                    return Ok(());
+                }
+                task.rested = true;
+                self.look_again()
+            }
+            _ => {
+                task.shown = Some((now, Instant::now()));
+                Ok(())
+            }
+        }
     }
 
     fn handle_binary(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -3508,7 +3569,27 @@ impl<T: Transport> Session<T> {
         self.finish_needs_input(message)
     }
 
+    /// Keeps the AI programs and models open while Echo is in use.
+    fn poll_rest(&mut self, gaming: bool) {
+        let rest = gaming || self.active.elapsed() >= STAYS_OPEN;
+        if self.task.is_some() || rest == self.resting {
+            return;
+        }
+        let Some(planner) = self.planner.as_mut() else {
+            return;
+        };
+        self.resting = rest;
+        if !rest {
+            return planner.get_ready();
+        }
+        planner.rest();
+        if let Some(vision) = self.vision.as_mut() {
+            vision.rest();
+        }
+    }
+
     fn planner_finished(&mut self) {
+        self.active = Instant::now();
         // Still away planning after a stop: `collect_planner` calls this again.
         if let Some(planner) = self.planner.as_mut() {
             planner.finished();
@@ -3999,6 +4080,15 @@ fn same_screen(before: &PlanContext, now: &PlanContext) -> bool {
             (Some(before), Some(now)) => before.elements == now.elements,
             _ => before.frame_seq == now.frame_seq,
         }
+}
+
+/// A clock or a player's time that runs on is no change.
+fn without_clock(text: &str) -> String {
+    let clock = |word: &&str| {
+        word.contains(':') && word.chars().all(|c| c.is_ascii_digit() || c == ':')
+    };
+    let words = text.split_whitespace().filter(|word| !clock(word));
+    words.collect::<Vec<_>>().join(" ")
 }
 
 /// A blinking caret is no change, and an unknown one counts as one.
@@ -4791,5 +4881,54 @@ mod tests {
         assert!(!typed.shows(&step));
         let (_client, empty) = with_screen(ClientMode::Drive, field(""));
         assert!(empty.shows(&step));
+    }
+
+    /// Counts what the session asks of it.
+    struct Kept(Arc<Mutex<Vec<&'static str>>>);
+
+    impl Planner for Kept {
+        fn plan(&mut self, _task: &str) -> Result<String, String> {
+            Err("not asked here".into())
+        }
+        fn get_ready(&mut self) {
+            self.0.lock().unwrap().push("ready");
+        }
+        fn rest(&mut self) {
+            self.0.lock().unwrap().push("rest");
+        }
+    }
+
+    #[test]
+    fn engines_stay_open_until_a_game_or_a_long_quiet_time() {
+        let (_client, brain) = mem_pair();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let planner = Box::new(Kept(asked.clone()));
+        let mut session = Session::new(brain, planner, EchoSettings::default(), None);
+        let mut poll = |gaming, quiet: Duration| {
+            session.active = Instant::now().checked_sub(quiet).unwrap();
+            session.poll_rest(gaming);
+            std::mem::take(&mut *asked.lock().unwrap())
+        };
+        assert_eq!(poll(false, Duration::ZERO), ["ready"], "open from the start");
+        assert!(poll(false, STAYS_OPEN / 2).is_empty());
+        assert_eq!(poll(true, Duration::ZERO), ["rest"]);
+        assert!(poll(true, Duration::ZERO).is_empty(), "said once");
+        assert_eq!(poll(false, Duration::ZERO), ["ready"], "the game ended");
+        assert_eq!(poll(false, STAYS_OPEN), ["rest"]);
+    }
+
+    #[test]
+    fn a_running_clock_is_no_change_but_a_typed_time_is() {
+        let mark = |title: &str, value: &str| {
+            let text = json!([{
+                "n": 1, "role": "field", "title": title, "value": value,
+                "x": 10, "y": 10, "w": 40, "h": 20
+            }]);
+            let (_client, session) = with_screen(ClientMode::Drive, text);
+            ProgressMark::capture(&session.make_context(0, &[])).elements
+        };
+        assert_eq!(mark("Playing 1:05 / 3:20", ""), mark("Playing 1:06 / 3:20", ""));
+        assert_ne!(mark("Playing 1:05", ""), mark("Paused 1:05", ""));
+        assert_ne!(mark("Alarm", "7:30"), mark("Alarm", "8:30"));
     }
 }

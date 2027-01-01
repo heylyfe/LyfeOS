@@ -1,5 +1,5 @@
 //! "Summon Gemma": hands the conversation to the bigger model picked in
-//! Settings, until "back to LFM", some quiet minutes, or a game.
+//! Settings, until "back to LFM", half an hour without a word, or a game.
 //!
 //! Gemma only talks. JARVIS's rules, tools and questions stay in front.
 
@@ -19,7 +19,7 @@ pub(crate) const NAME: &str = "Gemma";
 /// What the model's name has to hold.
 const MODEL: &str = "gemma";
 /// Without a word for this long Gemma leaves, and gives its memory back.
-pub(crate) const STAYS: Duration = Duration::from_secs(5 * 60);
+pub(crate) const STAYS: Duration = Duration::from_secs(30 * 60);
 /// Loading 8 GB takes a while. The pill gives up after 60 s.
 const PATIENCE: Duration = Duration::from_secs(55);
 

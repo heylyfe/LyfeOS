@@ -174,7 +174,7 @@ fn a_command_the_model_only_thought_about_never_runs() {
 }
 
 #[test]
-fn long_requests_go_to_the_big_model_which_is_unloaded_afterwards() {
+fn long_requests_go_to_the_big_model_which_stays_until_echo_rests() {
     let (small_url, small) = engine("press f5\n");
     let (big_url, big) = engine("press f6\n");
     let mut config = local(Engine::LlamaCpp, small_url);
@@ -198,9 +198,13 @@ fn long_requests_go_to_the_big_model_which_is_unloaded_afterwards() {
     assert_eq!(stream(planner.as_mut(), long).unwrap(), ["press f6\n"]);
     planner.finished();
     assert_eq!(next(&big).body["model"], "loyal-6gb");
+    assert!(silent(&big), "it stays loaded for the next one");
+    planner.rest();
     let unload = next(&big);
     assert_eq!(unload.path, "/models/unload");
     assert_eq!(unload.body, json!({"model": "loyal-6gb"}));
+    planner.rest();
+    assert!(silent(&big), "asked once");
     assert!(silent(&small));
 }
 
