@@ -17,12 +17,13 @@ pub(crate) fn stays_out(app: &str) -> String {
 }
 
 /// The program of the window in front, as Windows tells it right now.
-#[cfg(not(windows))]
+/// The unit tests say themselves what is in front, not the PC they run on.
+#[cfg(any(test, not(windows)))]
 pub(crate) fn front_program() -> Option<String> {
     None
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 pub(crate) fn front_program() -> Option<String> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::CloseHandle;
