@@ -47,6 +47,24 @@ Skipped the browser? Open **Welcome** again, or get one from **Bazaar** (the app
 
 It will not work for programs that bring their own Windows driver, many with strict copy protection, and online games whose anti-cheat refuses Linux. An add-on or patch that is a separate .exe gets a folder of its own too, so it does not find the program it belongs to yet.
 
+### Real Windows, for what Wine can't run
+
+Open **Real Windows** in the menu. It installs Windows 11 in a hidden virtual PC, and shows its programs as normal windows beside your others. It is off until you ask for it.
+
+1. In the BIOS, turn on **SVM Mode** (AMD) or **Virtualization Technology** (Intel). LyfeOS tells you when it is off.
+2. Open **Real Windows** and pick **Download from Microsoft**, or a Windows 11 ISO file of your own. It says how far it is, and you can keep using the PC.
+3. Right-click an .exe or .msi and choose **Open with**, **Real Windows**. What it installs is in your menu afterwards.
+
+| | |
+|---|---|
+| Drive | 40 GB free to install. It takes about 20 GB afterwards, plus your programs |
+| Memory | A third of it, 4 to 8 GB (5 GB on a PC with 16), only while it is on. It turns off five minutes after you close the last program |
+| Licence | **You need your own.** Open its desktop from **Real Windows** and enter the key in Settings, System, Activation. A licence that came with a PC often may not move to a virtual one |
+| Files | It sees Desktop, Documents, Downloads, Music, Pictures and Videos, and can change them. Not the rest of your home folder |
+| Safety | Defender, updates, Secure Boot and the TPM are on. Windows does not ask before a program changes the system, as the setup we build on turns that question off: open only programs you trust |
+| Won't work | Games with anti-cheat, and heavy 3D or video work: it can't use the graphics card. Some programs refuse any virtual PC |
+| Taking it off | **Real Windows**, **Remove Windows from LyfeOS**. That deletes all of it |
+
 ## Android apps
 
 Nothing of Android is on the PC until you ask for it.
@@ -164,6 +182,7 @@ Claude Code and Codex can work with a browser and a mouse without taking yours. 
 | `os/linux/look/` | The look, the sounds and the sign-in screen |
 | `os/linux/names/` | Takes Bazzite's name and logo out of menus, the terminal, the updater and the app store, and warns when an update of Bazzite brings one back |
 | `os/linux/windows-programs/` | Wine, and `lyfeos-windows`, which opens, lists and removes Windows programs |
+| `os/linux/real-windows/` | Real Windows: `lyfeos-real-windows` on our side, `helper.ps1` inside that Windows, a fix for FreeRDP (`freerdp.patch`), and a test that installs a real one (`.github/workflows/linux-real-windows.yml`) |
 | `os/linux/android/` | Android apps: `lyfeos-android` sets up, opens and removes Waydroid, and `lyfeos-android-root` is the small part that runs as administrator |
 | `os/linux/welcome/` | The welcome screen: a small Qt window (`main.cpp`, `Main.qml`) and the script that does what was picked (`lyfeos-welcome-do`) |
 | `os/linux/jarvis/` | JARVIS from [heylyfe/jarvis](https://github.com/heylyfe/jarvis), compiled from the commit in `make.sh`. Ours here: the pill (`main.cpp`, `Pill.qml`), the talk key, and the service that keeps it running |

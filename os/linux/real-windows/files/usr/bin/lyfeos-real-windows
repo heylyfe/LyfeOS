@@ -1,0 +1,317 @@
+#!/usr/bin/bash
+# Real Windows, for the programs Wine can't run. It is a virtual PC in a container
+# (dockur/windows), and FreeRDP puts each of its windows on this desktop. Nothing of
+# it exists until someone sets it up. Then it is all in $root:
+#   disk/      the virtual PC's drive
+#   shared/    what helper.ps1 in that Windows and this script tell each other
+#   password   of the Windows account
+#   ready      made when the installation is done
+#
+#   lyfeos-real-windows              sets it up, or shows what it can do
+#   lyfeos-real-windows open FILE    "Open with" on an .exe or .msi
+#   lyfeos-real-windows start ID     a menu entry
+#   lyfeos-real-windows desktop | stop | remove
+set -uo pipefail
+shopt -s nullglob extglob
+
+data=${XDG_DATA_HOME:-$HOME/.local/share}
+root=$data/lyfeos/real-windows
+entries=$data/applications
+guest=/usr/share/lyfeos/real-windows
+image=ghcr.io/dockur/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea # 6.06
+unit=lyfeos-real-windows
+port=47389
+title="Real Windows"
+request=
+
+ask() { kdialog --title "$title" --icon computer "$@" 2> /dev/null; }
+tell() { notify-send -a "$title" -i computer "$1" "$2" & }
+# A name that is safe in a dialog (it reads HTML), a menu entry and a file name.
+plain() { local s=${1//[^[:alnum:] ._()\/-]/ }; s=${s//+( )/ }; s=${s#"${s%%[! .-]*}"}; echo "${s% }"; }
+
+# power_on [ARGUMENT...]: starts the virtual PC. As a unit of the desktop session, so
+# that Windows gets its time to shut down when the person signs out or restarts.
+power_on() {
+    local gb cores
+    until [ "$(systemctl --user is-active $unit)" != deactivating ]; do sleep 1; done
+    ! systemctl --user -q is-active $unit || return 0
+    # A third of the memory and half of the processor.
+    gb=$(($(sed -n '/^MemTotal: */{s///;s/ kB//;p}' /proc/meminfo) / 1024 / 1024 / 3))
+    gb=$((gb < 4 ? 4 : gb > 8 ? 8 : gb))
+    cores=$(($(nproc) / 2))
+    cores=$((cores < 2 ? 2 : cores))
+    # Windows comes from Microsoft only: the installer's other sources lead nowhere.
+    PASSWORD=$(< "$root/password") systemd-run --user -q --collect --unit=$unit --setenv=PASSWORD \
+        -p TimeoutStopSec=115 -p KillMode=mixed \
+        podman run --rm --replace --name $unit --stop-timeout 110 \
+        --device /dev/kvm -p 127.0.0.1:$port:3389/tcp \
+        -v "$root/disk:/storage:Z" \
+        -e RAM_SIZE=${gb}G -e CPU_CORES=$cores -e DISK_SIZE=128G -e BOOT_MODE=windows_secure \
+        -e USERNAME=lyfeos -e PASSWORD -e NETWORK=user -e SAMBA=N -e DISPLAY=disabled \
+        --add-host={dl.bobpony.com,files.dog,download.testip.xyz,computernewb.com,archive.org,worproject.com}:127.0.0.1 \
+        "$@" $image
+}
+
+power_off() { systemctl --user stop $unit 2> /dev/null; }
+
+# rdp ARGUMENT...: connects to it, until its last window closes.
+rdp() {
+    local folder path share=()
+    for folder in DESKTOP DOCUMENTS DOWNLOAD MUSIC PICTURES VIDEOS; do
+        path=$(xdg-user-dir $folder)
+        # A folder that was deleted counts as the home folder, and that one is not shared.
+        [ "$path" = "$HOME" ] || [ ! -d "$path" ] || [[ $path == *,* ]] ||
+            share+=("/drive:$(plain "${path##*/}"),$path")
+    done
+    # The other end is this PC, so its certificate has nothing to prove.
+    lyfeos-xfreerdp /args-from:fd:3 3< <(printf '%s\n' "/v:127.0.0.1:$port" /u:lyfeos "/p:$(< "$root/password")" \
+        /cert:ignore /sound /microphone /log-level:ERROR "/drive:LyfeOS,$root/shared" "${share[@]}" "$@")
+}
+
+requests() { compgen -G "$root/shared/do/*" > /dev/null; }
+
+# menu: what was installed in that Windows is in our menu, and what was removed is not.
+menu() {
+    local id name file seen=" " picture
+    [ "$(tail -n 1 "$root/shared/menu" 2> /dev/null)" = end ] || return
+    while IFS=$'\t' read -r id name; do
+        [[ $id =~ ^[0-9a-f]{12}$ ]] || continue
+        name=$(plain "$name")
+        [ -n "$name" ] && [[ ${name,,} != *uninstall* ]] || continue
+        seen+="$id "
+        file=$entries/lyfeos-real-$id.desktop
+        [ ! -e "$file" ] || continue
+        picture=$root/shared/icons/$id.png
+        [ -s "$picture" ] || picture=computer
+        mkdir -p "$entries"
+        cat > "$file" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=Program in Real Windows
+Icon=$picture
+Exec=lyfeos-real-windows start $id
+EOF
+    done < "$root/shared/menu"
+    for file in "$entries"/lyfeos-real-*.desktop; do
+        id=${file##*/lyfeos-real-}
+        [[ $seen == *" ${id%.desktop} "* ]] || rm -f "$file"
+    done
+}
+
+# send WORDS: leaves a request for helper.ps1.
+send() {
+    mkdir -p "$root"/shared/{do,files}
+    request=$(date +%s%N)
+    printf '%s\n' "$1" > "$root/shared/$request"
+    rm -f "$root/shared/shown"
+    mv "$root/shared/$request" "$root/shared/do/"
+    request=$root/shared/do/$request
+}
+
+# lock: false when another one of us is connected and has taken the request.
+lock() {
+    exec 9> "$root/lock"
+    until flock -n 9; do
+        [ -e "$request" ] || return
+        sleep 0.5
+    done
+}
+
+started() {
+    systemctl --user -q is-active $unit || tell "Starting Windows" "This takes about a minute. $1"
+    power_on || { ask --error "Windows can't start. The reason is in: journalctl --user -u $unit"; return 1; }
+}
+
+# show: puts the programs on the desktop until they are closed.
+show() {
+    local since=$SECONDS began job
+    while :; do
+        rdp "/app:program:C:\\Windows\\System32\\conhost.exe,cmd:--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\\OEM\\helper.ps1" 9>&- &
+        job=$! began=$SECONDS
+        while kill -0 $job 2> /dev/null; do
+            sleep 1
+            menu
+            requests || since=$SECONDS began=$SECONDS
+            # Connected, but nobody there takes the request. That happened right after
+            # Windows started, and connecting again starts a new helper.
+            ((SECONDS - began < 60)) || pkill -P $job
+            # On the second try Windows does not end it when no window comes.
+            ((${tries:-0} == 0 || SECONDS - asked < 300)) || [ -e "$root/shared/shown" ] || pkill -P $job
+        done
+        requests || return 0
+        # Windows is still starting, or a program was asked for just now.
+        if ! systemctl --user -q is-active $unit || ((SECONDS - since > 400)); then
+            rm -f "$root"/shared/do/*
+            ask --error "Windows did not answer. Open Real Windows, turn it off there, and try again."
+            return 1
+        fi
+        sleep 2
+    done
+}
+
+connect() {
+    local tries=0 asked
+    lock || return 0
+    started "$1" || return
+    asked=$SECONDS
+    # Windows disconnects 20 seconds after the last window closed, but also when a
+    # program takes longer than that to show its first one.
+    while show || return; do
+        [ ! -e "$root/shared/shown" ] && ((SECONDS - asked < 300 && ++tries)) || break
+    done
+    # Ready for the next program for five minutes, then the memory is free again.
+    touch "$root/used"
+    flock -u 9
+    sleep 300
+    flock -n 9 && [ -z "$(find "$root/used" -mmin -4.9)" ] && power_off
+}
+
+setup() {
+    local again=0 iso='' answer bar text="Downloading Windows from Microsoft" start=$SECONDS
+    if ! { [ -r /dev/kvm ] && [ -w /dev/kvm ]; }; then
+        ask --error "<p><b>This PC can't run a second Windows yet.</b></p><p>Its processor needs a setting for that, which is off or missing. Restart, open the BIOS (often Delete or F2) and turn on <b>SVM Mode</b> (AMD) or <b>Virtualization Technology</b> (Intel). Then open Real Windows again.</p>"
+        return 1
+    fi
+    if (($(sed -n '/^MemTotal: */{s///;s/ kB//;p}' /proc/meminfo) < 7000000)); then
+        ask --error "Real Windows needs a PC with at least 8 GB of memory."
+        return 1
+    fi
+    mkdir -p "$root" && chmod 700 "$root"
+    if (($(df --output=avail -k "$root" | tail -n 1) < 40 * 1024 * 1024)); then
+        ask --error "Real Windows needs 40 GB of free space on this drive."
+        rmdir "$root" 2> /dev/null
+        return 1
+    fi
+    ask --warningyesnocancel "<p><b>Add a real Windows 11 to LyfeOS?</b></p><p>It is for programs that don't open any other way. They get normal windows on this desktop. Games with anti-cheat and heavy 3D won't work, because it can't use the graphics card.</p><p><b>It takes</b> about 20 GB of the drive, plus your programs, and a third of the memory while it is open. It downloads 8 GB first, and you can keep using the PC.</p><p><b>You need your own Windows licence.</b> LyfeOS brings none. By going on you accept Microsoft's licence terms for Windows.</p><p>Programs in it can read and change your Desktop, Documents, Downloads, Music, Pictures and Videos.</p>" \
+        --yes-label "Download from Microsoft" --no-label "Use my own ISO file" --cancel-label "Not now"
+    answer=$?
+    case $answer in
+        0) ;;
+        1) iso=$(ask --getopenfilename "$(xdg-user-dir DOWNLOAD)" "Windows 11 (*.iso)") || return 1 ;;
+        *) return 1 ;;
+    esac
+
+    exec 9> "$root/lock"
+    flock -n 9 || { ask --msgbox "Windows is being installed already."; return 1; }
+    mkdir -p "$root"/{disk,shared/do,shared/files,oem}
+    chattr +C "$root/disk" 2> /dev/null # A drive in a file is slow on btrfs without this.
+    cp "$guest"/* "$root/oem/"
+    [ -s "$root/password" ] || (umask 077; head -c 2000 /dev/urandom | tr -dc A-Za-z0-9 | cut -c-24 | tr -d '\n' > "$root/password")
+    set -- -v "$root/oem:/oem:Z" -e "LANGUAGE=$(language)"
+    if [ -n "$iso" ]; then
+        text="Copying Windows"
+        cp --reflink=auto "$iso" "$root/windows.iso" || { ask --error "There is no room for a copy of that file."; rm -f "$root/windows.iso"; return 1; }
+        set -- "$@" -v "$root/windows.iso:/custom.iso:Z"
+    fi
+    power_on "$@" 9>&- || { ask --error "Windows can't start. The reason is in: journalctl --user -u $unit"; return 1; }
+    read -ra bar < <(ask --progressbar "$text" 0)
+    qdbus-qt6 "${bar[@]}" showCancelButton true > /dev/null 2>&1
+    # Microsoft's installer gave up once in a dozen tries, right at its start. So it gets a second one.
+    while systemctl --user -q is-active $unit ||
+        { [ ! -e "$root/disk/windows.boot" ] && ((again++ < 1)) && power_on "$@" 9>&-; }; do
+        if [ "$(qdbus-qt6 "${bar[@]}" wasCancelled 2> /dev/null)" = true ]; then
+            qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
+            forget
+            return 1
+        fi
+        ! podman logs $unit 2>&1 | grep "Booting" > /dev/null || text="Installing Windows"
+        qdbus-qt6 "${bar[@]}" setLabelText "$text, $(((SECONDS - start) / 60)) minutes so far. You can keep using the PC." > /dev/null 2>&1
+        sleep 3
+    done
+    rm -f "$root/windows.iso"
+    if [ ! -e "$root/disk/windows.boot" ]; then
+        qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
+        ask --error "Windows could not be installed. Check the internet, then open Real Windows again to go on. The reason is in: journalctl --user -u $unit"
+        return 1
+    fi
+    # Now it is a PC that is off. It counts when our part in it answers.
+    send hello
+    power_on 9>&-
+    show &
+    while requests && kill -0 $! 2> /dev/null; do sleep 1; done
+    # The helper writes this list before it takes the request.
+    [ ! -s "$root/shared/menu" ] || touch "$root/ready"
+    power_off
+    qdbus-qt6 "${bar[@]}" close > /dev/null 2>&1
+    wait $!
+    exec 9>&-
+    [ -e "$root/ready" ] || return
+    tell "Windows is ready" "Right-click an .exe file and choose Open with, Real Windows."
+}
+
+language() {
+    local name=${LANG%%.*}
+    case $name in
+        ar* | bg* | cs* | da* | de* | el* | en* | es* | et* | fi* | fr* | he* | hr* | hu* | it* | ja* | ko* | lt* | lv* | nb* | nl* | pl* | pt* | ro* | ru* | sk* | sl* | sr* | sv* | th* | tr* | uk* | zh*) echo "${name//_/-}" ;;
+        *) echo en-US ;;
+    esac
+}
+
+open() {
+    local file name
+    file=$(realpath -e -- "$1") || { ask --error "This file is gone."; return 1; }
+    [ -e "$root/ready" ] || setup || return
+    name=$(plain "$(basename "$file")")
+    name=${name//\//}
+    mkdir -p "$root/shared/files"
+    cp --reflink=auto "$file" "$root/shared/files/$name" || { ask --error "There is no room for a copy of this file."; return 1; }
+    send "open $name"
+    connect "$name opens by itself."
+}
+
+start() {
+    [ -e "$root/ready" ] || return
+    send "start $1"
+    connect "Your program opens by itself."
+}
+
+desktop() {
+    [ -e "$root/ready" ] || return
+    exec 9> "$root/lock"
+    flock -w 5 9 || { ask --msgbox "Close your Windows programs first, and wait half a minute. Then the whole desktop can open."; return; }
+    started "Its desktop opens by itself." || return
+    local start=$SECONDS shown
+    while systemctl --user -q is-active $unit; do
+        shown=$SECONDS
+        rdp /size:1440x900 +dynamic-resolution "/t:Real Windows" 9>&-
+        # It ends at once while Windows is still starting.
+        if ((SECONDS - shown < 20)); then
+            ((SECONDS - start < 300)) || { ask --error "Windows did not answer. Turn it off, and try again."; return 1; }
+            sleep 2
+            continue
+        fi
+        systemctl --user -q is-active $unit || return 0
+        if ask --yesno "<p><b>Turn Windows off?</b></p><p>Save your work in it first.</p>" --yes-label "Turn off" --no-label "Go back"; then power_off; fi
+    done
+}
+
+stop() {
+    exec 9> "$root/lock"
+    flock -n 9 || ask --warningcontinuecancel "This closes your Windows programs. Save your work in them first." --continue-label "Turn off" || return
+    power_off
+}
+
+forget() {
+    power_off
+    podman unshare rm -rf "${root:?}"
+    podman rmi -f $image > /dev/null 2>&1
+    rm -f "$entries"/lyfeos-real-*.desktop
+}
+
+remove() {
+    ask --warningcontinuecancel "<p><b>Remove Real Windows?</b></p><p>This deletes it for good, with its programs and everything saved inside it. What you saved in Documents or your other folders stays.</p>" --continue-label "Remove" || return
+    forget
+}
+
+case ${1:-} in
+    '')
+        [ -e "$root/ready" ] || { setup; exit; }
+        choice=$(ask --menu "What do you want to do?" desktop "Open the Windows desktop" stop "Turn Windows off" remove "Remove Windows from LyfeOS") || exit 0
+        "$choice"
+        ;;
+    open | start) [ $# = 2 ] && "$@" ;;
+    desktop | remove) "$1" ;;
+    stop) stop ;;
+    *) sed -n '2,/^set /{/^#/p}' "$0"; exit 2 ;;
+esac

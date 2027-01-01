@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Real Windows
+Icon=computer
+Exec=lyfeos-real-windows open %f
+MimeType=application/x-msdownload;application/vnd.microsoft.portable-executable;application/x-dosexec;application/x-msi;
+NoDisplay=true

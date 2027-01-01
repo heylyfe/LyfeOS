@@ -1,0 +1,45 @@
+name: Linux Real Windows
+
+# Installs a real Windows from Microsoft each time, so it runs only when this changes.
+on:
+  pull_request:
+    paths:
+      - "os/linux/real-windows/**"
+      - ".github/workflows/linux-real-windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-real-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Make room and get the tools
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/share/swift
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            podman uidmap passt slirp4netns xvfb xfwm4 xdotool x11-utils x11-xserver-utils imagemagick socat nsis xdg-user-dirs
+          sudo chmod 666 /dev/kvm
+          sudo loginctl enable-linger "$USER"
+          df -h / /mnt; free -g; nproc
+      - name: Install a real Windows and use it
+        run: |
+          export XDG_RUNTIME_DIR=/run/user/$(id -u)
+          export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
+          os/linux/real-windows/test/test.sh out
+      - name: Keep the pictures and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: real-windows-test
+          path: |
+            out
+            ~/rdp.log
+            ~/said

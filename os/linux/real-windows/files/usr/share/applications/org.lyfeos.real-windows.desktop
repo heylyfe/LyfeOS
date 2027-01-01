@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Real Windows
+Comment=For Windows programs that don't open any other way
+Icon=computer
+Exec=lyfeos-real-windows
+Categories=System;
+Keywords=windows;virtual;vm;office;photoshop;exe;

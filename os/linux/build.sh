@@ -37,6 +37,9 @@ rm /etc/skel/.config/autostart/{steam,bazzite-portal}.desktop /etc/xdg/autostart
 # Wine, and what opens an .exe.
 bash /ctx/windows-programs/build.sh
 
+# A real Windows for what Wine can't run, when someone asks for it.
+bash /ctx/real-windows/build.sh
+
 # Android apps, for who sets them up.
 bash /ctx/android/build.sh
 
