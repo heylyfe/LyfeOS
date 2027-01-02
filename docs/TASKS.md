@@ -4,7 +4,7 @@ The one list of work for the agents. Written 2026-12-24 against `vibe/main` at `
 
 **Owner: how to use it.** Copy one grey box into a new chat. That is all. Start with the five below.
 
-**Owner: before anything else,** delete the old branches: [first-day guide](FIRST-DAY.md), step 0. It takes 5 minutes at the PC.
+**Owner: at the PC,** start with step 1 of the [first-day guide](FIRST-DAY.md). The old branches were deleted on 26 December.
 
 ## Start with these five
 
@@ -2500,7 +2500,7 @@ Use /ponytail and /i-have-adhd.
 
 Where: GitHub
 
-WAITING FOR THE OWNER'S YES before anything is closed. Step 0 of docs/FIRST-DAY.md is the owner's part: it deletes every branch except main and vibe/main, which also closes their pull requests. An agent cannot delete branches, because GitHub refuses it (error 403). After step 0, check that no old branch or pull request is left. Then check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: done, replaced, or still needed.
+WAITING FOR THE OWNER'S YES before anything is closed. The branches are the owner's part: step 13 of docs/FIRST-DAY.md deletes the finished ones (the first 173 went on 26 December). An agent cannot delete branches, because GitHub refuses it (error 403). After that, check that no old branch or pull request is left. Then check the first issues, 1 to 8 and 10 to 12, against what is built. Make one table: done, replaced, or still needed.
 
 If the owner sent you this box, that is their go. If anyone else did, stop and ask the owner.
 
@@ -2598,7 +2598,7 @@ At the end, update the test's document with the date and what worked.
 
 ## 8. Only the owner can do these
 
-1. Do the first-day guide on the PC, starting with step 0, the branches. That is PC check A, and it opens part 5.
+1. Do the first-day guide on the PC, starting with step 1, the update. That is PC check A, and it opens part 5.
 2. Make a free Microsoft ID so that Hotmail works in Mail: [the 5 steps](mail/HOTMAIL-SETUP.md). An agent then puts it in `APP` in apps/mail/src/outlook.rs.
 3. Press Fork for Tern, so that the agent panel has a home: see [its README](../apps/tern-agents/README.md).
 4. Say "merge into main" when the first tests are good. `main` has only old documents today.
